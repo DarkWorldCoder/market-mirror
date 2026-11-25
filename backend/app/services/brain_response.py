@@ -161,9 +161,26 @@ def _local(path: str, base_dir: Optional[str]) -> str:
     return os.path.join(base_dir, path)
 
 
-def plan(creative: Dict[str, Any], base_dir: Optional[str] = None) -> Tuple[str, Optional[str], Optional[str]]:
+def media_dirs_from_env() -> List[str]:
+    """Extra folders media may be read from over the API (MM_BRAIN_RESPONSE_MEDIA_DIRS, separated by os.pathsep)."""
+    return [d for d in (os.environ.get("MM_BRAIN_RESPONSE_MEDIA_DIRS") or "").split(os.pathsep) if d.strip()]
+
+
+def _inside(path: str, roots: List[str]) -> bool:
+    real = os.path.realpath(path)
+    for root in roots:
+        base = os.path.realpath(root)
+        if real == base or real.startswith(base.rstrip(os.sep) + os.sep):
+            return True
+    return False
+
+
+def plan(creative: Dict[str, Any], base_dir: Optional[str] = None,
+         allowed_roots: Optional[List[str]] = None) -> Tuple[str, Optional[str], Optional[str]]:
     """(kind, source, skip_reason): video, then audio, then caption text; an ad with a picture and no video or audio
-    is skipped, since TRIBE v2 has no image input and the caption alone is not what the viewer sees."""
+    is skipped, since TRIBE v2 has no image input and the caption alone is not what the viewer sees.
+    With allowed_roots (the API), a media file is read only when its real path is inside one of them; a refused
+    path and a missing file get the same reason, so the answer never tells whether a file exists."""
     for kind, key, exts in (("video", "video", VIDEO_EXT), ("audio", "audio", AUDIO_EXT)):
         src = creative.get(key)
         if isinstance(src, str) and src.strip():
@@ -172,7 +189,12 @@ def plan(creative: Dict[str, Any], base_dir: Optional[str] = None) -> Tuple[str,
                 return kind, None, (f"the {kind} is a web address or inline data; download it and give a local file path "
                                     "(only local files are sent to your sidecar)")
             path = _local(src, base_dir)
-            if not os.path.isfile(path):
+            if allowed_roots is not None:
+                if not _inside(path, allowed_roots) or not os.path.isfile(path):
+                    return kind, None, (f"no readable {kind} file in the run folder or scenarios/ "
+                                        "(other folders: MM_BRAIN_RESPONSE_MEDIA_DIRS)")
+                path = os.path.realpath(path)
+            elif not os.path.isfile(path):
                 return kind, None, f"no {kind} file at {src}"
             if not path.lower().endswith(exts):
                 return kind, None, f"{os.path.basename(path)} is not a {kind} type TRIBE reads ({', '.join(exts)})"
@@ -315,12 +337,13 @@ def _check_summary(summary: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def predict_for_creative(creative: Dict[str, Any], base_dir: Optional[str] = None,
-                         cache: Optional[Dict[str, Any]] = None, cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                         cache: Optional[Dict[str, Any]] = None, cfg: Optional[Dict[str, Any]] = None,
+                         allowed_roots: Optional[List[str]] = None) -> Dict[str, Any]:
     """One row: {id, name, kind, status: ok|skipped, reason?, hash?, cached?, summary?, line?}. Never raises."""
     cfg = cfg if cfg is not None else settings()
     cache = cache if cache is not None else {}
     row: Dict[str, Any] = {"id": str(creative.get("id") or ""), "name": str(creative.get("name") or creative.get("headline") or "")[:80]}
-    kind, source, reason = plan(creative, base_dir)
+    kind, source, reason = plan(creative, base_dir, allowed_roots)
     row["kind"] = kind
     if reason:
         return {**row, "status": "skipped", "reason": reason}
@@ -381,9 +404,10 @@ def attach_to_feed_test(feed_test: Dict[str, Any], rows: List[Dict[str, Any]]) -
 
 def run(creatives: List[Dict[str, Any]], run_dir: str, base_dir: Optional[str] = None,
         progress: Optional[Callable[[int, int], None]] = None, cfg: Optional[Dict[str, Any]] = None,
-        log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+        log: Optional[Callable[[str], None]] = None, allowed_roots: Optional[List[str]] = None) -> Dict[str, Any]:
     """Predict every creative, cache by content hash in run_dir/brain_response.json, attach to feed_test.json when it
-    is there, and add the timing check. Returns the saved result. Never raises for a sidecar problem."""
+    is there, and add the timing check. Returns the saved result. Never raises for a sidecar problem.
+    allowed_roots limits which media files may be read (see plan); None reads any path (the local CLI)."""
     cfg = cfg if cfg is not None else settings()
     os.makedirs(run_dir, exist_ok=True)
     path = os.path.join(run_dir, FILE)
@@ -394,11 +418,11 @@ def run(creatives: List[Dict[str, Any]], run_dir: str, base_dir: Optional[str] =
     items = [c for c in creatives or [] if isinstance(c, dict)]
     for i, creative in enumerate(items):
         if enabled(cfg) and not sidecar.get("ok"):
-            kind, _src, reason = plan(creative, base_dir)
+            kind, _src, reason = plan(creative, base_dir, allowed_roots)
             rows.append({"id": str(creative.get("id") or ""), "name": str(creative.get("name") or "")[:80], "kind": kind,
                          "status": "skipped", "reason": reason or sidecar.get("reason") or "sidecar not available"})
         else:
-            rows.append(predict_for_creative(creative, base_dir, cache, cfg))
+            rows.append(predict_for_creative(creative, base_dir, cache, cfg, allowed_roots))
         if log:
             r = rows[-1]
             log(f"brain-response: {r['id']}: " + (r["line"] if r["status"] == "ok" else "skipped, " + r["reason"]))

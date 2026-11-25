@@ -402,9 +402,23 @@ def make_handler(predictor, atlas, token: Optional[str]):
             self._send(200, {"ok": True, "model": predictor.model_id, "license": LICENSE, "loaded": predictor.loaded,
                              "device": predictor.device(), "auth": bool(expected), "label": LABEL})
 
+        def _cross_site(self) -> bool:
+            """A browser page on another site: an Origin other than this server's own, or Sec-Fetch-Site cross-site.
+            MarketMirror's client sends neither."""
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/").lower()
+            host = (self.headers.get("Host") or "").strip().lower()
+            if origin and origin not in (f"http://{host}", f"https://{host}"):
+                return True
+            return (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site"
+
         def do_POST(self):  # noqa: N802
             if self.path.split("?")[0] != "/predict":
                 return self._send(404, {"ok": False, "error": "not found"})
+            if self._cross_site():
+                return self._send(403, {"ok": False, "error": "cross-site request refused"})
+            content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if content_type != "application/json":
+                return self._send(415, {"ok": False, "error": "send the body as JSON (Content-Type: application/json)"})
             if not self._authorized():
                 return self._send(401, {"ok": False, "error": "missing or wrong bearer token"})
             try:
