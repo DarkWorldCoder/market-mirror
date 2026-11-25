@@ -25,8 +25,11 @@ def test_mcp_website_job_writes_private_spec_and_results(tmp_path, monkeypatch):
     assert json.loads(saved.read_text())['max_model_calls'] == 4
     fields = next(tool for tool in mcp.TOOLS if tool['name'] == 'website_test')['inputSchema']['properties']['spec']['properties']
     assert {'max_model_calls', 'max_input_tokens', 'max_elapsed_s', 'observation_mode', 'loop_limit'} <= fields.keys()
-    (tmp_path/'website_test.json').write_text('{"type":"website_test","status":"completed","summary":{"visitors":1}}')
-    assert mcp.results(str(tmp_path))['summary']['visitors'] == 1
+    run = tmp_path/'mirofish_runs'/'website_x'
+    run.mkdir(parents=True)
+    (run/'website_test.json').write_text('{"type":"website_test","status":"completed","summary":{"visitors":1}}')
+    assert mcp.results(str(run))['summary']['visitors'] == 1
+    assert mcp.results('website_x')['summary']['visitors'] == 1
 
 
 def test_sdk_waits_and_reads_exact_run(monkeypatch):

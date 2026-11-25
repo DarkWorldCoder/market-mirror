@@ -21,6 +21,7 @@ import itertools
 import math
 import os
 import queue
+import re
 import secrets
 import signal
 import subprocess
@@ -83,21 +84,34 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
             "hint": "Poll job_status with this job_id. Progress lines appear in the log tail."}
 
 
+JOB_ID = re.compile(r"^[a-f0-9]{10}$")
+
+
 def job_status(job_id: str, tail: int = 25) -> Dict[str, Any]:
+    if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        return {"error": "unknown job"}
+    jobs_dir = os.path.realpath(os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs"))
     j = JOBS.get(job_id)
     if not j:
-        meta = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
+        meta = os.path.join(jobs_dir, f"{job_id}.json")
         try:
             with open(meta, encoding="utf-8") as f:
                 j = json.load(f)
+            if not isinstance(j, dict):
+                raise ValueError("job meta must be an object")
         except (OSError, ValueError):
             return {"error": f"unknown job {job_id}"}
     else:
         try:
             with open(j["meta"], encoding="utf-8") as f:
-                j = {**j, **json.load(f)}
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                j = {**j, **loaded}
         except (OSError, ValueError):
             pass
+    # the log and result paths are fixed by the job id; a meta file never points the tool at another file
+    j = {**j, "log": os.path.join(jobs_dir, job_id + ".log"), "out": os.path.join(jobs_dir, job_id + ".out"),
+         "label": str(j.get("label") or ""), "started": j.get("started") if isinstance(j.get("started"), (int, float)) else time.time()}
     status = j.get("status", "running")
     if status == "running" and j.get("proc") is not None and j["proc"].poll() is not None:
         status = "done" if j["proc"].returncode == 0 else "failed"
@@ -121,8 +135,34 @@ def job_status(job_id: str, tail: int = 25) -> Dict[str, Any]:
     return res
 
 
+RUN_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
+
+
+def _contained_run(run: Any) -> str:
+    """The real path of a run folder directly inside mirofish_runs: a plain run name, or an absolute path that
+    resolves to one. Anything else (.., separators, links out of the folder) is refused before a file is read."""
+    if not isinstance(run, str) or not run.strip():
+        raise ValueError("not a run name")
+    run = run.strip()
+    root = os.path.realpath(os.path.join(home(), "mirofish_runs"))
+    if os.path.isabs(run):
+        path = os.path.realpath(run)
+    elif RUN_NAME.fullmatch(run) and ".." not in run:
+        path = os.path.realpath(os.path.join(root, run))
+    else:
+        raise ValueError(f"not a run name: {run!r}")
+    if os.path.dirname(path) != root or not RUN_NAME.fullmatch(os.path.basename(path)):
+        raise ValueError(f"not a run folder under mirofish_runs: {run!r}")
+    if not os.path.isdir(path):
+        raise ValueError(f"no run named {os.path.basename(path)!r}")
+    return path
+
+
 def results(run: str) -> Dict[str, Any]:
-    run_dir = run if os.path.isabs(run) else os.path.join(home(), "mirofish_runs", run)
+    try:
+        run_dir = _contained_run(run)
+    except ValueError as e:
+        return {"error": str(e)}
     website = os.path.join(run_dir, "website_test.json")
     if os.path.exists(website) and not os.path.exists(os.path.join(run_dir, "summary.json")):
         with open(website, encoding="utf-8") as source:
@@ -440,7 +480,12 @@ def start_live(run: Optional[str]) -> Dict[str, Any]:
     p = LIVE.get("proc")
     if p and p.poll() is None:
         return {"url": "http://127.0.0.1:5050/", "status": "already running"}
-    args = ["live"] + (["--run-dir", os.path.join("mirofish_runs", run)] if run else [])
+    if run:
+        try:
+            run_dir = _contained_run(run)
+        except ValueError as e:
+            return {"error": str(e)}
+    args = ["live"] + (["--run-dir", run_dir] if run else [])
     LIVE["proc"] = subprocess.Popen(["bash", MM, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
     return {"url": "http://127.0.0.1:5050/", "status": "started",
@@ -503,7 +548,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {"job_id": {"type": "string"}}, "required": ["job_id"]}},
     {"name": "results", "_meta": {"ui": {"resourceUri": UI_URI}, "ui/resourceUri": UI_URI},
      "description": "Key results of a run: decision, verdicts, segments, objections, messages, pricing, feed-test metrics, ROI projections, files. Hosts with MCP Apps also show the run's dashboard inline (resource ui://market-mirror/dashboard).",
-     "inputSchema": {"type": "object", "properties": {"run": {"type": "string", "description": "run name under mirofish_runs or absolute path"}}, "required": ["run"]}},
+     "inputSchema": {"type": "object", "properties": {"run": {"type": "string", "description": "run name under mirofish_runs (or the absolute path of a run folder there)"}}, "required": ["run"]}},
     {"name": "list_runs", "description": "List previous runs with their decision.", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "compare_runs", "description": "Two saved runs side by side from their saved files, no model call: decision, simulated people, would buy, maybe, strongest audience, top objection, best ad, which side is higher and whether the would-buy gap is too close to call. Every number is simulated.",
      "inputSchema": {"type": "object", "properties": {"runs": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2,
@@ -910,7 +955,7 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         return job_status(a["job_id"])
     if name == "results":
         out = results(a["run"])
-        run = os.path.basename(os.path.normpath(a["run"]))
+        run = os.path.basename(os.path.dirname(out.get("dashboard") or "")) if isinstance(out, dict) else ""
         if isinstance(out, dict) and "error" not in out:
             LAST_RUN["run"] = run
             out["resources"] = {f: f"marketmirror://runs/{run}/{f}" for f in RUN_RESOURCES
