@@ -1954,10 +1954,23 @@ class ReportManager:
         """确保报告根目录存在"""
         os.makedirs(cls.REPORTS_DIR, exist_ok=True)
     
+    REPORT_ID_RE = re.compile(r"^report_[A-Za-z0-9_-]{1,64}$")
+
+    @classmethod
+    def valid_report_id(cls, report_id: Any) -> bool:
+        """Report ids look like report_<hex>. Anything else (dots, slashes, encoded separators) is never a report."""
+        return isinstance(report_id, str) and bool(cls.REPORT_ID_RE.fullmatch(report_id))
+
     @classmethod
     def _get_report_folder(cls, report_id: str) -> str:
-        """获取报告文件夹路径"""
-        return os.path.join(cls.REPORTS_DIR, report_id)
+        """获取报告文件夹路径 (checked: the folder is always directly inside REPORTS_DIR)"""
+        if not cls.valid_report_id(report_id):
+            raise ValueError("invalid report id")
+        root = os.path.realpath(cls.REPORTS_DIR)
+        folder = os.path.realpath(os.path.join(root, report_id))
+        if os.path.dirname(folder) != root:
+            raise ValueError("invalid report id")
+        return folder
     
     @classmethod
     def _ensure_report_folder(cls, report_id: str) -> str:
@@ -2493,7 +2506,10 @@ class ReportManager:
     @classmethod
     def get_report(cls, report_id: str) -> Optional[Report]:
         """获取报告"""
-        path = cls._get_report_path(report_id)
+        try:
+            path = cls._get_report_path(report_id)
+        except ValueError:
+            return None
         
         if not os.path.exists(path):
             # 兼容旧格式：检查直接存储在reports目录下的文件
@@ -2595,11 +2611,16 @@ class ReportManager:
     def delete_report(cls, report_id: str) -> bool:
         """删除报告（整个文件夹）"""
         import shutil
-        
-        folder_path = cls._get_report_folder(report_id)
-        
-        # 新格式：删除整个文件夹
-        if os.path.exists(folder_path) and os.path.isdir(folder_path):
+
+        try:
+            folder_path = cls._get_report_folder(report_id)
+        except ValueError:
+            return False
+
+        # 新格式：删除整个文件夹 (only a real report folder: not a link, and holding meta.json)
+        if os.path.isdir(folder_path) and not os.path.islink(os.path.join(cls.REPORTS_DIR, report_id)):
+            if not os.path.isfile(os.path.join(folder_path, "meta.json")):
+                return False
             shutil.rmtree(folder_path)
             logger.info(t('report.reportFolderDeleted', reportId=report_id))
             return True
