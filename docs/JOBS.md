@@ -29,8 +29,10 @@ over a retry. Outcome writes that fail are retried without running the handler a
 claims (and renews them) until its handlers finish. Work a job reserved before it was queued, such as a report's
 graph reader, is released when the job is cancelled or refused before it runs.
 
-Workspaces come from the `X-MM-Workspace` header or a `workspace_id` in the body (default `local`), so a login and
-teams layer only has to set that header.
+The workspace a job counts against comes from the resolved caller (`app/auth.py`): a signed-in member's workspace, or
+`local` for this computer's app. A caller holding the API token (`MM_API_AUTH_TOKEN`) may name a workspace with the
+`X-MM-Workspace` header, and only one that exists in the workspace database. Everyone else, and any unknown name,
+counts as `local`. Neither the header nor a body field can move a session's jobs into another workspace.
 
 ## Why SQLite and not Redis/RQ, Celery or Postgres (for now)
 
@@ -51,7 +53,8 @@ UPDATE SKIP LOCKED`, and only `app/jobs/store.py` changes. That backend is **not
 
 1. The endpoint validates the request, creates its task as before and calls `jobs.submit(task_id, closure, ...)`.
 2. The job row stores kind, workspace, provider, lane and, for endpoint jobs, the request (method, path, JSON body,
-   `Accept-Language`, `X-MM-Workspace`).
+   `Accept-Language`, `X-MM-Workspace`, and whether the caller was on this computer, so a re-run gets the same
+   local-only rights and no more).
 3. By default the server binds the closure to its own runner and runs it when the limits allow.
 4. With `MM_JOB_EXTERNAL_WORKERS=1`, endpoint jobs are left unbound. A worker process (or the server after a
    restart) **replays** the request through Flask's test client with a job context on its thread.
@@ -94,7 +97,7 @@ process. Instead of more runners, starts are queued:
 | `MM_JOB_WORKERS` | 4 | job threads in the server (at least 1) |
 | `MM_JOB_EXTERNAL_WORKERS` | off | `1`: leave endpoint jobs to worker processes (the server keeps closure-only jobs and the oasis lane) |
 | `MM_JOB_LIMIT_PROVIDER` | `*=4` | running jobs per provider, e.g. `claude=6,openai=8,*=4`; 0 = no limit |
-| `MM_JOB_LIMIT_WORKSPACE` | `local=0` (others 2) | running jobs per workspace, e.g. `acme=6,*=2`; the local app's own workspace `local` has no cap unless set |
+| `MM_JOB_LIMIT_WORKSPACE` | `local=0` (others 2) | running jobs per workspace, e.g. `acme=6,*=2`; the local app's own workspace `local` has no cap unless set; the workspace comes from the caller, not from a header (see above) |
 | `MM_JOB_LIMIT_LANE` | none | running jobs per lane |
 | `MM_OASIS_MAX_RUNS` | 2 | OASIS runs playing rounds at a time |
 | `MM_JOB_MAX_ATTEMPTS` | 3 | attempts per job (automatic retries only without model calls) |

@@ -214,15 +214,32 @@ def _on_end(job: Dict[str, Any], outcome: str, error: Optional[str]) -> None:
 
 
 def _workspace() -> str:
+    """The workspace a job counts against for MM_JOB_LIMIT_WORKSPACE.
+
+    A resolved caller (app/auth.py) decides: a signed-in member's workspace, or `local` for this computer's app.
+    Otherwise only a caller holding the API token may name a workspace with X-MM-Workspace, and only one that
+    exists; everyone else, and any unknown name, counts as `local`. Neither the header nor the body can move a
+    session's jobs to another workspace."""
     try:
-        from flask import has_request_context, request
-        if has_request_context():
-            ws = request.headers.get("X-MM-Workspace") or (request.get_json(silent=True) or {}).get("workspace_id")
-            if isinstance(ws, str) and ws.strip():
-                return ws.strip()[:64]
-    except Exception:  # noqa: BLE001
-        pass
-    return "local"
+        from flask import current_app, has_request_context, request
+        if not has_request_context():
+            return "local"
+        from .. import auth
+        scope = auth.current_scope()
+        if scope is not None:
+            return "local" if scope.is_local else scope.workspace_id
+        asked = (request.headers.get("X-MM-Workspace") or "").strip()[:64]
+        if not asked or asked == "local":
+            return "local"
+        from ..utils import production
+        token = production._auth_token(current_app)
+        if not token or not production._check_auth(token):
+            return "local"
+        from ..db import get_db, repo
+        with get_db().transaction() as conn:
+            return asked if repo.workspace(conn, asked) else "local"
+    except Exception:  # noqa: BLE001 - bookkeeping: never fails the request
+        return "local"
 
 
 def _provider() -> str:
