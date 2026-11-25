@@ -35,8 +35,15 @@ def _isolated_local_graph_db(tmp_path, monkeypatch):
         "MM_PUBLIC_ORIGIN",
         "MM_API_AUTH_TOKEN",
         "API_AUTH_TOKEN",
+        "MM_BOOTSTRAP_TOKEN",
+        "MM_TRUST_PROXY",
+        "TRUST_PROXY_HEADERS",
+        "MM_ALLOWED_HOSTS",
+        "MM_BRAIN_RESPONSE_MEDIA_DIRS",
     ):
         monkeypatch.delenv(k, raising=False)
+    # the first-owner code file of team mode stays in the test's folder
+    monkeypatch.setenv("MM_BOOTSTRAP_TOKEN_FILE", str(tmp_path / "bootstrap.token"))
     from app import db as _db
     _db.reset_cache()
     local_graph.clear_local_zep_clients()

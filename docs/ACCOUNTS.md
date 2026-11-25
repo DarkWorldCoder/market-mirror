@@ -35,9 +35,16 @@ MM_ACCOUNTS=on
 MM_PUBLIC_ORIGIN=https://mm.example.com     # the exact origin people open; required in production
 MM_DATABASE_URL=postgresql://mm:...@db/mm   # optional; SQLite in backend/uploads is the default
 MM_SIGNUPS=invite                           # open | invite (default) | closed
+MM_BOOTSTRAP_TOKEN=...                      # optional: the one-time code for the first account
 ```
 
-The first account on a fresh database may always be created; it owns the first workspace. After that, `MM_SIGNUPS=invite` lets only people with a valid invitation link sign up. Put the server behind HTTPS: session cookies are marked `Secure` whenever the request or `MM_PUBLIC_ORIGIN` uses HTTPS, or always with `MM_ENV=production`.
+The first account on a fresh database owns the first workspace, so it needs a one-time bootstrap code:
+
+1. Start the server. With no accounts yet and no `MM_BOOTSTRAP_TOKEN`, it writes a random code to `backend/logs/bootstrap.token` (owner-only; `MM_BOOTSTRAP_TOKEN_FILE` moves it) and logs where the file is.
+2. Open `/signup` and enter that code, or the value of `MM_BOOTSTRAP_TOKEN`, as the setup code. A sign-up without it gets 403 (`code: bootstrap_required`).
+3. The file is deleted once the first account exists. Remove `MM_BOOTSTRAP_TOKEN` from `.env` afterwards; it no longer does anything.
+
+The code is not needed when `MM_SIGNUPS=open` (anyone may sign up, so the first person is not special), or for a sign-up from this computer (loopback, not forwarded) outside production. After the first account, `MM_SIGNUPS=invite` lets only people with a valid invitation link sign up. Put the server behind HTTPS: session cookies are marked `Secure` whenever the request or `MM_PUBLIC_ORIGIN` uses HTTPS, or always with `MM_ENV=production`.
 
 Postgres needs `psycopg` (`uv pip install "psycopg[binary]"`). Migrations run on start and can also be run by hand:
 
@@ -68,7 +75,8 @@ Engine settings (model, provider keys, memory backend, spending limits, gateways
 - **Sessions**: a random 256-bit token in an `HttpOnly`, `SameSite=Lax` cookie (`mm_session`); only its SHA-256 is stored. Sessions last 14 days, are replaced on every sign-in and are deleted on sign-out, on password reset and when a member is removed.
 - **CSRF**: every write from a signed-in browser needs the `X-CSRF-Token` header that `/api/auth/session` returns (stored per session) and an `Origin` equal to `MM_PUBLIC_ORIGIN` (or the request host). Reads never change data.
 - **Workspace binding**: every workspace request carries `X-MM-Workspace`; the server checks the signed-in person is a member with the needed role. A tab left open after switching workspaces gets 409 instead of writing to the wrong one.
-- **Rate limits**: at most 10 failed sign-ins per email and 30 sign-in or sign-up attempts per client address in 15 minutes (429 after that), counted in the database so restarts and several processes share the count.
+- **Rate limits**: at most 10 failed sign-ins per email and 30 sign-in or sign-up attempts per client address in 15 minutes (429 after that), counted in the database so restarts and several processes share the count. Changing a password uses the same limits: a wrong current password counts as a failed sign-in, and when the limit is reached the request gets 429 and that session is signed out. Behind a reverse proxy, set `MM_TRUST_PROXY=1` so the client address is the real one; otherwise every person shares the proxy's address and its limit.
+- **First owner**: the first account needs the bootstrap code (see above), so whoever reaches a fresh server first cannot take it over.
 - **Invitations**: 256-bit random tokens, stored hashed, one use, 7 days by default (5 minutes to 30 days), revocable, optionally bound to one email. Links put the token after `#`, so it does not reach server logs. No email is sent; the owner copies the link.
 - **Local mode**: session cookies are ignored when `MM_ACCOUNTS` is off. The setup token is still required on loopback for every workspace route.
 

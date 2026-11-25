@@ -41,6 +41,11 @@
               <Input id="mm-password" v-model="password" type="password" :autocomplete="screen === 'signup' ? 'new-password' : 'current-password'" required minlength="12" maxlength="256" />
               <p v-if="screen === 'signup'" class="text-muted-foreground text-xs">At least 12 characters.</p>
             </div>
+            <div v-if="screen === 'signup' && !invite && account.bootstrap_required" class="grid gap-2">
+              <Label for="mm-bootstrap">Setup code</Label>
+              <Input id="mm-bootstrap" v-model.trim="bootstrapCode" type="password" autocomplete="off" required maxlength="200" />
+              <p class="text-muted-foreground text-xs">The first account owns this server. Use MM_BOOTSTRAP_TOKEN or the bootstrap.token file named in the server log.</p>
+            </div>
             <div v-if="screen === 'signup' && !invite" class="grid gap-2">
               <Label for="mm-workspace">Workspace name</Label>
               <Input id="mm-workspace" v-model.trim="workspaceName" maxlength="80" placeholder="Acme marketing" />
@@ -90,7 +95,7 @@ const router = useRouter()
 const account = computed(() => accountState.value)
 const PENDING = 'mm-pending-invite'
 const screen = ref(props.mode === 'join' ? 'signup' : props.mode)
-const name = ref(''), email = ref(''), password = ref(''), workspaceName = ref('')
+const name = ref(''), email = ref(''), password = ref(''), workspaceName = ref(''), bootstrapCode = ref('')
 const busy = ref(false), error = ref(''), inviteError = ref('')
 const token = ref(''), invite = ref(null)
 const showResetHelp = ref(false)
@@ -138,12 +143,12 @@ async function submit() {
   busy.value = true; error.value = ''
   try {
     if (screen.value === 'signup') {
-      await signUp({ email: email.value, password: password.value, name: name.value, ...(token.value ? { invitation: token.value } : { workspace_name: workspaceName.value || undefined }) })
+      await signUp({ email: email.value, password: password.value, name: name.value, ...(token.value ? { invitation: token.value } : { workspace_name: workspaceName.value || undefined, ...(bootstrapCode.value ? { bootstrap_token: bootstrapCode.value } : {}) }) })
     } else {
       await signIn(email.value, password.value)
       if (token.value) await acceptInvitation(token.value)
     }
-    password.value = ''
+    password.value = ''; bootstrapCode.value = ''
     done()
   } catch (err) {
     error.value = err.message
