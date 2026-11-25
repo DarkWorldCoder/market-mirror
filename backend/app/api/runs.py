@@ -137,7 +137,11 @@ def run_insights():
     recorded spend, the forecast ledger and runs still running. Cached per run by file mtimes."""
     from ..services import run_insights as insights
     root = runs_root()
-    return ok({**insights.collect(root), "root": str(root)})   # a missing root gives empty lists
+    scope = auth.current_scope()
+    local = scope is None or scope.is_local
+    # a workspace sees only the runs (and forecast ledger rows) in its run index, as in list_runs and run_detail
+    data = insights.collect(root, allowed=None if local else auth.run_allowed)   # a missing root gives empty lists
+    return ok({**data, "root": str(root) if local else ""})
 
 
 def _sim_folder(sid: Any) -> Optional[Path]:
