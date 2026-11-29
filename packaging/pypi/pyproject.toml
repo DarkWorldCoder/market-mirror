@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "marketmirror"
-version = "0.4.2"
+version = "0.5.0"
 description = "MCP server that tests ads, prices, emails and sales pitches on simulated buyers and returns a go / iterate / no-go report."
 readme = "README.md"
 requires-python = ">=3.9"
