@@ -3910,7 +3910,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":
             try:
-                Client(a.base_url, lang=a.lang or "en").get("/health")
+                Client(a.base_url, lang=a.lang or "en").get("/health", retries=1, timeout=10)
             except Exception:  # noqa: BLE001 - backtest works offline; pairs are stored only when the backend is up
                 offline = True
         c = None if offline else Client(a.base_url, lang=a.lang or "en")
