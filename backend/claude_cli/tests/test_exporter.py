@@ -4,6 +4,7 @@ Run:  python -m unittest discover -s backend/claude_cli/tests -v
   or: cd backend && uv run --no-sync python -m pytest claude_cli/tests -q
 """
 
+import argparse
 import json
 import os
 import re
@@ -253,9 +254,8 @@ class CLITests(unittest.TestCase):
 
     def test_parser_has_all_commands(self):
         p = mirofish.build_parser()
-        for cmd in ["health", "run", "upload", "build-graph", "create-sim", "prepare", "start", "status",
-                    "report", "chat", "interview", "list", "export", "pitch", "ideas", "quickstart", "captions", "understand", "calibrate", "emailtest", "test", "study", "predict", "research", "context"]:
-            self.assertIn(cmd, mirofish.COMMANDS)
+        (subparsers,) = [a for a in p._actions if isinstance(a, argparse._SubParsersAction)]
+        self.assertEqual(set(subparsers.choices), set(mirofish.COMMANDS))
         a = p.parse_args(["run", "--seed", "a.md", "--requirement", "q", "--max-rounds", "3", "--platform", "reddit"])
         self.assertEqual((a.max_rounds, a.platform), (3, "reddit"))
         self.assertEqual(mirofish.platform_flags("reddit"), {"enable_twitter": False, "enable_reddit": True})
