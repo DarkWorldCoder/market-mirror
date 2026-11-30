@@ -5,6 +5,7 @@ on:
     paths:
       - "**/*.md"
       - "**/*.html"
+      - "docs/llms.txt"
       - ".github/workflows/links.yml"
   schedule:
     - cron: "23 6 * * 1"
@@ -25,10 +26,13 @@ jobs:
         with:
           args: >-
             --offline
+            --include-fragments
             --no-progress
             README.md
             CONTRIBUTING.md
             'docs/**/*.md'
+            'docs/**/*.html'
+            docs/llms.txt
           fail: true
 
   external-links:
@@ -43,10 +47,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: >-
+            --include-fragments
             --no-progress
             --max-retries 3
-            --exclude-mail
             README.md
             CONTRIBUTING.md
             'docs/**/*.md'
+            'docs/**/*.html'
+            docs/llms.txt
           fail: true
