@@ -586,6 +586,177 @@ class CodeRabbitFixes(unittest.TestCase):
                          sequential=ex["sequential"], seed=ex["seed"], correction=ex["correction"])
         self.assertEqual(res["guardrails"][0]["metric"], "refunds")
 
+def cupac_rows(seed, lift=0.0, n=2000, lo=0.02, hi=0.95):
+    """Per-user rows where the chance of converting is the covariate itself (a perfect simulated prediction)."""
+    rng = random.Random(seed)
+    rows = []
+    for i in range(n):
+        v = "A" if i % 2 else "B"
+        x = rng.uniform(lo, hi)
+        p = min(1.0, x + (lift if v == "B" else 0.0))
+        rows.append({"variant": v, "converted": int(rng.random() < p), "pred_rate": round(x, 4),
+                     "segment": "high" if x > 0.5 else "low"})
+    return rows
+
+
+class Cupac(unittest.TestCase):
+    def test_unbiased_on_a_null(self):
+        # no true difference: across 120 seeded tests the CUPAC difference averages 0 (within 3 standard errors),
+        # as the raw difference does, and its spread is smaller
+        raw, adj = [], []
+        for seed in range(120):
+            c = ab.analyze(cupac_rows(seed), control="A", covariate="pred_rate", draws=200)["comparisons"][0]
+            raw.append(c["raw"]["diff_points"]["value"])
+            adj.append(c["diff_points"]["value"])
+        mean = sum(adj) / len(adj)
+        sd = (sum((x - mean) ** 2 for x in adj) / (len(adj) - 1)) ** 0.5
+        sd_raw = (sum((x - sum(raw) / len(raw)) ** 2 for x in raw) / (len(raw) - 1)) ** 0.5
+        self.assertLess(abs(mean), 3 * sd / len(adj) ** 0.5, (mean, sd))
+        self.assertLess(sd, sd_raw)
+
+    def test_interval_shrinks_with_a_correlated_covariate(self):
+        res = ab.analyze(cupac_rows(11, lift=0.05), control="A", covariate="pred_rate", covariate_run="launch_run")
+        c, cov = res["comparisons"][0], res["covariate"]
+        self.assertTrue(cov["applied"])
+        self.assertGreater(cov["variance_reduction"], 0.25)
+        self.assertGreater(c["interval_shrink"], 0.1)
+        width = c["diff_points"]["hi"] - c["diff_points"]["lo"]
+        raw = c["raw"]["diff_points"]
+        self.assertLess(width, raw["hi"] - raw["lo"])
+        self.assertEqual(cov["run"], "launch_run")
+        self.assertEqual(cov["evidence"], "simulated")
+        md = ab.render_markdown(res)
+        self.assertIn("CUPAC", md)
+        self.assertIn("simulation run launch_run (simulated)", md)
+
+    def test_per_segment_covariate_from_a_run(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        run = os.path.join(d, "sim_run")
+        os.makedirs(run)
+        with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"marketing": {"by_segment": [{"key": "High", "convert_yes": 72.0}, {"key": "low", "convert_yes": 25.0}]}}, f)
+        rows = [{k: v for k, v in r.items() if k != "pred_rate"} for r in cupac_rows(5)]
+        res = ab.analyze(rows, control="A", covariate_run=run, segment_field="segment")
+        cov = res["covariate"]
+        self.assertTrue(cov["applied"])
+        self.assertEqual(cov["join"], "by segment")
+        self.assertEqual(cov["run"], "sim_run")
+        self.assertEqual(cov["missing"], 0)
+        self.assertGreater(cov["variance_reduction"], 0.1)
+        self.assertAlmostEqual(cov["covariate_mean"], 0.485, delta=0.05)    # shares in % read as 0-1
+
+    def test_needs_per_user_rows_and_a_real_column(self):
+        res = ab.analyze(agg(("A", 1000, 200), ("B", 1000, 240)), covariate="pred_rate")
+        self.assertFalse(res["covariate"]["applied"])
+        self.assertEqual(res["verdict"]["headline"], "Ship B")
+        with self.assertRaises(ValueError):
+            ab.analyze(cupac_rows(1, n=200), covariate="nope")
+
+
+class GroupSequential(unittest.TestCase):
+    def test_obf_matches_the_published_k4_boundaries(self):
+        # O'Brien-Fleming, 4 equally spaced looks, two-sided alpha 0.05: 4.05, 2.86, 2.34, 2.02 (z)
+        d = ab.gs_boundaries(4, 0.05, "obf")
+        z = [b["z"] for b in d["boundaries"]]
+        for got, want in zip(z, (4.05, 2.86, 2.34, 2.02)):
+            self.assertAlmostEqual(got, want, delta=0.01)
+        self.assertAlmostEqual(d["boundaries"][-1]["alpha_spent"], 0.05, places=5)
+
+    def monte_carlo(self, d, reps=40000, seed=17):
+        rng = random.Random(seed)
+        ts = [b["fraction"] for b in d["boundaries"]]
+        bs = [b["z"] for b in d["boundaries"]]
+        hits = 0
+        for _ in range(reps):
+            s, prev = 0.0, 0.0
+            for t, b in zip(ts, bs):
+                s += rng.gauss(0, (t - prev) ** 0.5)
+                prev = t
+                if abs(s / t ** 0.5) >= b:
+                    hits += 1
+                    break
+        return hits / reps
+
+    def test_type_one_error_by_monte_carlo(self):
+        # under the null the chance of crossing at any look is alpha (SE of 40,000 draws at 5% is 0.0011)
+        for spending, looks, fr in (("obf", 4, None), ("pocock", 4, None), ("ld-obf", 3, (0.3, 0.7, 1.0)),
+                                    ("ld-pocock", 5, None)):
+            d = ab.gs_boundaries(looks, 0.05, spending, fr)
+            self.assertAlmostEqual(self.monte_carlo(d), 0.05, delta=0.0045, msg=spending)
+
+    def test_plan_inflates_the_sample_and_analyze_reads_the_boundary(self):
+        p = ab.plan(0.03, mde_rel=0.1, daily_traffic=2000, looks=4)
+        gs = p["group_sequential"]
+        self.assertGreater(gs["max_n_per_arm"], p["n_per_arm"])
+        self.assertLess(gs["inflation"], 1.1)
+        self.assertEqual(gs["boundaries"][-1]["n_per_arm"], gs["max_n_per_arm"])
+        self.assertIn("mSPRT", ab.render_plan_markdown(p))
+        rows = agg(("A", 20000, 800), ("B", 20000, 880))         # z about 2.0: below look 2's 2.86, above the final 2.02
+        early = ab.analyze(rows, look=2, looks=4)
+        self.assertEqual(early["verdict"]["decision"], "keep_running")
+        self.assertIn("look 3 of 4", early["verdict"]["headline"])
+        self.assertFalse(early["comparisons"][0]["significant"])
+        rows = agg(("A", 20000, 800), ("B", 20000, 882))
+        final = ab.analyze(rows, look=4, looks=4)
+        self.assertGreater(final["comparisons"][0]["group_sequential"]["abs_z"], 2.024)
+        self.assertEqual(final["verdict"]["decision"], "ship")
+        self.assertIn("Group sequential read", ab.render_markdown(final))
+        with self.assertRaises(ValueError):
+            ab.analyze(rows, look=2, looks=4, sequential=True)
+        with self.assertRaises(ValueError):
+            ab.analyze(rows, look=5, looks=4)
+
+
+class NonInferiorityGuardrails(unittest.TestCase):
+    ROWS = [{"variant": "A", "visitors": 20000, "conversions": 800, "refunds": 100},
+            {"variant": "B", "visitors": 20000, "conversions": 950, "refunds": 135}]
+
+    def test_parse(self):
+        self.assertEqual(ab.guardrail_parts("refunds:0.5pp:lower")[2]["unit"], "pp")
+        name, lower, m = ab.guardrail_parts("retention:-2%:higher")
+        self.assertEqual((name, lower, m["unit"], m["value"]), ("retention", False, "relative", 2.0))
+        self.assertEqual(ab.guardrail_parts("refunds"), ("refunds", True, None))
+        with self.assertRaises(ValueError):
+            ab.guardrail_parts("refunds:sideways")
+
+    def test_primary_win_with_a_failed_guardrail_holds(self):
+        res = ab.analyze(self.ROWS, guardrails=["refunds:0.1pp:lower"])
+        self.assertTrue(res["comparisons"][0]["significant"])
+        g = res["guardrails"][0]
+        self.assertFalse(g["passed"])
+        self.assertGreater(g["non_inferiority"]["bound"], 0.1)
+        self.assertEqual(res["verdict"]["decision"], "hold")
+        self.assertIn("non-inferiority", res["verdict"]["headline"])
+        md = ab.render_markdown(res)
+        self.assertIn("## Decision rule", md)
+        self.assertIn("| Significant win | Any fails | Hold: fix it or retest |", md)
+
+    def test_wide_margin_passes_and_ships(self):
+        res = ab.analyze(self.ROWS, guardrails=["refunds:0.5pp:lower"])
+        self.assertTrue(res["guardrails"][0]["passed"])
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        self.assertIn("non-inferiority margin", " ".join(res["verdict"]["reasons"]))
+
+    def test_relative_margin_on_a_higher_is_better_mean(self):
+        rng = random.Random(4)
+        rows = [{"variant": v, "converted": int(rng.random() < (0.3 if v == "B" else 0.2)),
+                 "minutes": rng.gauss(30 if v == "A" else 29.9, 5)} for i in range(4000) for v in ("A" if i % 2 else "B",)]
+        ok = ab.analyze(rows, control="A", guardrails=["minutes:-5%:higher"])
+        self.assertTrue(ok["guardrails"][0]["passed"])
+        self.assertEqual(ok["verdict"]["decision"], "ship")
+        tight = ab.analyze(rows, control="A", guardrails=["minutes:-0.1%:higher"])
+        self.assertFalse(tight["guardrails"][0]["passed"])
+        self.assertEqual(tight["verdict"]["decision"], "hold")
+        with self.assertRaises(ValueError):                    # pp is for shares, not means
+            ab.analyze(rows, control="A", guardrails=["minutes:1pp:higher"])
+
+    def test_segments_are_labelled_exploratory(self):
+        rows = [{"variant": v, "segment": s, "visitors": 2000, "conversions": k}
+                for s, ka, kb in (("mobile", 80, 130), ("desktop", 100, 104)) for v, k in (("A", ka), ("B", kb))]
+        res = ab.analyze(rows, correction="bh")
+        self.assertTrue(all(r["label"] == "exploratory" for r in res["segments"]["rows"]))
+        self.assertEqual(res["verdict"]["decision"], "ship")             # the overall test decides, not a segment
 
 class FromSimulation(unittest.TestCase):
     def setUp(self):
@@ -726,6 +897,26 @@ class McpTool(unittest.TestCase):
         os.symlink(target, os.path.join(self.d, "mirofish_runs", "sim_run", "abtest.json"))
         with self.assertRaises(ValueError):
             self.mcp.call("ab_test", {"action": "analyze", "data": data, "run": "sim_run"})
+        self.assertEqual(len(self.calls), n)
+
+    def test_cupac_and_sequential_options(self):
+        data = os.path.join(self.d, "r.csv")
+        with open(data, "w", encoding="utf-8") as f:
+            f.write("variant,converted,pred_rate\nA,1,0.3\nB,0,0.2\n")
+        self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate": "pred_rate", "covariate_run": "sim_run",
+                                  "look": 2, "looks": 4, "spending": "obf"})
+        args = self.calls[-1]
+        self.assertEqual(args[args.index("--covariate") + 1], "pred_rate")
+        self.assertEqual(args[args.index("--covariate-run") + 1],
+                         os.path.realpath(os.path.join(self.d, "mirofish_runs", "sim_run")))
+        self.assertEqual(args[args.index("--looks") + 1], "4")
+        self.mcp.call("ab_test", {"action": "plan", "baseline": 0.03, "mde_rel": 0.1, "looks": 3, "spending": "pocock"})
+        self.assertIn("--spending", self.calls[-1])
+        n = len(self.calls)
+        with self.assertRaises(ValueError):
+            self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate_run": "../outside"})
+        with self.assertRaises(ValueError):
+            self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate": self.d})
         self.assertEqual(len(self.calls), n)
 
     def test_reads_must_be_regular_files(self):

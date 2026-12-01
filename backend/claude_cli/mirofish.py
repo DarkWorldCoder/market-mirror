@@ -2306,7 +2306,9 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
             res = ab.analyze(data, control=a.control, split=_split_arg(a.split), metric=a.metric, exposure=a.exposure,
                              guardrails=a.guardrail or [], sequential=a.sequential, seed=a.seed, alpha=a.alpha,
                              power=a.power, tau=a.tau, min_lift=a.min_lift, correction=a.correction,
-                             segment_field=a.segment_field, per_user=a.per_user)
+                             segment_field=a.segment_field, per_user=a.per_user, covariate=a.covariate,
+                             covariate_run=a.covariate_run, look=a.look, looks=a.looks, spending=a.spending,
+                             fractions=_split_arg(a.fractions))
             paths = ab.save(res, out)
             v = res["verdict"]
             log(f"abtest: {v['headline']} (real data, {len(res['arms'])} variants, control {res['control']})")
@@ -2319,7 +2321,8 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
                 if a.baseline is None:
                     raise ValueError("abtest plan needs --baseline (e.g. 0.03) or --run-dir")
                 res = ab.plan(a.baseline, mde_abs=a.mde_abs, mde_rel=a.mde_rel, alpha=a.alpha, power=a.power,
-                              arms=a.arms, daily_traffic=a.daily, n=a.n)
+                              arms=a.arms, daily_traffic=a.daily, n=a.n, looks=a.looks, spending=a.spending,
+                              fractions=_split_arg(a.fractions))
             if a.out:
                 os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
                 with open(a.out, "w", encoding="utf-8") as f:
@@ -3542,6 +3545,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--guardrail", action="append", help="analyze: a guardrail column; a significant move the wrong way "
                                                        "blocks shipping (refunds:lower / retention:higher; repeatable)")
     s.add_argument("--sequential", action="store_true", help="analyze: always-valid p-values (mSPRT) for peeking")
+    s.add_argument("--covariate", help="analyze: CUPAC covariate, a per-user column (e.g. pred_rate) or a JSON map "
+                                       "{segment: rate} joined by the segment column")
+    s.add_argument("--covariate-run", help="analyze: the simulation run the covariate came from (named in the output); "
+                                           "without --covariate its per-segment simulated rates are used")
+    s.add_argument("--look", type=int, help="analyze: which planned look this is (group sequential), with --of")
+    s.add_argument("--looks", "--of", dest="looks", type=int,
+                   help="plan / analyze: number of planned looks for a group sequential design")
+    s.add_argument("--spending", choices=["obf", "pocock", "ld-obf", "ld-pocock"], default="obf",
+                   help="group sequential boundaries: classical O'Brien-Fleming or Pocock, or Lan-DeMets spending of "
+                        "either type (ld-*, for looks that drift from the plan; default obf)")
+    s.add_argument("--fractions", help="group sequential: information fraction at each look, e.g. 0.3,0.6,1 "
+                                       "(default equal spacing)")
     s.add_argument("--per-user", action="store_true", help="analyze: read rows with a user id next to exposure and "
                                                           "metric columns as per-user ratio rows (default: only when "
                                                           "the ids vary within an arm)")

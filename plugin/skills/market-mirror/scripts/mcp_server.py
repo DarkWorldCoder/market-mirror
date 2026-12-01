@@ -844,7 +844,14 @@ TOOLS = [
         "baseline and a lift, or from a run's simulated split test (`run`): the shrunk simulated lift and half of it "
         "(simulated gaps run 2-4x larger than real ones); call that effect simulated and a planning assumption. "
         "action=score checks a run's simulated winner against a real abtest.json and appends the score to the forecast "
-        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated."),
+        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated. "
+        "Options: `covariate` (a per-user column such as pred_rate, or the absolute path of a {segment: rate} map) and "
+        "`covariate_run` (the run it came from; alone, its simulated rate per segment is joined by segment) apply CUPAC "
+        "and report the variance cut; say the covariate is simulated. `looks` with `look` reads the test against a "
+        "group sequential boundary (spending obf or pocock, or ld-obf / ld-pocock when looks drift); `looks` on plan "
+        "gives the boundaries per look and the inflated maximum sample size. Guardrails take a non-inferiority margin: "
+        "refunds:0.5pp:lower or retention:-2%:higher; the verdict ships only when the primary metric wins and every "
+        "guardrail passes."),
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
          "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
@@ -853,6 +860,11 @@ TOOLS = [
          "guardrails": {"type": "array", "items": {"type": "string"}, "description": "e.g. refunds, retention:higher"},
          "sequential": {"type": "boolean"}, "correction": {"type": "string", "enum": ["holm", "bh"]},
          "segment_field": {"type": "string"}, "seed": {"type": "integer"},
+         "covariate": {"type": "string", "description": "analyze: CUPAC covariate column, or absolute path of a {segment: rate} map"},
+         "covariate_run": {"type": "string", "description": "analyze: run name the covariate came from"},
+         "look": {"type": "integer", "minimum": 1}, "looks": {"type": "integer", "minimum": 2, "maximum": 20},
+         "spending": {"type": "string", "enum": ["obf", "pocock", "ld-obf", "ld-pocock"]},
+         "fractions": {"type": "string", "description": "information fraction per look, e.g. 0.3,0.6,1"},
          "baseline": {"type": "number", "description": "plan: real baseline rate, 0.03 = 3%"},
          "mde_rel": {"type": "number"}, "mde_abs": {"type": "number"}, "arms": {"type": "integer"},
          "daily": {"type": "number", "description": "plan: daily traffic across all arms"},
@@ -1451,15 +1463,21 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += ["--guardrail", str(g)]
             if a.get("sequential"):
                 args.append("--sequential")
-            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed"):
+            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed", "look", "looks",
+                      "spending", "fractions"):
                 if a.get(k) not in (None, ""):
                     args += ["--" + k.replace("_", "-"), str(a[k])]
+            if a.get("covariate"):
+                cov = str(a["covariate"])
+                args += ["--covariate", _regular_file(cov, "covariate") if os.path.isabs(cov) else cov]
+            if a.get("covariate_run"):
+                args += ["--covariate-run", _contained_run(a["covariate_run"])]
         elif action == "plan":
             if run_dir:
                 args += ["--run-dir", run_dir]
             elif a.get("baseline") is None:
                 raise ValueError("plan needs baseline (e.g. 0.03) or run")
-            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control"):
+            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control", "looks", "spending", "fractions"):
                 if a.get(k) not in (None, ""):
                     args += ["--" + k.replace("_", "-"), str(a[k])]
         else:

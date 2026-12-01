@@ -26,7 +26,22 @@ in the wrong direction blocks shipping, and, when the rows carry a segment colum
 (exploratory, corrected across every segment and arm). The verdict is plain English and always says what the result
 does not show.
 
-`plan` sizes a test (standard two-proportion formula) or gives the smallest detectable effect for a fixed n.
+Three optional reads:
+
+  * CUPAC (`covariate`): a pre-experiment covariate per user (a column) or per segment (joined by the segment column),
+    such as a simulated chance of converting from a MarketMirror run. CUPED with that covariate (Deng et al. 2013;
+    CUPAC is the same estimator with a predicted covariate) cuts the variance of the conversion difference. A
+    covariate fixed before the test cannot bias the estimate; how much it helps depends on how well it predicts.
+  * Group sequential (`look` of `looks`): Lan-DeMets alpha spending (O'Brien-Fleming or Pocock type) gives an
+    efficacy boundary in z for each planned look, from the recursive normal integration of Armitage, McPherson and
+    Rowe on a fine grid. Use it when the number of looks and the end date are fixed in advance: it keeps more power
+    than mSPRT. Use mSPRT (`sequential`) when you want to look at any time and may stop at any time.
+  * Guardrails as non-inferiority (`name:margin[:higher|lower]`, e.g. `refunds:0.5pp:lower`, `retention:-2%:higher`):
+    a one-sided test that the variant is no worse than the margin. The rule ships only when the primary metric wins
+    and every guardrail passes (Schultzberg, Ankargren & Franberg 2024, Spotify's risk-aware decision rule).
+
+`plan` sizes a test (standard two-proportion formula) or gives the smallest detectable effect for a fixed n; with
+`looks` it adds the group sequential boundaries and the inflated maximum sample size.
 `plan_from_simulation` takes the shrunk simulated lift of a run's split test as a planning effect, halves it for a
 conservative case, and sizes the real test for both. `score_simulation` checks a run's simulated winner against the
 real result and appends the score to the forecast ledger.
@@ -36,6 +51,7 @@ Everything real is labelled real and everything simulated is labelled simulated.
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import math
@@ -535,6 +551,351 @@ def cuped(values: Dict[str, List[float]], pre: Dict[str, List[Optional[float]]])
 
 
 # --------------------------------------------------------------------------
+# CUPAC: CUPED with a pre-experiment covariate such as a simulated chance of converting
+# --------------------------------------------------------------------------
+
+def _mapping_rates(obj: Any) -> Dict[str, float]:
+    """{segment: rate}, {rates: {...}} or [{key|segment, rate|convert_yes}] -> {segment (casefolded): rate}."""
+    if isinstance(obj, dict) and isinstance(obj.get("rates"), dict):
+        obj = obj["rates"]
+    out: Dict[str, float] = {}
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            x = _num(v)
+            if x is not None:
+                out[str(k).strip().casefold()] = x
+    elif isinstance(obj, list):
+        for row in obj:
+            if not isinstance(row, dict):
+                continue
+            k = row.get("key") if row.get("key") is not None else row.get("segment")
+            x = next((_num(row.get(f)) for f in ("rate", "expected_convert_yes", "convert_yes") if _num(row.get(f)) is not None), None)
+            if k is not None and x is not None:
+                out[str(k).strip().casefold()] = x
+    if not out:
+        raise ValueError("the covariate map has no {segment: rate} entries")
+    return out
+
+
+def run_segment_rates(run_dir: str) -> Dict[str, float]:
+    """A run's simulated would-convert share per segment (summary.json marketing.by_segment), for CUPAC."""
+    path = os.path.join(run_dir, "summary.json")
+    if not os.path.isfile(path):
+        raise ValueError(f"covariate run {run_dir} has no summary.json")
+    rows = ((_read_json(path) or {}).get("marketing") or {}).get("by_segment") or []
+    try:
+        return _mapping_rates(rows)
+    except ValueError:
+        raise ValueError(f"covariate run {run_dir} has no simulated rate per segment (summary.json marketing.by_segment)")
+
+
+def _covariate_values(parsed: Dict[str, Any], rows: List[Dict[str, Any]], covariate: Any, covariate_run: Optional[str],
+                      segment_field: Optional[str]) -> Tuple[Dict[str, List[Optional[float]]], Dict[str, Any]]:
+    """Per-arm covariate values aligned with the per-user rows, and where they came from."""
+    km = _keymap(rows)
+    run_name = os.path.basename(os.path.abspath(covariate_run)) if covariate_run else None
+    mapping, col = None, None
+    if isinstance(covariate, dict) or isinstance(covariate, list):
+        mapping, how = _mapping_rates(covariate), "segment map you supplied"
+    elif isinstance(covariate, str) and covariate.strip():
+        if _norm(covariate) in km:
+            col, how = km[_norm(covariate)], f"column {km[_norm(covariate)]}"
+        elif covariate.lower().endswith(".json") and os.path.isfile(covariate):
+            mapping, how = _mapping_rates(_read_json(covariate)), f"segment map {os.path.basename(covariate)}"
+        else:
+            raise ValueError(f"covariate column '{covariate}' is not in the data (and is not a segment map file)")
+    elif covariate_run:
+        if not os.path.isdir(covariate_run):
+            raise ValueError(f"covariate run folder not found: {covariate_run}")
+        mapping, how = run_segment_rates(covariate_run), "simulated would-convert share per segment"
+    else:
+        raise ValueError("give a covariate column, a segment map or a covariate run")
+    seg_key = None
+    if mapping is not None:
+        seg_key = km.get(_norm(segment_field or "segment"))
+        if seg_key is None:
+            raise ValueError(f"a per-segment covariate needs a '{segment_field or 'segment'}' column to join on")
+    vals: Dict[str, List[Optional[float]]] = {}
+    missing = 0
+    for nm in parsed["order"]:
+        out = []
+        for r in parsed["arms"][nm]["raw"]:
+            if col:
+                x = _num(r.get(col))
+            else:
+                x = mapping.get(str(r.get(seg_key) if r.get(seg_key) is not None else "").strip().casefold())
+            missing += x is None
+            out.append(x)
+        vals[nm] = out
+    present = [x for v in vals.values() for x in v if x is not None]
+    if present and max(present) > 1:                     # shares written in % (34.5): use 0-1 shares
+        vals = {nm: [None if x is None else x / 100.0 for x in v] for nm, v in vals.items()}
+    meta = {"source": how, "join": f"by {seg_key}" if seg_key else "per user", "missing": missing,
+            "run": run_name, "evidence": "simulated" if (run_name or mapping is not None and covariate_run) else "supplied",
+            "label": (f"Covariate from simulation run {run_name} (simulated). It was fixed before the test, so it cannot "
+                      "bias the estimate; it only narrows the interval as far as it predicts conversion."
+                      if run_name else "Covariate you supplied. It must be fixed before the test started, or it can "
+                                       "bias the estimate.")}
+    return vals, meta
+
+
+def cupac(parsed: Dict[str, Any], rows: List[Dict[str, Any]], control: str, variants: List[str], covariate: Any,
+          covariate_run: Optional[str], segment_field: Optional[str], alpha: float) -> Dict[str, Any]:
+    """CUPED on the 0/1 conversion with a pre-experiment covariate: theta = cov(Y, X) / var(X) pooled, Y_adj =
+    Y - theta (X - mean X), Welch on the adjusted values. Reports the variance cut and how much the interval shrank."""
+    if parsed["kind"] != "per_user":
+        return {"applied": False, "reason": "CUPAC needs per-user rows {variant, converted, covariate or segment}; "
+                                            "totals do not carry the per-person spread."}
+    xs, meta = _covariate_values(parsed, rows, covariate, covariate_run, segment_field)
+    ys = {nm: parsed["arms"][nm]["ys"] for nm in parsed["order"]}
+    cup = cuped(ys, xs)
+    out: Dict[str, Any] = {**meta, "applied": bool(cup.get("applied"))}
+    if not cup.get("applied"):
+        out["reason"] = cup.get("reason")
+        return out
+    adj = cup["adjusted"]
+    vy = _var([y for nm in ys for y in ys[nm]])
+    out.update(theta=cup["theta"], variance_reduction=cup["variance_reduction"], comparisons={},
+               method="CUPED with the covariate (CUPAC), Welch t on the adjusted conversion")
+    pooled_x = [x for nm in xs for x in xs[nm] if x is not None]
+    out["covariate_mean"] = _r(_mean(pooled_x), 4)
+    if len(pooled_x) > 2 and vy > 0:
+        mx, my = _mean(pooled_x), _mean([y for nm in ys for y in ys[nm]])
+        pairs = [(x, y) for nm in ys for x, y in zip(xs[nm], ys[nm]) if x is not None]
+        sx = math.sqrt(_var([p[0] for p in pairs])) if len(pairs) > 1 else 0
+        cov = sum((x - mx) * (y - my) for x, y in pairs) / (len(pairs) - 1) if len(pairs) > 1 else 0
+        out["correlation"] = _r(cov / (sx * math.sqrt(vy)), 4) if sx > 0 else None
+    for nm in variants:
+        raw, ad = welch(ys[control], ys[nm], alpha), welch(adj[control], adj[nm], alpha)
+        wr = (raw["hi"] - raw["lo"]) if raw.get("hi") is not None else None
+        wa = (ad["hi"] - ad["lo"]) if ad.get("hi") is not None else None
+        bal = welch([x for x in xs[control] if x is not None], [x for x in xs[nm] if x is not None], alpha)
+        mc, mv = _mean(adj[control]), _mean(adj[nm])
+        vc, vv = _var(adj[control]) / len(adj[control]), _var(adj[nm]) / len(adj[nm])
+        rel, rlo, rhi = lift_delta(mc, vc, mv, vv)
+        out["comparisons"][nm] = {
+            "raw": {k: raw.get(k) for k in ("diff", "lo", "hi", "se", "p_value")},
+            "adjusted": {k: ad.get(k) for k in ("diff", "lo", "hi", "se", "t", "df", "p_value")},
+            "lift": (rel, rlo, rhi),
+            "interval_shrink": _r(1 - wa / wr, 4) if wr and wa is not None else None,
+            "balance_p": bal.get("p_value"),
+            "balance_flag": bal.get("p_value") is not None and bal["p_value"] < SRM_FAIL_P}
+    if any(c["balance_flag"] for c in out["comparisons"].values()):
+        out["warning"] = ("The covariate differs between arms (p < 0.001). A covariate fixed before the test should be "
+                          "balanced by randomization; check that it was not measured after people saw a variant.")
+    return out
+
+
+# --------------------------------------------------------------------------
+# group sequential design: Lan-DeMets alpha spending
+# --------------------------------------------------------------------------
+
+SPENDINGS = ("obf", "pocock", "ld-obf", "ld-pocock")
+GS_GRID = 401             # grid points per look for the recursive integration (Simpson's rule)
+_SQRT2PI = math.sqrt(2 * math.pi)
+MSPRT_VS_GS = ("Pick group sequential when the number of looks and the end date are fixed before the test: it keeps "
+               "more power. Pick mSPRT (--sequential) when you may look at any time or stop for reasons outside the "
+               "plan: its p-values stay valid however often you look, at the cost of a wider read at the end.")
+SPENDING_LABELS = {
+    "obf": "O'Brien-Fleming (classical shape c / sqrt(t), c solved so the total is alpha)",
+    "pocock": "Pocock (classical constant boundary, solved so the total is alpha)",
+    "ld-obf": "Lan-DeMets alpha spending, O'Brien-Fleming type",
+    "ld-pocock": "Lan-DeMets alpha spending, Pocock type"}
+
+
+def alpha_spent(t: float, alpha: float = 0.05, spending: str = "ld-obf") -> float:
+    """Cumulative two-sided alpha spent at information fraction t, symmetric boundaries with alpha / 2 per side
+    (Lan & DeMets 1983). O'Brien-Fleming type: per side 2 - 2 Phi(z_(1-a/4) / sqrt(t)); Pocock type: a ln(1 + (e - 1) t)."""
+    spending = spending if spending.startswith("ld-") else "ld-" + spending
+    if spending not in SPENDINGS:
+        raise ValueError(f"spending must be one of {', '.join(SPENDINGS)}")
+    if t <= 0:
+        return 0.0
+    t = min(1.0, t)
+    if spending == "ld-obf":
+        return min(alpha, 2 * (2 - 2 * _phi(_z(1 - alpha / 4) / math.sqrt(t))))
+    return alpha * math.log(1 + (math.e - 1) * t)
+
+
+def _fractions(looks: int, fractions: Optional[Sequence[float]] = None) -> List[float]:
+    looks = int(looks)
+    if not 1 <= looks <= 20:
+        raise ValueError("looks must be between 1 and 20")
+    if not fractions:
+        return [k / looks for k in range(1, looks + 1)]
+    ts = [float(x) for x in fractions]
+    if len(ts) != looks:
+        raise ValueError(f"give one information fraction per look ({looks}), e.g. 0.25,0.5,0.75,1")
+    if any(b <= a for a, b in zip(ts, ts[1:])) or ts[0] <= 0 or abs(ts[-1] - 1) > 1e-9:
+        raise ValueError("information fractions must increase and end at 1")
+    return ts
+
+
+def _grid(lim: float, n: int) -> Tuple[List[float], List[float]]:
+    n = n if n % 2 else n + 1
+    h = 2 * lim / (n - 1)
+    xs = [-lim + i * h for i in range(n)]
+    ws = [h / 3 * (1 if i in (0, n - 1) else 4 if i % 2 else 2) for i in range(n)]
+    return xs, ws
+
+
+def _dens(x: float) -> float:
+    return math.exp(-0.5 * x * x) / _SQRT2PI
+
+
+class _Paths:
+    """Density of the score S_k = Z_k sqrt(t_k) over the paths that have not crossed yet (Brownian motion with drift
+    `drift` per unit information), carried from look to look by convolution with the normal increment (Armitage,
+    McPherson & Rowe 1969) and integrated with Simpson's rule."""
+
+    def __init__(self, drift: float = 0.0, grid: int = GS_GRID):
+        self.drift, self.grid, self.t, self.xs, self.mass = drift, grid, 0.0, None, None
+
+    def exit(self, b: float, t: float) -> Tuple[float, float]:
+        """(upper, lower) chance of first crossing |Z| >= b at information t."""
+        c, st = b * math.sqrt(t), math.sqrt(t)
+        if self.xs is None:
+            mu = self.drift * t
+            return 1 - _phi((c - mu) / st), _phi((-c - mu) / st)
+        sd, mu = math.sqrt(t - self.t), self.drift * (t - self.t)
+        up = sum(m * (1 - _phi((c - u - mu) / sd)) for u, m in zip(self.xs, self.mass))
+        lo = sum(m * _phi((-c - u - mu) / sd) for u, m in zip(self.xs, self.mass))
+        return up, lo
+
+    def advance(self, b: float, t: float) -> None:
+        """Keep the paths with |Z| < b at information t."""
+        c = b * math.sqrt(t)
+        nxs, nws = _grid(c, self.grid)
+        if self.xs is None:
+            st, mu = math.sqrt(t), self.drift * t
+            f = [_dens((x - mu) / st) / st for x in nxs]
+        else:
+            sd, mu = math.sqrt(t - self.t), self.drift * (t - self.t)
+            f = [sum(m * _dens((s - u - mu) / sd) for u, m in zip(self.xs, self.mass)) / sd for s in nxs]
+        self.xs, self.mass, self.t = nxs, [w * v for w, v in zip(nws, f)], t
+
+
+def _crossing(bounds: Sequence[float], ts: Sequence[float], drift: float = 0.0, grid: int = GS_GRID) -> List[Tuple[float, float]]:
+    paths, out = _Paths(drift, grid), []
+    for k, (b, t) in enumerate(zip(bounds, ts)):
+        out.append(paths.exit(b, t))
+        if k < len(ts) - 1:
+            paths.advance(b, t)
+    return out
+
+
+def _shape(spending: str, ts: Sequence[float]) -> List[float]:
+    """Boundary shape t^(Delta - 1/2) of the Wang-Tsiatis family: Delta 0 is O'Brien-Fleming, 1/2 is Pocock."""
+    return [1 / math.sqrt(t) if spending == "obf" else 1.0 for t in ts]
+
+
+def _solve_constant(spending: str, ts: Sequence[float], alpha: float, grid: int) -> float:
+    """c with P(|Z_k| >= c * shape_k at some look) = alpha under the null; regula falsi (Illinois) on a bracket."""
+    shape = _shape(spending, ts)
+
+    def total(c: float) -> float:
+        return sum(u + l for u, l in _crossing([c * s for s in shape], ts, 0.0, grid)) - alpha
+
+    lo, hi = _z(1 - alpha / 2) * 0.8, _z(1 - alpha / 2) * 2.0
+    flo, fhi = total(lo), total(hi)
+    side = 0
+    c = hi
+    for _ in range(40):
+        c = (lo * fhi - hi * flo) / (fhi - flo)
+        fc = total(c)
+        if abs(fc) < 1e-9 * alpha:
+            break
+        if fc > 0:
+            lo, flo = c, fc
+            if side == 1:
+                fhi /= 2
+            side = 1
+        else:
+            hi, fhi = c, fc
+            if side == -1:
+                flo /= 2
+            side = -1
+    return c
+
+
+def _ld_bounds(spending: str, ts: Sequence[float], alpha: float, grid: int) -> List[float]:
+    """Lan-DeMets: each boundary by bisection so the chance of first crossing at that look equals the alpha spent
+    since the last look."""
+    cum = [alpha_spent(t, alpha, spending) for t in ts]
+    paths, bounds = _Paths(0.0, grid), []
+    for k, t in enumerate(ts):
+        target = cum[k] - (cum[k - 1] if k else 0.0)
+        if k == 0:
+            b = _z(1 - target / 2) if target > 0 else 12.0
+        elif target <= 0:
+            b = 12.0
+        else:
+            lo, hi = 0.0, 12.0
+            for _ in range(64):
+                mid = (lo + hi) / 2
+                if sum(paths.exit(mid, t)) > target:
+                    lo = mid
+                else:
+                    hi = mid
+            b = (lo + hi) / 2
+        bounds.append(b)
+        if k < len(ts) - 1:
+            paths.advance(b, t)
+    return bounds
+
+
+@functools.lru_cache(maxsize=64)
+def _bounds_cached(looks: int, alpha: float, spending: str, fractions: Tuple[float, ...], grid: int) -> Tuple[float, ...]:
+    ts = list(fractions)
+    if spending in ("obf", "pocock"):
+        c = _solve_constant(spending, ts, alpha, grid)
+        return tuple(c * s for s in _shape(spending, ts))
+    return tuple(_ld_bounds(spending, ts, alpha, grid))
+
+
+def gs_boundaries(looks: int, alpha: float = 0.05, spending: str = "obf", fractions: Optional[Sequence[float]] = None,
+                  grid: int = GS_GRID) -> Dict[str, Any]:
+    """Two-sided efficacy boundaries in z per look. obf / pocock: the classical shapes (c / sqrt(t) and a constant)
+    with c solved by the recursive integration so the total false-positive chance is alpha; they need the looks at
+    the planned information fractions. ld-obf / ld-pocock: Lan-DeMets alpha spending, which tolerates looks that come
+    earlier or later than planned (pass the real fractions)."""
+    if spending not in SPENDINGS:
+        raise ValueError(f"spending must be one of {', '.join(SPENDINGS)}")
+    ts = _fractions(looks, fractions)
+    bounds = list(_bounds_cached(len(ts), float(alpha), spending, tuple(ts), int(grid)))
+    cross = _crossing(bounds, ts, 0.0, grid)
+    cum, acc = [], 0.0
+    for u, l in cross:
+        acc += u + l
+        cum.append(acc)
+    return {"looks": len(ts), "spending": spending, "alpha": alpha, "fractions": [_r(t, 4) for t in ts],
+            "method": SPENDING_LABELS[spending] + f"; recursive normal integration, {grid} grid points per look",
+            "boundaries": [{"look": i + 1, "fraction": _r(t, 4), "z": _r(b, 4), "nominal_p": _r(2 * (1 - _phi(b)), 6),
+                            "alpha_spent": _r(cum[i], 6)} for i, (t, b) in enumerate(zip(ts, bounds))]}
+
+
+def gs_reject_prob(bounds: Sequence[float], fractions: Sequence[float], drift: float, grid: int = 201) -> float:
+    """Chance of crossing the upper boundary at some look when S_k = drift * t_k + W(t_k)."""
+    return sum(u for u, _ in _crossing(bounds, fractions, drift, grid))
+
+
+def gs_inflation(design: Dict[str, Any], power: float = 0.8) -> float:
+    """Maximum sample size of the group sequential design over the fixed-horizon one at the same power:
+    (drift needed / (z_(1-a/2) + z_power))^2, the drift found by bisection."""
+    bounds = [b["z"] for b in design["boundaries"]]
+    ts = [b["fraction"] for b in design["boundaries"]]
+    fixed = _z(1 - design["alpha"] / 2) + _z(power)
+    lo, hi = fixed * 0.9, fixed * 1.6
+    for _ in range(30):
+        mid = (lo + hi) / 2
+        if gs_reject_prob(bounds, ts, mid) < power:
+            lo = mid
+        else:
+            hi = mid
+    return ((lo + hi) / 2 / fixed) ** 2
+
+
+# --------------------------------------------------------------------------
 # input
 # --------------------------------------------------------------------------
 
@@ -575,15 +936,55 @@ def _pick(km: Dict[str, str], wanted: Optional[str], candidates: Sequence[str], 
     return next((km[c] for c in candidates if c in km), None)
 
 
+_DIR_LOWER = ("lower", "lower_is_better", "down")
+_DIR_HIGHER = ("higher", "higher_is_better", "up")
+
+
+def _margin(token: str) -> Optional[Dict[str, Any]]:
+    """'0.5pp' -> half a percentage point; '2%' or '-2%' -> 2% of the control's value; '0.004' -> 0.004 in the
+    metric's own units (a share for 0/1 metrics). The sign is ignored: the direction says which way is worse."""
+    t = str(token).strip().lower().replace(" ", "")
+    unit = "absolute"
+    if t.endswith("pp"):
+        unit, t = "pp", t[:-2]
+    elif t.endswith("%"):
+        unit, t = "relative", t[:-1]
+    try:
+        v = abs(float(t))
+    except ValueError:
+        return None
+    if not math.isfinite(v) or v == 0:
+        return None
+    return {"value": v, "unit": unit, "text": str(token).strip()}
+
+
+def guardrail_parts(g: str) -> Tuple[str, bool, Optional[Dict[str, Any]]]:
+    """'refunds' -> ('refunds', lower is better by name, no margin); 'retention:higher'; 'refunds:0.5pp:lower';
+    'retention:-2%:higher'. A margin turns the guardrail into a one-sided non-inferiority test."""
+    parts = [p.strip() for p in str(g).split(":")]
+    name, lower, margin = parts[0], None, None
+    for p in parts[1:]:
+        if not p:
+            continue
+        if p.lower() in _DIR_LOWER:
+            lower = True
+        elif p.lower() in _DIR_HIGHER:
+            lower = False
+        else:
+            m = _margin(p)
+            if m is None:
+                raise ValueError(f"guardrail '{g}': '{p}' is neither a direction (higher, lower) nor a margin "
+                                 "(0.5pp, 2%, 0.004)")
+            margin = m
+    if lower is None:
+        lower = any(w in name.lower() for w in LOWER_IS_BETTER)
+    return name, lower, margin
+
+
 def _guardrail_spec(g: str) -> Tuple[str, bool]:
     """'refunds' -> ('refunds', lower is better by name); 'retention:higher' / 'refunds:lower' set it explicitly."""
-    name, _, direction = str(g).partition(":")
-    name = name.strip()
-    if direction.strip().lower() in ("lower", "lower_is_better", "down"):
-        return name, True
-    if direction.strip().lower() in ("higher", "higher_is_better", "up"):
-        return name, False
-    return name, any(w in name.lower() for w in LOWER_IS_BETTER)
+    name, lower, _ = guardrail_parts(g)
+    return name, lower
 
 
 def _gkey(km: Dict[str, str], g: str) -> str:
@@ -681,11 +1082,14 @@ def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional
                 continue
             if name not in arms:
                 order.append(name)
-                arms[name] = {"k": 0, "n": 0, "values": [], "pre": [], "dates": [], "g": {g: [] for g, _ in gspecs}}
+                arms[name] = {"k": 0, "n": 0, "values": [], "pre": [], "dates": [], "ys": [], "raw": [],
+                              "g": {g: [] for g, _ in gspecs}}
             a = arms[name]
             conv = (_flag(r.get(ckey)) if ckey else 0) or 0
             a["n"] += 1
             a["k"] += conv
+            a["ys"].append(float(conv))
+            a["raw"].append(r)
             if dkey:
                 a["dates"].append((str(r.get(dkey) or "")[:10], conv, 1))
             if val:
@@ -911,7 +1315,8 @@ def _alpha_eff(alpha: float, arms: int) -> float:
 
 def plan(baseline_rate: float, mde_abs: Optional[float] = None, mde_rel: Optional[float] = None,
          alpha: float = 0.05, power: float = 0.8, arms: int = 2, daily_traffic: Optional[float] = None,
-         n: Optional[float] = None) -> Dict[str, Any]:
+         n: Optional[float] = None, looks: Optional[int] = None, spending: str = "obf",
+         fractions: Optional[Sequence[float]] = None) -> Dict[str, Any]:
     """People needed per arm to detect the effect, the total, days at daily_traffic (all arms together), and the
     smallest detectable effect at fixed n (n per arm, or what 7 / 14 / 28 days of traffic give). With more than two
     arms alpha is split across the comparisons (Bonferroni), which is what Holm needs at worst."""
@@ -950,8 +1355,33 @@ def plan(baseline_rate: float, mde_abs: Optional[float] = None, mde_rel: Optiona
             m = mde_for_n(b, per_arm, a_eff, power)
             out["mde_by_duration"].append({"days": days, "n_per_arm": int(per_arm), "mde_abs": _r(m),
                                            "mde_rel": _r(m / b, 4) if m else None})
-    if "n_per_arm" not in out and "at_n" not in out and "mde_by_duration" not in out:
+    if "n_per_arm" not in out and "at_n" not in out and "mde_by_duration" not in out and not looks:
         raise ValueError("give an effect to detect (mde_abs or mde_rel), a fixed n, or daily traffic")
+    if looks:
+        out["group_sequential"] = sequential_plan(int(looks), a_eff, power, spending, fractions, out.get("n_per_arm"),
+                                                  arms, daily_traffic)
+    return out
+
+
+def sequential_plan(looks: int, alpha: float = 0.05, power: float = 0.8, spending: str = "obf",
+                    fractions: Optional[Sequence[float]] = None, n_fixed: Optional[int] = None, arms: int = 2,
+                    daily_traffic: Optional[float] = None) -> Dict[str, Any]:
+    """Boundaries per look and the maximum sample size: the fixed-horizon n times the inflation factor that keeps the
+    same power with the planned looks."""
+    if not 2 <= int(looks) <= 20:
+        raise ValueError("looks must be between 2 and 20")
+    design = gs_boundaries(looks, alpha, spending, fractions)
+    infl = gs_inflation(design, power)
+    out: Dict[str, Any] = {**design, "inflation": _r(infl, 4), "power": power, "when_to_use": MSPRT_VS_GS}
+    if n_fixed:
+        max_n = math.ceil(n_fixed * infl)
+        out.update(n_fixed_per_arm=n_fixed, max_n_per_arm=max_n, max_total=max_n * arms)
+        for b in out["boundaries"]:
+            b["n_per_arm"] = math.ceil(max_n * b["fraction"])
+            if daily_traffic:
+                b["day"] = math.ceil(b["n_per_arm"] * arms / float(daily_traffic))
+        if daily_traffic:
+            out["days"] = math.ceil(max_n * arms / float(daily_traffic))
     return out
 
 
@@ -1003,11 +1433,24 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
             metric: Optional[str] = None, exposure: Optional[str] = None, guardrails: Sequence[str] = (),
             sequential: bool = False, seed: int = 7, alpha: float = 0.05, power: float = 0.8,
             tau: Optional[float] = None, min_lift: float = MIN_LIFT, correction: str = "holm",
-            segment_field: Optional[str] = None, draws: int = DRAWS, per_user: bool = False) -> Dict[str, Any]:
+            segment_field: Optional[str] = None, draws: int = DRAWS, per_user: bool = False,
+            covariate: Any = None, covariate_run: Optional[str] = None, look: Optional[int] = None,
+            looks: Optional[int] = None, spending: str = "obf", fractions: Optional[Sequence[float]] = None) -> Dict[str, Any]:
     """Analyse a real A/B test. See the module docstring for what each part means. per_user=True reads rows with a
-    user id next to exposure and metric columns as per-user ratio rows even when each arm has one id."""
+    user id next to exposure and metric columns as per-user ratio rows even when each arm has one id.
+    covariate / covariate_run: CUPAC. look of looks (spending, fractions): read against a group sequential boundary."""
     if correction not in CORRECTIONS:
         raise ValueError(f"correction must be one of {', '.join(CORRECTIONS)}")
+    if looks is not None or look is not None:
+        if looks is None or look is None:
+            raise ValueError("a group sequential read needs both look and looks (e.g. look 2 of 4)")
+        looks, look = int(looks), int(look)
+        if not 2 <= looks <= 20 or not 1 <= look <= looks:
+            raise ValueError("look must be between 1 and looks, and looks between 2 and 20")
+        if sequential:
+            raise ValueError("choose one: group sequential boundaries (look of looks) or always-valid mSPRT (sequential)")
+        if spending not in SPENDINGS:
+            raise ValueError(f"spending must be one of {', '.join(SPENDINGS)}")
     rows = load_rows(data)
     parsed = _parse(rows, metric, exposure, guardrails, per_user)
     order, arms = parsed["order"], parsed["arms"]
@@ -1022,6 +1465,24 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
     multi = len(order) > 2
 
     comps = [_compare(parsed, control, nm) for nm in variants]
+    cup = None
+    if covariate is not None or covariate_run:
+        cup = cupac(parsed, rows, control, variants, covariate, covariate_run, segment_field, alpha)
+        if cup.get("applied"):
+            for c in comps:
+                cc = cup["comparisons"][c["variant"]]
+                ad, (rel, rlo, rhi) = cc["adjusted"], cc["lift"]
+                c["raw"] = {k: c[k] for k in ("diff_points", "lift_pct", "z", "p_value", "test")}
+                c["diff_points"] = {"value": _r(100 * ad["diff"], 4), "lo": _r(100 * ad["lo"], 4),
+                                    "hi": _r(100 * ad["hi"], 4), "method": "CUPAC (CUPED with the covariate), Welch"}
+                c["lift_pct"] = {"value": _r(100 * rel, 3) if rel is not None else None,
+                                 "lo": _r(100 * rlo, 3) if rlo is not None else None,
+                                 "hi": _r(100 * rhi, 3) if rhi is not None else None, "method": "delta method"}
+                c["z"], c["p_value"] = ad["t"], ad["p_value"]
+                c["test"] = "Welch t on the CUPAC-adjusted conversion"
+                c["interval_shrink"] = cc["interval_shrink"]
+            for v in cup["comparisons"].values():
+                v["lift"] = [_r(x, 6) if x is not None else None for x in v["lift"]]
     adj = adjust([c["p_value"] for c in comps], correction) if multi else [c["p_value"] for c in comps]
     for c, a in zip(comps, adj):
         c["p_adjusted"] = _r(a, 6)
@@ -1034,8 +1495,8 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
                              "Fill in the dates or drop those rows, so the looks and the effect use the same rows.")
         seq = {"comparisons": {}}
         for c in comps:
-            looks, first_rate = _looks(parsed, control, c["variant"])
-            seq["comparisons"][c["variant"]] = msprt(looks, tau, first_rate)
+            seq_looks, first_rate = _looks(parsed, control, c["variant"])
+            seq["comparisons"][c["variant"]] = msprt(seq_looks, tau, first_rate)
         sc = [seq["comparisons"][c["variant"]] for c in comps]
 
         def _adj(ps: List[float]) -> List[float]:
@@ -1068,6 +1529,21 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
             now = {"better": "ahead", "worse": "behind"}.get(c["direction"], "level")
             c["sequential_note"] = (f"Earlier looks showed {c['variant']} significantly {was} than {control}, but it is "
                                     f"{now} now and the later looks do not show that with sequential evidence.")
+    gs = None
+    if looks:
+        a_eff = _alpha_eff(alpha, len(order))
+        design = gs_boundaries(looks, a_eff, spending, fractions)
+        b = design["boundaries"][look - 1]["z"]
+        for c in comps:
+            z = abs(c["z"] or 0)
+            c["group_sequential"] = {"look": look, "of": looks, "boundary_z": b, "abs_z": _r(z, 4), "crossed": z >= b}
+            c["significant"] = z >= b
+        gs = {**design, "look": look, "boundary_now": b, "nominal_p_now": _r(2 * (1 - _phi(b)), 6),
+              "interim": look < looks, "alpha_per_comparison": _r(a_eff, 6),
+              "note": (f"Look {look} of {looks}: a variant wins or loses only when |z| reaches {b:.3g} (nominal p "
+                       f"{2 * (1 - _phi(b)):.2g}). The p-values above are fixed-horizon and are not used for the "
+                       "decision at this look." + (f" With {len(order)} arms alpha is split across the comparisons "
+                                                   "(Bonferroni)." if multi else "") + " " + MSPRT_VS_GS)}
 
     if parsed["kind"] == "ratio":
         samplers = {}
@@ -1093,7 +1569,9 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
                        if multi else "none (two arms)"),
         "bayes": {k: by[k] for k in ("prior", "draws", "seed", "p_best")},
         "srm": srm_res, "sequential": seq, "revenue": _revenue(parsed, control, variants, alpha),
-        "guardrails": _guardrails(parsed, control, variants, alpha)}
+        "guardrails": _guardrails(parsed, control, variants, alpha, guardrails),
+        "covariate": ({k: v for k, v in cup.items() if k != "comparisons"} if cup else None),
+        "group_sequential": gs}
     seg = segment_field if segment_field is not None else ("segment" if "segment" in _keymap(rows) else None)
     out["segments"] = (_segments(rows, seg, metric, exposure, control, correction, alpha,
                                  per_user or parsed["kind"] == "ratio", parsed) if seg else None)
@@ -1144,7 +1622,7 @@ def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exp
             found.append({"segment": name, "variant": nm, "n_control": arm_rows[control]["n"],
                           "n_variant": arm_rows[nm]["n"], "control_pct": arm_rows[control]["pct"],
                           "variant_pct": arm_rows[nm]["pct"], "diff_points": c["diff_points"],
-                          "lift_pct": c["lift_pct"], "p_value": c["p_value"]})
+                          "lift_pct": c["lift_pct"], "p_value": c["p_value"], "label": "exploratory"})
     adj = adjust([f["p_value"] for f in found], correction) if found else []
     for f, a in zip(found, adj):
         f["p_adjusted"] = _r(a, 6)
@@ -1185,44 +1663,101 @@ def _revenue(parsed: Dict[str, Any], control: str, variants: List[str], alpha: f
     return res
 
 
-def _guardrails(parsed: Dict[str, Any], control: str, variants: List[str], alpha: float) -> List[Dict[str, Any]]:
+def _non_inferiority(diff: float, se: Optional[float], margin_abs: float, lower_better: bool,
+                     alpha: float) -> Dict[str, Any]:
+    """One-sided non-inferiority on diff = variant - control. Lower is better: passes when the upper (1 - alpha)
+    bound sits below +margin. Higher is better: passes when the lower bound sits above -margin."""
+    zq = _z(1 - alpha)
+    se = se or 0.0
+    if lower_better:
+        bound = diff + zq * se
+        passed = bound < margin_abs
+        p = _phi((diff - margin_abs) / se) if se > 0 else (0.0 if diff < margin_abs else 1.0)
+    else:
+        bound = diff - zq * se
+        passed = bound > -margin_abs
+        p = 1 - _phi((diff + margin_abs) / se) if se > 0 else (0.0 if diff > -margin_abs else 1.0)
+    return {"test": "one-sided non-inferiority, Wald z", "alpha_one_sided": alpha, "bound": bound, "p_value": _r(p, 6),
+            "passed": bool(passed)}
+
+
+def _guardrails(parsed: Dict[str, Any], control: str, variants: List[str], alpha: float,
+                specs: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """Each guardrail per variant. Without a margin: a two-sided test where a significant move the wrong way is harm.
+    With a margin (name:margin[:direction]): a one-sided non-inferiority test, which passes only when the data rule
+    out a loss bigger than the margin."""
     arms = parsed["arms"]
+    margins = {}
+    for g in specs:
+        if str(g).strip():
+            name, _, m = guardrail_parts(g)
+            margins[name] = m
     out = []
     for g, lower_better in parsed["gspecs"]:
+        m = margins.get(g)
         for nm in variants:
             c, v = arms[control], arms[nm]
-            row: Dict[str, Any] = {"metric": g, "variant": nm, "lower_is_better": lower_better}
+            row: Dict[str, Any] = {"metric": g, "variant": nm, "lower_is_better": lower_better,
+                                   "margin": m["text"] if m else None}
+            share = True
             if parsed["kind"] == "aggregate":
                 kc, kv = c["g"][g], v["g"][g]
                 if kc > c["n"] or kv > v["n"]:
                     row.update({"control": None, "variant_value": None, "unit": "% of exposure", "p_value": None,
-                                "skipped": True, "harmed": False,
+                                "skipped": True, "harmed": False, "passed": False if m else True,
                                 "note": f"Skipped {g}: its total is larger than the {parsed['exposure']} in an arm, so it is "
                                         "an amount, not a count of people. Amounts need per-user rows (variant, "
-                                        f"converted, {g}) to be tested."})
+                                        f"converted, {g}) to be tested."
+                                        + (" Its non-inferiority margin could not be checked, so it does not pass." if m else "")})
                     out.append(row)
                     continue
                 _, p = two_prop_z(kc, c["n"], kv, v["n"])
                 pc, pv = kc / c["n"], kv / v["n"]
                 row.update({"control": _r(100 * pc, 4), "variant_value": _r(100 * pv, 4), "unit": "% of exposure",
                             "p_value": _r(p, 6)})
-                diff = pv - pc
+                diff, base = pv - pc, pc
+                se = math.sqrt(pc * (1 - pc) / c["n"] + pv * (1 - pv) / v["n"])
             else:
                 xs, ys = c["g"][g], v["g"][g]
                 if all(x in (0.0, 1.0) for x in xs + ys):
                     _, p = two_prop_z(sum(xs), len(xs), sum(ys), len(ys))
                     row.update({"control": _r(100 * _mean(xs), 4), "variant_value": _r(100 * _mean(ys), 4),
                                 "unit": "% of users", "p_value": _r(p, 6)})
+                    pc, pv = _mean(xs), _mean(ys)
+                    se = math.sqrt(pc * (1 - pc) / len(xs) + pv * (1 - pv) / len(ys)) if xs and ys else 0.0
                 else:
                     w = welch(xs, ys, alpha)
                     p = w["p_value"] if w["p_value"] is not None else 1.0
                     row.update({"control": w["mean_control"], "variant_value": w["mean_variant"], "unit": "mean per user",
                                 "p_value": w["p_value"]})
-                diff = _mean(ys) - _mean(xs)
+                    share, se = False, w.get("se")
+                diff, base = _mean(ys) - _mean(xs), _mean(xs)
             worse = diff > 0 if lower_better else diff < 0
             row["harmed"] = bool(worse and p < alpha)
-            row["note"] = (f"{g} got significantly worse under {nm}." if row["harmed"] else
-                           f"No significant harm to {g} under {nm}.")
+            if not m:
+                row["passed"] = not row["harmed"]
+                row["note"] = (f"{g} got significantly worse under {nm}." if row["harmed"] else
+                               f"No significant harm to {g} under {nm}.")
+                out.append(row)
+                continue
+            if m["unit"] == "pp" and not share:
+                raise ValueError(f"guardrail {g}: a pp margin needs a 0/1 or count-per-exposure metric; {g} is a mean "
+                                 "per user, so give a relative margin (2%) or an absolute one (0.5)")
+            margin_abs = m["value"] / 100 if m["unit"] == "pp" else m["value"] / 100 * abs(base) if m["unit"] == "relative" else m["value"]
+            ni = _non_inferiority(diff, se, margin_abs, lower_better, alpha)
+            scale, unit = (100, "points") if share else (1, "per user")
+            ni["bound"] = _r(scale * ni["bound"], 4)
+            ni["margin_abs"] = _r(scale * margin_abs, 4)
+            ni["unit"] = unit
+            row["non_inferiority"] = ni
+            row["passed"] = ni["passed"]
+            side = "upper" if lower_better else "lower"
+            limit = f"{'+' if lower_better else '-'}{ni['margin_abs']:g} {unit}"
+            row["note"] = (f"{g} under {nm} is no worse than the margin {m['text']}: the one-sided {100 * (1 - alpha):g}% "
+                           f"{side} bound of the change, {ni['bound']:+g} {unit}, is inside {limit}." if ni["passed"] else
+                           f"{g} under {nm} did not pass non-inferiority at {m['text']}: the one-sided "
+                           f"{100 * (1 - alpha):g}% {side} bound of the change, {ni['bound']:+g} {unit}, reaches past "
+                           f"{limit}. That does not prove harm; it means a loss bigger than the margin is not ruled out.")
             out.append(row)
     return out
 
@@ -1232,9 +1767,10 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     comps = res["comparisons"]
     arms = parsed["arms"]
     reasons: List[str] = []
-    harmed = {g["variant"] for g in res["guardrails"] if g["harmed"]}
+    harmed = {g["variant"] for g in res["guardrails"] if not g.get("passed", not g["harmed"])}
     seq = res["input"]["sequential"]
     p_key = "sequential_p_used" if seq else "p_adjusted"
+    gs = res.get("group_sequential")
     if not res["srm"]["trusted"]:
         return {"decision": "untrusted", "headline": "Can't trust this result: sample ratio mismatch",
                 "reasons": [res["srm"]["note"]], "ship": None}
@@ -1248,17 +1784,20 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     if winners:
         best = max(winners, key=lambda c: c["diff_points"]["value"] or 0)
         if best["variant"] in harmed:
-            bad = ", ".join(g["metric"] for g in res["guardrails"] if g["harmed"] and g["variant"] == best["variant"])
+            head, why = _blocked(res, best["variant"])
             return {"decision": "hold", "headline": f"Don't ship {best['variant']} yet: it wins on {res['input']['metric']} "
-                                                    f"but hurts {bad}",
-                    "reasons": reasons + [f"{best['variant']} beat {control} (p = {best[p_key]:.4g}), but a guardrail "
-                                          "got significantly worse."], "ship": None}
+                                                    f"but {head}",
+                    "reasons": reasons + [f"{best['variant']} beat {control} (p = {best[p_key]:.4g}), but {why}"],
+                    "ship": None}
         a_best, a_ctrl = _arm(res, best["variant"]), _arm(res, control)
         lp = best["lift_pct"]
         reasons.append(f"{best['variant']} converted at {a_best['pct']:.3g}% against {a_ctrl['pct']:.3g}% for {control}"
                        + (f": a lift of {lp['value']:.3g}% ({lp['lo']:.3g}% to {lp['hi']:.3g}%)" if lp["value"] is not None else "")
                        + f", {'always-valid ' if seq else ''}p = {best[p_key]:.4g}"
                        + (" after correction." if len(comps) > 1 else "."))
+        if gs:
+            reasons.append(f"At look {gs['look']} of {gs['looks']} its |z| of {best['group_sequential']['abs_z']:.3g} "
+                           f"reached the boundary of {gs['boundary_now']:.3g}, so the test can stop here.")
         reasons.append(_clean_line(res))
         return {"decision": "ship", "headline": f"Ship {best['variant']}", "reasons": [r for r in reasons if r],
                 "ship": best["variant"]}
@@ -1266,6 +1805,21 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
         return {"decision": "keep_control", "headline": f"Keep {control}: the other variant{'s' if len(comps) > 1 else ''} did worse",
                 "reasons": reasons + [f"{c['variant']} came in {abs(c['diff_points']['value']):.3g} points lower "
                                       f"(p = {c[p_key]:.4g})." for c in losers], "ship": None}
+    lost = [f"{c['variant']} crossed the boundary on the wrong side ({abs(c['diff_points']['value']):.3g} points "
+            "lower): drop it." for c in losers]
+    if gs and gs["interim"]:
+        return {"decision": "keep_running", "headline": f"Keep running to look {gs['look'] + 1} of {gs['looks']}",
+                "reasons": reasons + lost + [f"At look {gs['look']} of {gs['looks']} no variant reached the boundary "
+                                             f"of |z| {gs['boundary_now']:.3g} in its favour (largest |z| "
+                                             f"{max(c['group_sequential']['abs_z'] for c in comps):.3g}). Keep the "
+                                             "planned schedule; do not stop early on the fixed-horizon p-values."],
+                "ship": None, "need_more_per_arm": None}
+    if gs:
+        return {"decision": "keep_control", "headline": f"No winner at the final look: keep {control}",
+                "reasons": reasons + lost + [f"At the final look ({gs['looks']} of {gs['looks']}) no variant reached "
+                                             f"|z| {gs['boundary_now']:.3g} in its favour. The planned test is over: "
+                                             f"keep {control}, or plan a new test for a smaller lift."],
+                "ship": None, "need_more_per_arm": None}
     open_comps = [c for c in comps if not c["significant"]]
     inside = [c for c in open_comps if c["lift_pct"]["lo"] is not None and
               -100 * min_lift < c["lift_pct"]["lo"] and c["lift_pct"]["hi"] < 100 * min_lift]
@@ -1318,9 +1872,27 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
 
 def _clean_line(res: Dict[str, Any]) -> str:
     """The closing reason of a ship verdict. It says the arm sizes match only when the sample ratio check passed."""
+    ni = any(g.get("margin") for g in res["guardrails"])
+    g_line = ("every guardrail passed" + (" its non-inferiority margin" if ni else ", none got worse")) if res["guardrails"] else ""
     if res["srm"]["status"] == "ok":
-        return "The arm sizes match the planned split" + (" and no guardrail got worse." if res["guardrails"] else ".")
-    return "No guardrail got worse." if res["guardrails"] else ""
+        return "The arm sizes match the planned split" + (f" and {g_line}." if g_line else ".")
+    return (g_line[0].upper() + g_line[1:] + ".") if g_line else ""
+
+
+def _blocked(res: Dict[str, Any], variant: str) -> Tuple[str, str]:
+    """(headline tail, reason) for a winner that a guardrail holds back."""
+    rows = [g for g in res["guardrails"] if g["variant"] == variant and not g.get("passed", not g["harmed"])]
+    ni = [g["metric"] + f" (margin {g['margin']})" for g in rows if g.get("margin")]
+    hurt = [g["metric"] for g in rows if not g.get("margin")]
+    heads, whys = [], []
+    if hurt:
+        heads.append("hurts " + ", ".join(hurt))
+        whys.append("a guardrail got significantly worse")
+    if ni:
+        heads.append(", ".join(ni) + " did not pass non-inferiority")
+        whys.append("a loss bigger than the margin is not ruled out on " + ", ".join(g["metric"] for g in rows
+                                                                              if g.get("margin")))
+    return " and ".join(heads), " and ".join(whys) + "."
 
 
 def _value_verdict(res: Dict[str, Any], reasons: List[str], harmed: set) -> Dict[str, Any]:
@@ -1342,10 +1914,10 @@ def _value_verdict(res: Dict[str, Any], reasons: List[str], harmed: set) -> Dict
     if winners:
         nm, m = max(winners, key=lambda w: w[1].get("diff") or 0)
         if nm in harmed:
-            bad = ", ".join(g["metric"] for g in res["guardrails"] if g["harmed"] and g["variant"] == nm)
-            return {"decision": "hold", "headline": f"Don't ship {nm} yet: it wins on {field} per user but hurts {bad}",
-                    "reasons": reasons + [f"{nm} beat {control} on {field} per user (p = {m['p_value']:.4g}), but a "
-                                          "guardrail got significantly worse."], "ship": None}
+            head, why = _blocked(res, nm)
+            return {"decision": "hold", "headline": f"Don't ship {nm} yet: it wins on {field} per user but {head}",
+                    "reasons": reasons + [f"{nm} beat {control} on {field} per user (p = {m['p_value']:.4g}), but {why}"],
+                    "ship": None}
         reasons.append(f"{nm} averaged {m['mean_variant']:.4g} {field} per user against {m['mean_control']:.4g} for "
                        f"{control}: a difference of {m['diff']:.4g} ({m['lo']:.4g} to {m['hi']:.4g}), p = "
                        f"{m['p_value']:.4g} ({how}). There is no conversion column, so this verdict reads {field} only.")
@@ -1377,9 +1949,16 @@ def _does_not_show(res: Dict[str, Any]) -> List[str]:
                    "target it.")
     else:
         out.append("It does not show effects inside segments. Slicing by segment after the fact needs its own correction.")
-    if not res["input"]["sequential"]:
+    if res.get("group_sequential"):
+        out.append("The decision uses the planned group sequential boundaries, which hold only if the looks happen at "
+                   "the planned points. When a look comes earlier or later, use ld-obf or ld-pocock with the real "
+                   "information fractions.")
+    elif not res["input"]["sequential"]:
         out.append("The p-values assume you decided the sample size in advance. If you looked daily and stopped when it "
                    "looked good, rerun with --sequential.")
+    if (res.get("covariate") or {}).get("applied"):
+        out.append("CUPAC narrows the interval but does not change what is measured. A covariate that was recorded after "
+                   "people saw a variant can bias the result; this one is only safe if it was fixed before the test.")
     if not res.get("revenue"):
         out.append(f"It covers {res['input']['metric']} only. A conversion lift is not a revenue lift; per-user rows with "
                    "a value column test revenue.")
@@ -1780,6 +2359,31 @@ def render_markdown(res: Dict[str, Any]) -> str:
           f"{res['srm']['note']}"]
     if res.get("sequential"):
         L.append(f"- Sequential: {res['sequential']['note']}")
+    cov = res.get("covariate")
+    if cov:
+        if cov.get("applied"):
+            L.append(f"- CUPAC: covariate from {cov['source']} ({cov['join']}). Variance of the conversion cut by "
+                     f"{_f(100 * (cov['variance_reduction'] or 0), 3)}% (theta {cov['theta']}, correlation "
+                     f"{_f(cov.get('correlation'), 3)}); intervals shrank by "
+                     + ", ".join(f"{_f(100 * (c.get('interval_shrink') or 0), 3)}% for {c['variant']}"
+                                 for c in res["comparisons"]) + f". {cov['label']}"
+                     + (f" {cov['missing']} people had no covariate and were left unadjusted." if cov.get("missing") else "")
+                     + (f" {cov['warning']}" if cov.get("warning") else ""))
+        else:
+            L.append(f"- CUPAC not applied: {cov.get('reason')}")
+    gs = res.get("group_sequential")
+    if gs:
+        L += ["", f"## Group sequential read: look {gs['look']} of {gs['looks']}", "", gs["note"], "",
+              f"Design: {gs['method']}, alpha {gs['alpha_per_comparison']:g} per comparison.", "",
+              "| Look | Information | Boundary (z) | Nominal p | Alpha spent |", "|---|---|---|---|---|"]
+        for b in gs["boundaries"]:
+            here = " (this look)" if b["look"] == gs["look"] else ""
+            L.append(f"| {b['look']}{here} | {_f(100 * b['fraction'])}% | {b['z']:.3f} | {_f(b['nominal_p'], 3)} | "
+                     f"{_f(b['alpha_spent'], 3)} |")
+        L += [""] + [f"- {c['variant']}: |z| = {c['group_sequential']['abs_z']:.3g}, "
+                     + ("crossed the boundary." if c["group_sequential"]["crossed"] else "below the boundary.")
+                     for c in res["comparisons"]]
+        L.append("")
     rev = res.get("revenue")
     if rev:
         if rev.get("tested"):
@@ -1812,6 +2416,30 @@ def render_markdown(res: Dict[str, Any]) -> str:
         for s in seg["skipped"]:
             which = f"{s['segment']} ({s['variant']})" if s.get("variant") else s["segment"]
             L.append(f"\nSkipped {which}: {s['reason']}")
+    if res["guardrails"]:
+        L += ["", "## Decision rule", "",
+              "Ship only when the primary metric wins and every guardrail passes (a guardrail with a margin passes its "
+              "one-sided non-inferiority test; one without a margin passes when it did not get significantly worse).", "",
+              "| Primary metric | Guardrails | Decision |", "|---|---|---|",
+              "| Significant win | All pass | Ship |", "| Significant win | Any fails | Hold: fix it or retest |",
+              "| No significant win | Any | Don't ship: keep running or keep the control |",
+              "| Significant loss | Any | Keep the control |", ""]
+        ship = res["verdict"].get("ship")
+        best = next((c for c in res["comparisons"] if c["significant"] and c["direction"] == "better"), None)
+        rows = [g for g in res["guardrails"] if best and g["variant"] == best["variant"]] or res["guardrails"]
+        passed = sum(1 for g in rows if g.get("passed", not g["harmed"]))
+        L.append(f"This test: primary metric {'won' if best else 'did not win'}"
+                 + (f" ({best['variant']})" if best else "") + f"; {passed} of {len(rows)} guardrail checks passed; "
+                 f"decision: {res['verdict']['headline']}" + ("." if not ship else f" (ship {ship})."))
+        L += ["", "| Guardrail | Variant | Margin | Control | Variant | One-sided bound | Passed |",
+              "|---|---|---|---|---|---|---|"]
+        for g in res["guardrails"]:
+            ni = g.get("non_inferiority") or {}
+            L.append(f"| {g['metric']} ({'lower' if g['lower_is_better'] else 'higher'} is better) | {g['variant']} | "
+                     f"{g.get('margin') or 'none (two-sided harm test)'} | {_f(g['control'], 4)} | "
+                     f"{_f(g['variant_value'], 4)} | "
+                     + (f"{ni['bound']:+g} {ni['unit']} vs {'+' if g['lower_is_better'] else '-'}{ni['margin_abs']:g}"
+                        if ni else "-") + f" | {'yes' if g.get('passed', not g['harmed']) else 'no'} |")
     L += ["", "## What this result does not show", ""] + [f"- {x}" for x in res["does_not_show"]]
     return "\n".join(L) + "\n"
 
@@ -1841,6 +2469,23 @@ def render_plan_markdown(p: Dict[str, Any]) -> str:
         L.append(f"With {p['at_n']['n_per_arm']:,} per arm the smallest detectable lift is {_f(100 * m)} points."
                  if m else f"With {p['at_n']['n_per_arm']:,} per arm no lift is detectable at this power: there is "
                            "not enough traffic.")
+    gs = p.get("group_sequential")
+    if gs:
+        L += ["", f"## Group sequential plan: {gs['looks']} looks", "", f"{gs['method']}, alpha {gs['alpha']:g}.", ""]
+        if gs.get("max_n_per_arm"):
+            L.append(f"The looks raise the maximum to {gs['max_n_per_arm']:,} per arm ({gs['max_total']:,} in total), "
+                     f"{_f(100 * (gs['inflation'] - 1), 3)}% above the fixed design, for the same {int(100 * gs['power'])}% "
+                     "power" + (f"; about {gs['days']} days at full length." if gs.get("days") else "."))
+        else:
+            L.append(f"Inflation factor {gs['inflation']:g}: plan {_f(100 * (gs['inflation'] - 1), 3)}% more people than "
+                     "the fixed design for the same power.")
+        L += ["", "| Look | Information | People per arm | Day | Stop if abs(z) reaches | Nominal p |",
+              "|---|---|---|---|---|---|"]
+        for b in gs["boundaries"]:
+            people = f"{b['n_per_arm']:,}" if b.get("n_per_arm") else "-"
+            L.append(f"| {b['look']} | {_f(100 * b['fraction'])}% | {people} | {b.get('day', '-')} | {b['z']:.3f} | "
+                     f"{_f(b['nominal_p'], 3)} |")
+        L += ["", gs["when_to_use"], ""]
     for d in p.get("mde_by_duration") or []:
         if d["mde_abs"]:
             L.append(f"After {d['days']} days ({d['n_per_arm']:,} per arm): smallest detectable lift "
