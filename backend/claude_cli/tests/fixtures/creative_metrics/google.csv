@@ -1,0 +1,14 @@
+Ad report
+"November 2, 2026 - November 8, 2026"
+Ad,Day,Currency code,Impr.,Clicks,Cost,Conversions,Views,Avg. impr. freq. / user
+YouTube E,2026-11-02,USD,"5,000",60,40.00,2,1500,1.20
+Search F,2026-11-02,USD,"3,000",90,45.00,1, --, --
+YouTube E,2026-11-03,USD,"5,000",60,40.00,2,1500,1.20
+Search F,2026-11-03,USD,"3,000",90,45.00,1, --, --
+YouTube E,2026-11-04,USD,"5,000",60,40.00,2,1500,1.20
+Search F,2026-11-04,USD,"3,000",90,45.00,1, --, --
+YouTube E,2026-11-05,USD,"5,000",60,40.00,2,1500,1.20
+Search F,2026-11-05,USD,"3,000",90,45.00,1, --, --
+YouTube E,2026-11-06,USD,"5,000",60,40.00,2,1500,1.20
+Search F,2026-11-06,USD,"3,000",90,45.00,1, --, --
+Total: Account,,USD,"40,000",750,425.00,15,7500, --

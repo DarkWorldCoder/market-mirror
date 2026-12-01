@@ -1616,6 +1616,29 @@ def cmd_ads_import(c: Optional[Client], a) -> Any:
         raise CLIError(str(e))
 
 
+def cmd_creative_metrics(c: Optional[Client], a) -> Any:
+    """Real per-creative hook rate, thumbstop, hold rate, CTR, CPC, CPA and a fatigue flag from Meta, TikTok and
+    Google Ads exports. Offline, no connectors, nothing is written to an ad account."""
+    import creative_metrics as cmx
+    try:
+        for p in a.ads:
+            if not os.path.isfile(p):
+                raise ValueError(f"no export at {p}")
+        out_path = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ads[0])), "creative_metrics.json")
+        if any(os.path.realpath(p) == os.path.realpath(out_path) for p in a.ads):
+            raise ValueError("the output is an input export; pass --out to write elsewhere")
+        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform)
+        paths = cmx.write(res, out_path)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"creative-metrics: {e}")
+    log("creative-metrics: " + res["reading"])
+    keep = ("hook_rate", "thumbstop", "hold_rate", "view_rate", "ctr", "cpc", "cpa")
+    return {"reading": res["reading"], "evidence": "real", "fatigued": res["fatigued"], "notes": res["notes"],
+            "creatives": [{"creative": x["creative"], "platform": x["platform"], **{k: x[k] for k in keep},
+                           "fatigue": (x.get("fatigue") or {}).get("status")} for x in res["creatives"][:50]],
+            **paths}
+
+
 def cmd_backtest(c: Optional[Client], a) -> Any:
     try:
         with open(os.path.join(a.run_dir, "feed_test.json"), encoding="utf-8") as f:
@@ -3766,6 +3789,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--json", help="summary + benchmarks JSON (default next to --out)")
     s.add_argument("--title")
 
+    s = sub.add_parser("creative-metrics", help="real per-creative hook rate, thumbstop, hold rate, CTR, CPC, CPA and a "
+                                                "fatigue flag from Meta, TikTok and Google Ads exports (offline)")
+    s.add_argument("--ads", nargs="+", required=True, help="one or more CSV / JSON exports (one platform per file)")
+    s.add_argument("--platform", choices=["auto", "meta", "tiktok", "google"], default="auto",
+                   help="the exports' platform (default: told from the column names)")
+    s.add_argument("--out", help="JSON path (default creative_metrics.json next to the first export); Markdown next to it")
+
     s = sub.add_parser("actuals-import", help="normalize ads, email, website, CRM or survey export with provenance and validation errors")
     s.add_argument("file", help="CSV or JSON export")
     s.add_argument("--source-type", required=True, choices=["ads", "email", "website", "crm", "survey"])
@@ -4554,7 +4584,7 @@ COMMANDS = {
     "stop": cmd_stop, "close-env": cmd_close_env, "status": cmd_status, "report": cmd_report,
     "chat": cmd_chat, "interview": cmd_interview, "profiles": cmd_profiles, "list": cmd_list,
     "export": cmd_export, "live": cmd_live, "survey": cmd_survey, "feedtest": cmd_feedtest,
-    "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
+    "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
     "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
@@ -4574,7 +4604,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

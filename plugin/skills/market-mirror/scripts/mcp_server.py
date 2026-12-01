@@ -1013,6 +1013,20 @@ TOOLS = [
          "field": {"type": "string"}, "map": {"type": "array", "items": {"type": "string"}},
          "price_attribute": {"type": "string"}},
          "required": ["run", "real_csv", "model"]}},
+    {"name": "creative_metrics", "description": (
+        "Real per-creative metrics from Meta, TikTok and Google Ads exports (offline, read-only: no connector, nothing is "
+        "written to an ad account). Hook rate (3-second plays / impressions, Meta), thumbstop (the platform's own "
+        "early-view column / impressions: Meta 3-second plays, TikTok 2-second views), hold rate (Meta ThruPlays / "
+        "3-second plays; TikTok 6-second / 2-second views), Google view rate, CTR, CPC, CPA, and a fatigue flag (CTR "
+        "falling while frequency rises over 5+ dated rows, Mann-Kendall). A metric whose columns are missing stays "
+        "empty, never 0. Writes creative_metrics.json/.md into the run folder or mirofish_runs/creative_metrics."),
+     "inputSchema": {"type": "object", "properties": {
+         "ads": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
+                 "description": "absolute paths of the CSV / JSON exports (one platform per file)"},
+         "platform": {"type": "string", "enum": ["auto", "meta", "tiktok", "google"]},
+         "run": {"type": "string", "description": "optional run under mirofish_runs to write into"},
+         "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["ads"]}},
     {"name": "bass", "description": (
         "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
         "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
@@ -1788,6 +1802,29 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         elif a.get("price_attribute"):
             args += ["--price-attribute", str(a["price_attribute"])]
         return _cli_result(sh(args, timeout=600))
+    if name == "creative_metrics":
+        files = a.get("ads")
+        if isinstance(files, str):
+            files = [files]
+        if not isinstance(files, list) or not files or len(files) > 10:
+            return {"error": "ads must list 1 to 10 absolute export paths"}
+        try:
+            ads = [_regular_file(f, "ads") for f in files]          # reads may sit outside mirofish_runs
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif a.get("run"):
+                out = _contained_write(os.path.join(_contained_run(a["run"]), "creative_metrics.json"))
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(ads[0]))[0])[:60] or "ads"
+                os.makedirs(os.path.join(_runs_root(), "creative_metrics"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "creative_metrics")),
+                                                    f"creative_metrics_{stem}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        platform = a.get("platform") or "auto"
+        if platform not in ("auto", "meta", "tiktok", "google"):
+            return {"error": "platform must be auto, meta, tiktok or google"}
+        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out], timeout=300))
     if name == "bass":
         try:
             run_dir = _contained_run(a.get("run"))
