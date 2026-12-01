@@ -2284,6 +2284,33 @@ def _map_arg(v: Optional[List[str]]) -> Optional[Dict[str, str]]:
     return out
 
 
+def _guardrail_check(a) -> Dict[str, Any]:
+    """Does the run's real abtest.json hold the decision back on a guardrail? The same rule the dashboard's decision
+    card and the market report apply (app/services/guardrail_rule.py). Reads only; the decision changes on export."""
+    if not a.run_dir:
+        raise ValueError("abtest guardrail-check needs --run-dir")
+    rule = market_cli.load_service("guardrail_rule")
+    path = (a.real[1:] if a.real.startswith("@") else a.real) if a.real else os.path.join(a.run_dir, "abtest.json")
+    if not os.path.isfile(path):
+        return {"hold": None, "note": f"no real A/B test at {path}, so the guardrail rule does not apply"}
+    with open(path, encoding="utf-8") as f:
+        res = json.load(f)
+    decision = None
+    sp = os.path.join(a.run_dir, "summary.json")
+    if os.path.isfile(sp):
+        with open(sp, encoding="utf-8") as f:
+            decision = (json.load(f) or {}).get("decision")
+    h = rule.hold(res)
+    after = rule.apply(decision, res) if decision else None
+    if h:
+        log("abtest: " + h["line"])
+    return {"hold": h, "abtest": os.path.abspath(path), "evidence": "real",
+            "decision_before": (decision or {}).get("capped_from") or (decision or {}).get("decision"),
+            "decision_after": (after or {}).get("decision") if after else None,
+            "note": (h["line"] if h else "The real A/B test does not hold the decision on a guardrail.")
+            + ("" if decision else " The run has no decision yet (export it first).")}
+
+
 def cmd_abtest(c: Optional[Client], a) -> Any:
     """Real A/B test results: analyze them, plan a test (from a baseline or a run's simulated split), or score a run's
     simulated winner against the real result. Offline, stdlib only, no model calls."""
@@ -2330,6 +2357,8 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
                 with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
                     f.write(ab.render_plan_markdown(res))
             return res
+        if a.action == "guardrail-check":
+            return _guardrail_check(a)
         if not a.run_dir or not a.real:
             raise ValueError("abtest score needs --run-dir and --real abtest.json")
         real = market_cli._load_json_arg(a.real if a.real.startswith("@") else "@" + a.real)
@@ -3695,7 +3724,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("abtest", help="real A/B test results: analyze (lift, intervals, SRM, sequential, CUPED, "
                                       "guardrails, verdict), plan a test, or score a run's simulated winner (offline)")
-    s.add_argument("action", choices=["analyze", "plan", "score"])
+    s.add_argument("action", choices=["analyze", "plan", "score", "guardrail-check"])
     s.add_argument("--data", help="analyze: results.csv / rows.json (or @rows.json): aggregate rows {variant, visitors, "
                                   "conversions}, per-user rows {variant, converted, value?, pre_value?} or per-user "
                                   "ratio rows {variant, numerator, denominator} / {variant, user_id, clicks, impressions}")

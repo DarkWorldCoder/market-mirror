@@ -851,9 +851,11 @@ TOOLS = [
         "group sequential boundary (spending obf or pocock, or ld-obf / ld-pocock when looks drift); `looks` on plan "
         "gives the boundaries per look and the inflated maximum sample size. Guardrails take a non-inferiority margin: "
         "refunds:0.5pp:lower or retention:-2%:higher; the verdict ships only when the primary metric wins and every "
-        "guardrail passes."),
+        "guardrail passes. action=guardrail_check (`run`) reads the run's real abtest.json and says whether a failed "
+        "guardrail holds the run's go / iterate / no-go decision back; when it does, the dashboard and the market "
+        "report never say go and name the guardrail."),
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
+         "action": {"type": "string", "enum": ["analyze", "plan", "score", "guardrail_check"]},
          "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
          "control": {"type": "string"}, "split": {"type": "string", "description": "analyze: planned split, e.g. 50,50"},
          "metric": {"type": "string"}, "exposure": {"type": "string"},
@@ -1521,8 +1523,11 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         return _cli_result(sh(args, timeout=300))
     if name == "ab_test":
         action = a.get("action")
-        if action not in ("analyze", "plan", "score"):
-            raise ValueError("action must be analyze, plan or score")
+        if action not in ("analyze", "plan", "score", "guardrail_check"):
+            raise ValueError("action must be analyze, plan, score or guardrail_check")
+        if action == "guardrail_check":
+            return _cli_result(sh(["cli", "abtest", "guardrail-check", "--run-dir", _contained_run(a.get("run"))],
+                                  timeout=120))
         args = ["cli", "abtest", action]
         run_dir = _contained_run(a["run"]) if a.get("run") else None
         for key in ("data", "real", "out"):

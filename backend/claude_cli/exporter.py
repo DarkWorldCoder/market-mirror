@@ -106,6 +106,7 @@ RUN_FILES = [
     "gtm_suite", "buying_committee", "creative_optimizer", "sales_battlecard", "journey_sim", "pricing_conjoint", "competitor_intel",
     "cro_lab", "landing_teardown", "sales_roleplay", "causal_whatif", "segment_personalization",
     "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response", "scorecard", "norms_position",
+    "abtest",
 ]
 
 
@@ -183,6 +184,17 @@ def _runs_scorecard(run_dir: str) -> Optional[Dict[str, Any]]:
     except (OSError, json.JSONDecodeError):
         return None
     return sc if isinstance(sc, dict) and isinstance(sc.get("types"), dict) else None
+
+
+def guardrail_rule():
+    """app/services/guardrail_rule.py by path (stdlib only): a real A/B test held by a guardrail is never a go."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "services",
+                        "guardrail_rule.py")
+    spec = importlib.util.spec_from_file_location("mm_guardrail_rule", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
 
 
 def load_run_dir(run_dir: str) -> Dict[str, Any]:
@@ -1248,6 +1260,8 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
     mk = marketing.analyze(bundle)
     summary["marketing"] = marketing.summary_block(mk)
     decision = _safe("decision", lambda: feed_view.decision(bundle, mk))
+    # a real A/B test held back by a guardrail is never a go (app/services/guardrail_rule.py)
+    decision = _safe("guardrail rule", lambda: guardrail_rule().apply(decision, bundle.get("abtest")), decision)
     summary["decision"] = decision
     insights = _safe("insights", lambda: build_insights(bundle, mk, decision, graph_stats, rounds, values), {})
     mk_sections = marketing.render_sections(mk, insights)
