@@ -800,6 +800,33 @@ TOOLS = [
          "real": {"type": "string", "description": "score: absolute path of abtest.json"},
          "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
          "required": ["action"]}},
+    {"name": "scorecard", "description": (
+        "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
+        "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
+        "Per test type (survey rate, split or creative winner, price, CTR ranking, top audience, decision): n, how often "
+        "the simulated winner was the real winner with a 95% interval, median error in points, median simulated/real "
+        "ratio, rank correlation and misses; under 5 comparisons it says 'too few to judge'. Bias checks across runs: "
+        "positivity lean (mean simulated minus real), share of calibrations that found answers too alike, and how much "
+        "the panel stretches or squeezes gaps between audiences. Lists the 10 largest misses by run. Writes "
+        "scorecard.json and scorecard.md into the runs folder and changes nothing else. Offline, no model calls. "
+        "Quote every rate with its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"},
+         "ledger": {"type": "string", "description": "forecast ledger (default <runs>/forecast_ledger.jsonl)"}}}},
+    {"name": "triage", "description": (
+        "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
+        "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
+        "groups the ones the simulation cannot separate from the leader; recommends the top `top` plus the current "
+        "control. Sizes the real test per arm (two-proportion formula, alpha 0.05, power 0.8) for half the simulated "
+        "lift, since simulated gaps run 2-4x larger than real ones, and gives the days needed at `daily` traffic. "
+        "Writes triage.json and triage.md into the run. Offline, no model calls. The ranking is simulated: say so."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "top": {"type": "integer", "minimum": 1, "description": "variants besides the control to test for real (default 2)"},
+         "baseline": {"type": "number", "description": "the control's real rate, e.g. 0.03 (default: its simulated rate)"},
+         "daily": {"type": "number", "description": "visitors or impressions per day across the whole real test"},
+         "control": {"type": "string", "description": "variant id of the current control (default: the first listed)"},
+         "source": {"type": "string", "enum": ["auto", "split", "feed", "experiment"]}}, "required": ["run"]}},
     {"name": "cli", "description": "Advanced: run any MarketMirror CLI command as a background job, e.g. ['survey','--simulation','sim_x','--offer','...']. See CLAUDE.md in the engine.",
      "inputSchema": {"type": "object", "properties": {"args": {"type": "array", "items": {"type": "string"}}}, "required": ["args"]}},
 ]
@@ -1370,6 +1397,29 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--run-dir", run_dir, "--real", str(a["real"])]
             if a.get("control"):
                 args += ["--control", str(a["control"])]
+        return _cli_result(sh(args, timeout=300))
+    if name == "scorecard":
+        runs = os.path.realpath(str(a.get("runs") or _runs_root()))
+        if not os.path.isdir(runs):
+            return {"error": f"no runs folder at {runs}"}
+        args = ["cli", "scorecard", "--runs", runs]          # scorecard.json/.md land inside the runs folder
+        if a.get("ledger"):
+            args += ["--ledger", str(a["ledger"])]
+        return _cli_result(sh(args, timeout=300))
+    if name == "triage":
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "triage", "--run-dir", run_dir]
+        if a.get("top"):
+            args += ["--top", str(int(a["top"]))]
+        for k in ("baseline", "daily"):
+            if a.get(k) not in (None, ""):
+                args += ["--" + k, str(float(a[k]))]
+        for k in ("control", "source"):
+            if a.get(k):
+                args += ["--" + k, str(a[k])]
         return _cli_result(sh(args, timeout=300))
     if name == "cli":
         return job(["cli", *[str(x) for x in a["args"]]], "cli " + " ".join(map(str, a["args"][:2])))

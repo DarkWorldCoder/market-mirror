@@ -2318,6 +2318,46 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
         raise CLIError(f"abtest {a.action}: {e}")
 
 
+def cmd_scorecard(c: Optional[Client], a) -> Any:
+    """Track record: every simulated-vs-real comparison in the runs folder (ledger, backtests, calibrations, A/B scores)."""
+    import scorecard as sc_mod
+    runs = a.runs or "mirofish_runs"
+    sc = sc_mod.build(runs, a.ledger)
+    paths = sc_mod.write(sc, a.out or os.path.join(runs, "scorecard.json"))
+    log(f"scorecard: {sc['n_comparisons']} simulated-vs-real comparisons across {sc['n_runs']} runs")
+    for line in sc["shows"][:3]:
+        log("scorecard: " + line)
+    return {"scorecard": paths["json"], "markdown": paths["markdown"], "comparisons": sc["n_comparisons"],
+            "runs": sc["n_runs"], "preregistered": sc["preregistered"], "misses": sc["misses"],
+            "types": {k: (t["reading"] if not t["judged"] else {"n": t["n"], "winner_hit": t["winner_hit"],
+                                                               "median_abs_error_points": t["median_abs_error_points"],
+                                                               "median_ratio": t["median_ratio"]})
+                      for k, t in sc["types"].items()},
+            "bias": {k: b["reading"] for k, b in sc["bias"].items()},
+            "shows": sc["shows"], "cannot_show": sc["cannot_show"], "skipped": sc["notes"]}
+
+
+def cmd_triage(c: Optional[Client], a) -> Any:
+    """Narrow many simulated variants to the few worth a real test, and size that test."""
+    import triage as tr
+    if not os.path.isdir(a.run_dir):
+        raise CLIError(f"triage: no run folder at {a.run_dir}")
+    try:
+        data = tr.load(a.run_dir, a.source)
+        t = tr.triage(data, top=a.top, baseline=a.baseline, daily=a.daily, control=a.control)
+    except ValueError as e:
+        raise CLIError(str(e))
+    paths = tr.write(t, a.run_dir, a.out)
+    p = t["plan"]
+    log(f"triage: {t['source']} test, {len(t['variants'])} variants; test {', '.join(t['test_for_real'])} for real, "
+        f"drop {len(t['drop'])}" + (f"; {p['n_per_arm']:,} per arm" if p["n_per_arm"] else "")
+        + (f", about {p['days']} days" if p["days"] else ""))
+    return {"triage": paths["json"], "markdown": paths["markdown"], "simulated": True, "source": t["source"],
+            "leader": t["leader"], "test_for_real": t["test_for_real"], "control": t["control"],
+            "cannot_separate": t["cannot_separate"], "drop": t["drop"], "n_per_arm": p["n_per_arm"],
+            "total": p["total"], "days": p["days"], "baseline": p["baseline"],
+            "baseline_is_simulated": p["baseline_is_simulated"], "warnings": t["warnings"]}
+
 def cmd_questionnaire(c: Client, a) -> Any:
     out_dir = a.run_dir or os.path.join("mirofish_runs", a.simulation)
     raw = read_text_arg(a.questions) or ""
@@ -3501,6 +3541,21 @@ def build_parser() -> argparse.ArgumentParser:
                                     "abtest_scores.jsonl next to it when it does not exist)")
     s.add_argument("--source", help="score: where the real result comes from")
     s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
+    s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
+                                         "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")
+    s.add_argument("--runs", help="runs folder (default mirofish_runs)")
+    s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
+    s.add_argument("--out", help="scorecard JSON path (default <runs>/scorecard.json; Markdown next to it)")
+
+    s = sub.add_parser("triage", help="rank a run's simulated variants (split or feed test), drop the clear losers, pick the "
+                                      "top k plus the control for a real test and size it (offline)")
+    s.add_argument("--run-dir", required=True, help="the run with the split test, feed test or experiment_result.json")
+    s.add_argument("--top", type=int, default=2, help="how many variants besides the control to test for real (default 2)")
+    s.add_argument("--baseline", type=float, help="the control's real rate, e.g. 0.03 (default: its simulated rate)")
+    s.add_argument("--daily", type=float, help="visitors or impressions per day across the whole real test")
+    s.add_argument("--control", help="variant id of the current control (default: the first variant listed)")
+    s.add_argument("--source", choices=["auto", "split", "feed", "experiment"], default="auto")
+    s.add_argument("--out", help="triage JSON path (default <run-dir>/triage.json; Markdown next to it)")
 
     s = sub.add_parser("questionnaire", help="your own questions (scale, nps, choice, multi, open) answered by the "
                                              "saved personas, with option order shuffled per person")
@@ -3983,7 +4038,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -3999,7 +4054,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "brain-response") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

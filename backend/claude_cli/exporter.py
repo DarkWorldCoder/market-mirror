@@ -105,7 +105,7 @@ RUN_FILES = [
     "report", "survey", "feed_test", "analyst_panel", "backtest", "run_manifest", "market_report", "feed_story", "pitch", "ideas", "ad_patterns", "choice_maxdiff", "choice_conjoint", "choice_gabor_granger", "focus_group", "calibration", "email_test", "research", "campaign_plan", "predictions", "study_summary", "behavior_state", "thought_stream", "thought_harvest",
     "gtm_suite", "buying_committee", "creative_optimizer", "sales_battlecard", "journey_sim", "pricing_conjoint", "competitor_intel",
     "cro_lab", "landing_teardown", "sales_roleplay", "causal_whatif", "segment_personalization",
-    "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response",
+    "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response", "scorecard",
 ]
 
 
@@ -1292,6 +1292,7 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
                          ("ad patterns", lambda: report_view.ad_patterns_section(bundle.get("ad_patterns"), insights.get("adpatterns"))),
                          ("choice tests", lambda: report_view.choice_section(bundle)),
                          ("focus group", lambda: report_view.focus_group_section(bundle.get("focus_group"))),
+                         ("track record", lambda: report_view.track_record_section(bundle.get("scorecard"))),
                          ("real-sample check", lambda: report_view.calibration_section(bundle.get("calibration"))),
                          ("feelings", lambda: report_view.emotion_section({"scopes": {"default": behavior_states(bundle)}},
                                                                           bundle.get("feed_test"), pitch,

@@ -1,0 +1,44 @@
+{
+ "creatives": [
+  {
+   "id": "control_ad",
+   "name": "Control_Ad"
+  },
+  {
+   "id": "hero",
+   "name": "Hero"
+  },
+  {
+   "id": "ugc",
+   "name": "Ugc"
+  },
+  {
+   "id": "promo",
+   "name": "Promo"
+  }
+ ],
+ "summary": {
+  "per_creative": {
+   "control_ad": {
+    "impressions": 400,
+    "expected_ctr": 1.5,
+    "ctr": 1.2
+   },
+   "hero": {
+    "impressions": 400,
+    "expected_ctr": 2.6,
+    "ctr": 2.0
+   },
+   "ugc": {
+    "impressions": 400,
+    "expected_ctr": 2.3,
+    "ctr": 2.1
+   },
+   "promo": {
+    "impressions": 400,
+    "expected_ctr": 0.4,
+    "ctr": 0.2
+   }
+  }
+ }
+}

@@ -840,6 +840,35 @@ def _allocation_html(alloc: Any) -> str:
               'segments with fewer than 10 real answers are topped up first. A plan, not a guarantee.</p>')
 
 
+def track_record_section(sc: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, str]]:
+    """'Track record': scorecard.json next to the dashboard (built by `mirofish.py scorecard`). Earlier simulated
+    results against real ones, with n on every rate and "too few to judge" where n is small."""
+    if not isinstance(sc, dict) or not isinstance(sc.get("types"), dict):
+        return None
+    m = sc.get("misses") if isinstance(sc.get("misses"), dict) else None
+    tiles = [("Comparisons", sc.get("n_comparisons", 0), f'{sc.get("n_runs", 0)} runs, {sc.get("preregistered", 0)} locked first'),
+             ("Misses", f'{m["k"]} of {m["n"]}' if m else "–", "kept in the record")]
+    rows = []
+    for t in sc["types"].values():
+        if not isinstance(t, dict):
+            continue
+        w = t.get("winner_hit") if isinstance(t.get("winner_hit"), dict) else None
+        err = t.get("median_abs_error_points")
+        rows.append([t.get("label"), t.get("n"),
+                     (f'{w["k"]} of {w["n"]} ({w["lo"]:g}–{w["hi"]:g}%)' if w else "–") if t.get("judged") else t.get("reading"),
+                     err if t.get("judged") and err is not None else "–"])
+    bias = [b.get("reading") for b in (sc.get("bias") or {}).values() if isinstance(b, dict) and b.get("reading")]
+    body = ('<div class="kpis">' + "".join(ui.kpi(v, k, hint=h) for k, v, h in tiles) + "</div>"
+            + ui.table(["Test type", "Comparisons", "Simulated winner = real winner (95%)", "Median error, points"], rows,
+                       sortable=False)
+            + "".join(f'<p class="small">{_e(x)}</p>' for x in bias)
+            + "".join(f'<p class="muted small">{_e(x)}</p>' for x in (sc.get("cannot_show") or [])[:3])
+            + f'<p class="muted small">Scorecard made {_e(str(sc.get("made_at") or "")[:10])}.</p>')
+    head = ui.section_head("Track record", "How earlier simulated results compared with real ones, misses included. "
+                           "It covers earlier runs only.")
+    return ("track-record", "Track record", head + body)
+
+
 def calibration_section(cal: Optional[Dict[str, Any]], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:
     """'Real-sample check': the calibrate verdict, the AIPW-corrected rate, and the PPI++ interval with the
     effective sample size and how many more real answers a target precision needs."""
