@@ -2178,6 +2178,15 @@ def cmd_choice_test(c: Client, a) -> Any:
         res = market_cli.choice_test(c, a.simulation, a.kind, spec, out_dir, log, a.limit, a.segment or "")
     except (ValueError, RuntimeError, OSError) as e:
         raise CLIError(str(e))
+    if a.real:
+        if a.kind != "conjoint":
+            raise CLIError("choice-test: --real calibrates a conjoint only (use calibrate for rates)")
+        try:
+            cal = calibrate_conjoint(out_dir, a.real, spec.get("price_attribute"))
+        except (ValueError, OSError, KeyError) as e:
+            raise CLIError(f"choice-test: the conjoint ran, but calibrating it with {a.real} failed: {e}")
+        log("choice-test: " + cal["reading"])
+        res["calibrated"] = {"reading": cal["reading"], **cal.pop("_paths")}
     if os.path.exists(os.path.join(out_dir, "run_manifest.json")):
         res["export"] = do_export(out_dir, os.path.join(out_dir, "dashboard.html"), None)
     return res
@@ -2930,13 +2939,9 @@ def cmd_spend_cap(c: Client, a) -> Any:
     return {"spend_cap": c.data("GET", "/api/simulation/spend-cap")}
 
 
-def cmd_calibrate(c: Client, a) -> Any:
-    """Check the run's survey against real answers (CSV) and write calibration.json with the verdict + corrected rate."""
-    import csv
-    out_dir = a.run_dir
-    bundle = exporter.load_run_dir(out_dir)
+def _survey_synthetic(bundle: Dict[str, Any], field: str) -> List[Dict[str, Any]]:
+    """The run's survey answers on `field` as 0-1 rows with each person's audience columns and raking weight."""
     meta = marketing.agent_meta(bundle)
-    field = a.field
     synthetic = []
     for r in (bundle.get("survey") or {}).get("responses") or []:
         ans = r.get("answer") or {}
@@ -2949,14 +2954,12 @@ def cmd_calibrate(c: Client, a) -> Any:
             continue
         synthetic.append({"segment": m.get("segment"), "country": m.get("country"), "gender": m.get("gender"), "age": m.get("age"),
                           "weight": m.get("weight") or 1.0, "y": y})
-    mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+    return synthetic
+
+
+def _real_answers(raw_rows: List[Dict[str, Any]], mapping: Dict[str, str], field: str) -> List[Dict[str, Any]]:
+    """Real CSV rows as 0-1 answers (yes / maybe / no, 1 / 0, true / false, or a 0-10 score) with audience columns."""
     real = []
-    try:
-        with open(a.real, encoding="utf-8-sig") as f:
-            raw_rows = list(csv.DictReader(f))
-    except OSError as e:
-        raise CLIError(f"calibrate: cannot read {a.real}: {e}")
-    raw_rows, holdout = _holdout_check(a, out_dir, raw_rows)
     for row in raw_rows:
         def col(k):
             return row.get(mapping.get(k, k))
@@ -2969,6 +2972,91 @@ def cmd_calibrate(c: Client, a) -> Any:
             except ValueError:
                 continue
         real.append({"segment": col("segment"), "country": col("country"), "gender": col("gender"), "age": col("age"), "y": y})
+    return real
+
+
+def calibrate_conjoint(run_dir: str, real_path: str, price_attribute: Optional[str] = None,
+                       choice_path: Optional[str] = None, out: Optional[str] = None) -> Dict[str, Any]:
+    """PPI++ part-worths for the run's conjoint from real choices; writes calibration_conjoint.json/.md."""
+    import csv
+    pr = market_cli.load_service("ppi_regression")
+    path = choice_path or os.path.join(run_dir, "choice_conjoint.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            choice = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"no readable conjoint at {path} ({e}); run choice-test --kind conjoint first")
+    with open(real_path, encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    tasks, shape = pr.real_conjoint_tasks(rows, choice)
+    res = pr.conjoint(choice, tasks, price_attribute=price_attribute)
+    res["real_file"] = os.path.abspath(real_path)
+    res["real_shape"] = shape
+    res["evidence"] = "real answers, made more precise by the simulated panel"
+    return _write_ppi_regression(res, out or os.path.join(run_dir, "calibration_conjoint.json"), pr)
+
+
+def _write_ppi_regression(res: Dict[str, Any], out: str, pr) -> Dict[str, Any]:
+    os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    md = os.path.splitext(out)[0] + ".md"
+    with open(md, "w", encoding="utf-8") as f:
+        f.write(pr.markdown(res))
+    res["_paths"] = {"json": os.path.abspath(out), "markdown": os.path.abspath(md)}
+    return res
+
+
+def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
+    """PPI++ regression coefficients from real answers plus the simulated panel: logistic coefficients on the survey
+    answer by audience, or the conjoint part-worths and price sensitivity. Offline, no model calls."""
+    import csv
+    pr = market_cli.load_service("ppi_regression")
+    if not os.path.isdir(a.run_dir):
+        raise CLIError(f"calibrate-regression: no run folder at {a.run_dir}")
+    try:
+        if a.model == "conjoint":
+            res = calibrate_conjoint(a.run_dir, a.real, a.price_attribute, a.choice, a.out)
+        else:
+            cal = market_cli.load_service("calibration")
+            bundle = exporter.load_run_dir(a.run_dir)
+            synthetic = _survey_synthetic(bundle, a.field)
+            with open(a.real, encoding="utf-8-sig") as f:
+                raw_rows = list(csv.DictReader(f))
+            raw_rows, holdout = _holdout_check(a, a.run_dir, raw_rows)
+            mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+            real = _real_answers(raw_rows, mapping, a.field)
+            if not synthetic or not real:
+                raise ValueError("need survey answers in the run and rows in the real CSV")
+            res = pr.logistic(real, synthetic, cal.panel_predictor(synthetic), by=a.by or ["segment"])
+            res.update({"field": a.field, "holdout": holdout, "real_file": os.path.abspath(a.real),
+                        "evidence": "real answers, made more precise by the simulated panel"})
+            res = _write_ppi_regression(res, a.out or os.path.join(a.run_dir, "calibration_logistic.json"), pr)
+    except (ValueError, OSError, KeyError) as e:
+        raise CLIError(f"calibrate-regression: {e}")
+    log("calibrate-regression: " + res["reading"])
+    paths = res.pop("_paths")
+    return {"model": res["model"], "reading": res["reading"], "lambda": res["lambda"], "n_real": res["n_real"],
+            "effective_n": res["effective_n"], "worth_extra_real": res["worth_extra_real"],
+            "coefficients": {r["name"]: {"estimate": r["estimate"], "ci": r["ci"]} for r in res["coefficients"]},
+            "price": res.get("price"), "evidence": res["evidence"], **paths}
+
+
+def cmd_calibrate(c: Client, a) -> Any:
+    """Check the run's survey against real answers (CSV) and write calibration.json with the verdict + corrected rate."""
+    import csv
+    out_dir = a.run_dir
+    bundle = exporter.load_run_dir(out_dir)
+    field = a.field
+    synthetic = _survey_synthetic(bundle, field)
+    mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+    try:
+        with open(a.real, encoding="utf-8-sig") as f:
+            raw_rows = list(csv.DictReader(f))
+    except OSError as e:
+        raise CLIError(f"calibrate: cannot read {a.real}: {e}")
+    raw_rows, holdout = _holdout_check(a, out_dir, raw_rows)
+    real = _real_answers(raw_rows, mapping, field)
     if not synthetic or not real:
         raise CLIError("calibrate: need survey answers in the run and rows in the real CSV")
     log(f"calibrate: {len(synthetic)} simulated vs {len(real)} real answers on '{field}'")
@@ -3768,6 +3856,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=int, help="ask at most this many people")
     s.add_argument("--segment", help="only this segment")
     s.add_argument("--run-dir", help="where choice_<kind>.json lands (default mirofish_runs/<simulation>)")
+    s.add_argument("--real", help="conjoint: real choices CSV; adds PPI++ part-worths with intervals "
+                                  "(calibration_conjoint.json, see calibrate-regression)")
 
     s = sub.add_parser("ask", help="talk to one saved simulated person after the run (no live environment needed)")
     s.add_argument("--simulation", required=True)
@@ -4110,6 +4200,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--budget", type=int, help="how many more real answers you can collect; the plan says which audiences "
                                               "they should come from (default: what the +-halfwidth target needs)")
 
+    s = sub.add_parser("calibrate-regression", help="PPI++ regression coefficients from real answers plus the simulated "
+                                                    "panel: logistic coefficients by audience, or conjoint part-worths "
+                                                    "and price sensitivity, with valid intervals (offline)")
+    s.add_argument("--run-dir", required=True)
+    s.add_argument("--real", required=True, help="logistic: CSV like calibrate's (segment,country,gender,age,y); conjoint: "
+                                                 "{respondent, task, choice} (task 1-based into the run's design, choice 0 "
+                                                 "= none) or one row per option shown with the attribute columns and chosen")
+    s.add_argument("--model", choices=["logistic", "conjoint"], default="logistic")
+    s.add_argument("--by", nargs="*", help="logistic: audience columns to regress on (default segment)")
+    s.add_argument("--field", default="would_convert", help="logistic: survey field (default %(default)s)")
+    s.add_argument("--map", nargs="*", help="logistic: column mapping, e.g. segment=Audience y=Converted")
+    s.add_argument("--split", help="logistic: real_split.json (default: one next to --real, if any)")
+    s.add_argument("--choice", help="conjoint: choice_conjoint.json (default <run-dir>/choice_conjoint.json)")
+    s.add_argument("--price-attribute", help="conjoint: the price attribute (default: the one in the spec)")
+    s.add_argument("--out", help="JSON path (default calibration_logistic.json / calibration_conjoint.json in the run); "
+                                 "Markdown next to it")
+
     s = sub.add_parser("real-split", help="split a fixed set of real answers between building personas (intake) and the "
                                           "held-out check (calibrate), with the interval width at each split (offline)")
     s.add_argument("--real", required=True, help="CSV of real answers or customer records")
@@ -4451,7 +4558,7 @@ COMMANDS = {
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
     "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
-    "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
+    "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
     "geo-audit": cmd_gtm, "voc-grounding": cmd_gtm, "dark-social": cmd_gtm, "search": cmd_search,
@@ -4467,7 +4574,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

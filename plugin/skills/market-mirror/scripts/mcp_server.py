@@ -996,6 +996,23 @@ TOOLS = [
          "start": {"type": "string", "description": "analyze: first day of the test, e.g. 2026-11-01"},
          "end": {"type": "string"}, "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
          "required": ["action", "history"]}},
+    {"name": "calibrate_regression", "description": (
+        "PPI++ regression coefficients (offline, no model calls): real answers plus the simulated panel give coefficients "
+        "with intervals that stay valid however good or bad the panel is (Angelopoulos et al. 2023). model=logistic: "
+        "log-odds of the survey answer by audience (real_csv like calibrate's). model=conjoint: the run's conjoint "
+        "part-worths and price sensitivity from real choices (real_csv with respondent, task, choice, task 1-based into "
+        "the run's design and choice 0 for none; or one row per option shown with the attribute columns and chosen). "
+        "Reports lambda, the real-only interval next to the calibrated one and how many real answers the panel is worth. "
+        "Writes calibration_logistic.json or calibration_conjoint.json into the run; the dashboard's Choice tests "
+        "section shows the calibrated conjoint."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "real_csv": {"type": "string", "description": "absolute path of the real answers CSV"},
+         "model": {"type": "string", "enum": ["logistic", "conjoint"]},
+         "by": {"type": "array", "items": {"type": "string"}, "description": "logistic: audience columns (default segment)"},
+         "field": {"type": "string"}, "map": {"type": "array", "items": {"type": "string"}},
+         "price_attribute": {"type": "string"}},
+         "required": ["run", "real_csv", "model"]}},
     {"name": "bass", "description": (
         "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
         "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
@@ -1749,6 +1766,27 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         for k in ("kpi", "date_col", "market_col", "treat", "treated", "weeks", "lift", "sims", "seed", "start", "end"):
             if a.get(k) not in (None, ""):
                 args += ["--" + k.replace("_", "-"), str(a[k])]
+        return _cli_result(sh(args, timeout=600))
+    if name == "calibrate_regression":
+        model = a.get("model")
+        if model not in ("logistic", "conjoint"):
+            return {"error": "model must be logistic or conjoint"}
+        try:
+            run_dir = _contained_run(a.get("run"))
+            real = _regular_file(a.get("real_csv"), "real_csv")
+            out = _contained_write(os.path.join(run_dir, f"calibration_{model}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "calibrate-regression", "--run-dir", run_dir, "--real", real, "--model", model, "--out", out]
+        if model == "logistic":
+            if a.get("by"):
+                args += ["--by", *[str(x) for x in a["by"]]]
+            if a.get("field"):
+                args += ["--field", str(a["field"])]
+            if a.get("map"):
+                args += ["--map", *[str(x) for x in a["map"]]]
+        elif a.get("price_attribute"):
+            args += ["--price-attribute", str(a["price_attribute"])]
         return _cli_result(sh(args, timeout=600))
     if name == "bass":
         try:

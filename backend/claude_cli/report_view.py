@@ -753,6 +753,22 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
         parts.append(f'<div class="card"><h3>What drives the choice (conjoint, {cj.get("answered")} people, '
                      f'none chosen {pct(cj.get("none_share"))})</h3>' + ui.table(["Attribute", "Importance"], imp, sortable=True)
                      + wtp_txt + f'<details class="tv"><summary>Part-worths</summary>{ui.table(["Attribute", "Level", "Part-worth"], pw)}</details></div>')
+    cc = bundle.get("calibration_conjoint") if isinstance(bundle.get("calibration_conjoint"), dict) else None
+    if cj and cc and cc.get("part_worths"):
+        f2 = lambda v: "–" if ui.num(v) is None else f"{float(v):+.2f}"
+        rows = [[a, lv, f2(v.get("simulated")), f2(v.get("estimate")),
+                 "reference" if v.get("reference") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
+                 "–" if not v.get("real_only_ci") else f'{f2(v["real_only_ci"][0])} to {f2(v["real_only_ci"][1])}']
+                for a, lvs in cc["part_worths"].items() for lv, v in lvs.items()]
+        pr = cc.get("price") or {}
+        price_txt = (f'<p class="small">Price sensitivity ({_e(pr.get("attribute"))}): {pr["utility_per_unit"]:+.4f} utility per unit, '
+                     f'95% interval {pr["ci"][0]:+.4f} to {pr["ci"][1]:+.4f}'
+                     + (" (falls with price)." if pr.get("falls_with_price") else " (not clearly falling with price).") + "</p>"
+                     if pr.get("ci") else "")
+        parts.append(f'<div class="card"><h3>Calibrated with {cc.get("n_real")} real choices (PPI++)</h3>'
+                     f'<p class="small">{_e(cc.get("reading") or "")}</p>'
+                     + ui.table(["Attribute", "Level", "Simulated", "Calibrated", "95% interval", "Real only"], rows)
+                     + price_txt + f'<p class="small">{_e(cc.get("label") or "")}</p></div>')
     if gg and gg.get("curve"):
         rows = [[r["price"], r.get("n"), pct(r.get("share_buy")), r.get("revenue_index") if r.get("revenue_index") is not None else "–"]
                 for r in gg["curve"]]

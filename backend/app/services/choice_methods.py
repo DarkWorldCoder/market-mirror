@@ -378,7 +378,8 @@ def run(kind: str, people: List[Dict[str, Any]], spec: Dict[str, Any], complete:
         obs = [(task, c) for a in answers for task, c in zip(design, a["choices"])]
         fit = mnl_fit(obs, attrs)
         out.update({"design": design, "fit": fit, "none_share": round(sum(1 for _, c in obs if c is None) / max(1, len(obs)), 3),
-                    "wtp": wtp_direction(fit, spec.get("price_attribute"))})
+                    "wtp": wtp_direction(fit, spec.get("price_attribute")),
+                    "price_attribute": spec.get("price_attribute")})
     else:
         out.update({"prices": prices, **gg_curve(prices, [a["buy"] for a in answers])})
     return out
