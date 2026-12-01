@@ -773,6 +773,33 @@ TOOLS = [
          "id_field": {"type": "string"}, "segment_field": {"type": "string"},
          "run": {"type": "string", "description": "a run with calibration.json, to use its panel correlation"},
          "halfwidth": {"type": "number"}, "out_dir": {"type": "string"}}, "required": ["real_csv"]}},
+    {"name": "ab_test", "description": (
+        "Real A/B tests (offline, no model calls). action=analyze reads the owner's real results (absolute path to a CSV "
+        "or JSON: aggregate rows {variant, visitors, conversions}, per-user rows {variant, converted, value?, pre_value?} "
+        "or per-user ratio rows {variant, user_id, clicks, impressions}) and writes abtest.json and abtest.md: rates with "
+        "intervals, lift, p-values corrected across arms (holm or bh), P(beats control) and expected loss, a sample "
+        "ratio check (p < 0.001: can't trust the result), optional always-valid sequential p-values for peeking, Welch "
+        "and CUPED on revenue per user, guardrails, exploratory segments, and a verdict (ship / keep running, need about "
+        "N more per arm / no real difference) with what the result does not show. action=plan sizes a test from a "
+        "baseline and a lift, or from a run's simulated split test (`run`): the shrunk simulated lift and half of it "
+        "(simulated gaps run 2-4x larger than real ones); call that effect simulated and a planning assumption. "
+        "action=score checks a run's simulated winner against a real abtest.json and appends the score to the forecast "
+        "ledger. Report analyze results as real; report plan-from-run and score inputs as simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
+         "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
+         "control": {"type": "string"}, "split": {"type": "string", "description": "analyze: planned split, e.g. 50,50"},
+         "metric": {"type": "string"}, "exposure": {"type": "string"},
+         "guardrails": {"type": "array", "items": {"type": "string"}, "description": "e.g. refunds, retention:higher"},
+         "sequential": {"type": "boolean"}, "correction": {"type": "string", "enum": ["holm", "bh"]},
+         "segment_field": {"type": "string"}, "seed": {"type": "integer"},
+         "baseline": {"type": "number", "description": "plan: real baseline rate, 0.03 = 3%"},
+         "mde_rel": {"type": "number"}, "mde_abs": {"type": "number"}, "arms": {"type": "integer"},
+         "daily": {"type": "number", "description": "plan: daily traffic across all arms"},
+         "run": {"type": "string", "description": "plan / score: a run with a simulated split test"},
+         "real": {"type": "string", "description": "score: absolute path of abtest.json"},
+         "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
+         "required": ["action"]}},
     {"name": "cli", "description": "Advanced: run any MarketMirror CLI command as a background job, e.g. ['survey','--simulation','sim_x','--offer','...']. See CLAUDE.md in the engine.",
      "inputSchema": {"type": "object", "properties": {"args": {"type": "array", "items": {"type": "string"}}}, "required": ["args"]}},
 ]
@@ -1307,6 +1334,42 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--run-dir", a["run"] if os.path.isabs(a["run"]) else os.path.join("mirofish_runs", a["run"])]
         if a.get("halfwidth"):
             args += ["--halfwidth", str(float(a["halfwidth"]))]
+        return _cli_result(sh(args, timeout=300))
+    if name == "ab_test":
+        action = a.get("action")
+        if action not in ("analyze", "plan", "score"):
+            raise ValueError("action must be analyze, plan or score")
+        args = ["cli", "abtest", action]
+        run_dir = _contained_run(a["run"]) if a.get("run") else None
+        for key in ("data", "real", "out"):
+            if a.get(key) and not os.path.isabs(str(a[key])):
+                raise ValueError(f"{key} must be an absolute path")
+        if action == "analyze":
+            if not a.get("data"):
+                raise ValueError("analyze needs data: the absolute path of the results CSV or JSON")
+            out = a.get("out") or os.path.join(run_dir or os.path.dirname(str(a["data"])), "abtest.json")
+            args += ["--data", str(a["data"]), "--out", str(out)]
+            for g in a.get("guardrails") or []:
+                args += ["--guardrail", str(g)]
+            if a.get("sequential"):
+                args.append("--sequential")
+            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed"):
+                if a.get(k) not in (None, ""):
+                    args += ["--" + k.replace("_", "-"), str(a[k])]
+        elif action == "plan":
+            if run_dir:
+                args += ["--run-dir", run_dir]
+            elif a.get("baseline") is None:
+                raise ValueError("plan needs baseline (e.g. 0.03) or run")
+            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control"):
+                if a.get(k) not in (None, ""):
+                    args += ["--" + k.replace("_", "-"), str(a[k])]
+        else:
+            if not run_dir or not a.get("real"):
+                raise ValueError("score needs run and real (absolute path of abtest.json)")
+            args += ["--run-dir", run_dir, "--real", str(a["real"])]
+            if a.get("control"):
+                args += ["--control", str(a["control"])]
         return _cli_result(sh(args, timeout=300))
     if name == "cli":
         return job(["cli", *[str(x) for x in a["args"]]], "cli " + " ".join(map(str, a["args"][:2])))

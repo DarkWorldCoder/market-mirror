@@ -1,0 +1,1577 @@
+"""Real A/B test analysis: read the results of a test you ran on real people and say what they show.
+
+`analyze` takes three shapes of rows:
+
+  * aggregate rows {variant, visitors|users|sends|impressions, conversions|clicks|...} (the column names
+    `claude_cli/actuals.py` accepts);
+  * per-user rows {variant, converted: 0/1, value?, pre_value?};
+  * per-user ratio rows {variant, numerator, denominator} (or {variant, user_id, clicks, impressions}): a ratio metric
+    such as CTR, where one person contributes many impressions. Rows of the same user are summed, and the variance
+    comes from the delta method clustered by user, so heavy users do not make the interval look narrower than it is.
+
+The control is the first variant, or the one you name. Each variant is compared with the control:
+
+  * rates with 95% intervals (Wilson for proportions, delta method for ratios);
+  * the absolute difference (Newcombe hybrid score interval for proportions, delta method for ratios);
+  * the relative lift with a delta-method interval;
+  * a z test (pooled two-proportion, or Wald on the ratio), corrected across arms with Holm (default) or
+    Benjamini-Hochberg when there are more than two arms;
+  * a Bayesian view: Beta(1,1) prior and beta-binomial posteriors for proportions (a normal approximation for ratios),
+    P(variant beats control) and the expected loss, from 20,000 seeded Monte Carlo draws, so a seed reproduces them.
+
+Checks: sample ratio mismatch (chi-square goodness of fit against the planned split; p < 0.001 means the result can't
+be trusted, p < 0.01 is a warning), an always-valid sequential p-value (mSPRT, so daily peeking does not mislead), a
+Welch t test on revenue per user with CUPED when a pre-period value exists, guardrail metrics where a significant move
+in the wrong direction blocks shipping, and, when the rows carry a segment column, the same comparison per segment
+(exploratory, corrected across every segment and arm). The verdict is plain English and always says what the result
+does not show.
+
+`plan` sizes a test (standard two-proportion formula) or gives the smallest detectable effect for a fixed n.
+`plan_from_simulation` takes the shrunk simulated lift of a run's split test as a planning effect, halves it for a
+conservative case, and sizes the real test for both. `score_simulation` checks a run's simulated winner against the
+real result and appends the score to the forecast ledger.
+
+Everything real is labelled real and everything simulated is labelled simulated. Stdlib only, no model calls.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import os
+import random
+import sys
+from datetime import datetime, timezone
+from statistics import NormalDist
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+VERSION = 1
+DRAWS = 20000
+SRM_FAIL_P = 0.001
+SRM_WARN_P = 0.01
+MIN_LIFT = 0.05            # default smallest relative lift worth finding (the verdict's "matters" line)
+CORRECTIONS = ("holm", "bh")
+# Simulated split-test arms are shrunk toward their average by this factor when a run did not save the shrunk value
+# (same prior as claude_cli/marketing.py SPLIT_SHRINK_PRIOR: simulated effects run large, Hewitt et al. 2024).
+SPLIT_SHRINK_PRIOR = 0.55
+# Simulated gaps run 2-4x larger than real ones (CLAUDE.md, segment shrink note; Chen, Zhu & Zheng 2026). The shrunk
+# lift already takes some of that out; halving it again is the conservative planning case.
+CONSERVATIVE_FACTOR = 0.5
+
+EXPOSURE_FIELDS = ("visitors", "users", "sends", "impressions", "visits", "sessions", "recipients", "delivered")
+METRIC_FIELDS = ("conversions", "signups", "purchases", "orders", "deals", "leads", "opportunities",
+                 "positive_responses", "responses", "referrals", "clicks", "opens")
+VARIANT_FIELDS = ("variant", "arm", "group", "version", "bucket", "treatment")
+USER_FIELDS = ("user_id", "user", "visitor_id", "customer_id", "uid")
+LOWER_IS_BETTER = ("refund", "unsubscribe", "complaint", "churn", "cancel", "error", "bounce", "spam", "return",
+                   "chargeback", "crash", "latency", "ticket")
+
+_N = NormalDist()
+_BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_CLI_MODS: Dict[str, Any] = {}
+
+REAL_NOTE = "Real A/B test results that you supplied. No simulation is involved in this analysis."
+SIM_NOTE = ("Simulated effect from a MarketMirror run: a planning assumption only, not a measurement. Simulated gaps run "
+            "2-4x larger than real ones, so the conservative case halves the shrunk lift.")
+
+
+# --------------------------------------------------------------------------
+# helpers shared with the CLI modules (loaded by path: this file must import without the backend's packages)
+# --------------------------------------------------------------------------
+
+def _cli(name: str):
+    """backend/claude_cli/<name>.py by path (stdlib modules: actuals, forecast_ledger, marketing)."""
+    if name in _CLI_MODS:
+        return _CLI_MODS[name]
+    cli_dir = os.path.join(_BACKEND, "claude_cli")
+    path = os.path.join(cli_dir, f"{name}.py")
+    if cli_dir not in sys.path:            # marketing.py imports its sibling `ui`
+        sys.path.append(cli_dir)
+    spec = importlib.util.spec_from_file_location(f"mm_abtest_{name}", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    _CLI_MODS[name] = mod
+    return mod
+
+
+def _phi(z: float) -> float:
+    return 0.5 * (1 + math.erf(z / math.sqrt(2)))
+
+
+def _z(p: float) -> float:
+    return _N.inv_cdf(p)
+
+
+def _r(x: Optional[float], nd: int = 6) -> Optional[float]:
+    return None if x is None or not math.isfinite(x) else round(x, nd)
+
+
+def _num(v: Any) -> Optional[float]:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return float(v)
+    if isinstance(v, (int, float)):
+        return float(v) if math.isfinite(v) else None
+    s = str(v).strip().replace(",", "").replace("$", "").replace("%", "")
+    if not s:
+        return None
+    try:
+        x = float(s)
+    except ValueError:
+        return None
+    return x if math.isfinite(x) else None
+
+
+def _flag(v: Any) -> Optional[int]:
+    if isinstance(v, bool):
+        return int(v)
+    s = str(v if v is not None else "").strip().lower()
+    if s in ("1", "1.0", "true", "yes", "y", "t", "converted"):
+        return 1
+    if s in ("0", "0.0", "false", "no", "n", "f", ""):
+        return 0
+    x = _num(v)
+    return None if x is None else int(x > 0)
+
+
+# --------------------------------------------------------------------------
+# distributions
+# --------------------------------------------------------------------------
+
+def _gammainc_upper(a: float, x: float) -> float:
+    """Regularized upper incomplete gamma Q(a, x) (series below a + 1, continued fraction above)."""
+    if x <= 0:
+        return 1.0
+    gln = math.lgamma(a)
+    if x < a + 1:
+        term = total = 1.0 / a
+        ap = a
+        for _ in range(1000):
+            ap += 1
+            term *= x / ap
+            total += term
+            if abs(term) < abs(total) * 1e-15:
+                break
+        return max(0.0, 1.0 - total * math.exp(-x + a * math.log(x) - gln))
+    b = x + 1 - a
+    c = 1.0 / 1e-300
+    d = 1.0 / b
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        d = 1e-300 if abs(d) < 1e-300 else d
+        c = b + an / c
+        c = 1e-300 if abs(c) < 1e-300 else c
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-15:
+            break
+    return min(1.0, math.exp(-x + a * math.log(x) - gln) * h)
+
+
+def chi2_sf(x: float, df: int) -> float:
+    return _gammainc_upper(df / 2.0, x / 2.0)
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    qab, qap, qam = a + b, a + 1, a - 1
+    c, d = 1.0, 1 - qab * x / qap
+    d = 1e-300 if abs(d) < 1e-300 else d
+    d = 1 / d
+    h = d
+    for m in range(1, 1000):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1 + aa * d
+        d = 1e-300 if abs(d) < 1e-300 else d
+        c = 1 + aa / c
+        c = 1e-300 if abs(c) < 1e-300 else c
+        d = 1 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1 + aa * d
+        d = 1e-300 if abs(d) < 1e-300 else d
+        c = 1 + aa / c
+        c = 1e-300 if abs(c) < 1e-300 else c
+        d = 1 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < 1e-15:
+            break
+    return h
+
+
+def betainc(a: float, b: float, x: float) -> float:
+    """Regularized incomplete beta I_x(a, b)."""
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    lbt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x)
+    if x < (a + 1) / (a + b + 2):
+        return math.exp(lbt) * _betacf(a, b, x) / a
+    return 1 - math.exp(lbt) * _betacf(b, a, 1 - x) / b
+
+
+def t_two_sided_p(t: float, df: float) -> float:
+    if not math.isfinite(t):
+        return 0.0
+    return betainc(df / 2.0, 0.5, df / (df + t * t))
+
+
+def t_ppf(q: float, df: float) -> float:
+    """Quantile of Student's t (bisection on the CDF), for q in (0.5, 1)."""
+    lo, hi = 0.0, 1000.0
+    for _ in range(200):
+        mid = (lo + hi) / 2
+        cdf = 1 - t_two_sided_p(mid, df) / 2
+        if cdf < q:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def _p_two(z: float) -> float:
+    return 2 * (1 - _phi(abs(z)))
+
+
+# --------------------------------------------------------------------------
+# proportions
+# --------------------------------------------------------------------------
+
+def wilson(k: float, n: float, z: float = 1.96) -> Tuple[Optional[float], Optional[float]]:
+    if not n:
+        return None, None
+    p = k / n
+    d = 1 + z * z / n
+    c = (p + z * z / (2 * n)) / d
+    h = z * math.sqrt(max(0.0, p * (1 - p) / n + z * z / (4 * n * n))) / d
+    return max(0.0, c - h), min(1.0, c + h)
+
+
+def newcombe(k1: float, n1: float, k2: float, n2: float, z: float = 1.96) -> Tuple[float, float, float]:
+    """p2 - p1 with Newcombe's hybrid score interval (method 10), all as fractions."""
+    p1, p2 = k1 / n1, k2 / n2
+    l1, u1 = wilson(k1, n1, z)
+    l2, u2 = wilson(k2, n2, z)
+    d = p2 - p1
+    return d, d - math.sqrt((p2 - l2) ** 2 + (u1 - p1) ** 2), d + math.sqrt((u2 - p2) ** 2 + (p1 - l1) ** 2)
+
+
+def lift_delta(e1: float, v1: float, e2: float, v2: float, z: float = 1.96) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """e2 / e1 - 1 with a delta-method interval, from two independent estimates and their variances (fractions).
+    Gradient of e2/e1 is (1/e1, -e2/e1^2). None when the control estimate is 0."""
+    if e1 <= 0:
+        return None, None, None
+    se = math.sqrt(v2 / (e1 * e1) + e2 * e2 * v1 / e1 ** 4)
+    r = e2 / e1 - 1
+    return r, r - z * se, r + z * se
+
+
+def relative_lift(k1: float, n1: float, k2: float, n2: float, z: float = 1.96) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """p2 / p1 - 1 with a delta-method interval (fractions). None when the control has no conversions."""
+    p1, p2 = k1 / n1, k2 / n2
+    return lift_delta(p1, p1 * (1 - p1) / n1, p2, p2 * (1 - p2) / n2, z)
+
+
+def two_prop_z(k1: float, n1: float, k2: float, n2: float) -> Tuple[Optional[float], float]:
+    """Pooled two-proportion z test: (z, two-sided p)."""
+    if not n1 or not n2:
+        return None, 1.0
+    p1, p2 = k1 / n1, k2 / n2
+    p = (k1 + k2) / (n1 + n2)
+    se = math.sqrt(p * (1 - p) * (1 / n1 + 1 / n2))
+    if se == 0:
+        return 0.0, 1.0
+    z = (p2 - p1) / se
+    return z, _p_two(z)
+
+
+# --------------------------------------------------------------------------
+# ratio metrics (per-user rows, clustered by user)
+# --------------------------------------------------------------------------
+
+def ratio_stats(num: Sequence[float], den: Sequence[float]) -> Dict[str, Any]:
+    """R = sum(num) / sum(den) over users, with the delta-method variance clustered by user:
+    Var(R) ~ (s_yy - 2 R s_xy + R^2 s_xx) / (n mean(x)^2), sample (co)variances over users (Deng, Knoblich & Lu 2018,
+    "Applying the Delta Method in Metric Analytics")."""
+    n = len(num)
+    sx, sy = sum(den), sum(num)
+    if n < 2 or sx <= 0:
+        return {"n": n, "num": sy, "den": sx, "ratio": (sy / sx) if sx else None, "var": None, "se": None}
+    r = sy / sx
+    mx = sx / n
+    resid = [y - r * x for y, x in zip(num, den)]          # mean 0 by construction
+    var = sum(e * e for e in resid) / (n - 1) / (n * mx * mx)
+    return {"n": n, "num": sy, "den": sx, "ratio": r, "var": var, "se": math.sqrt(var)}
+
+
+# --------------------------------------------------------------------------
+# multiple comparisons
+# --------------------------------------------------------------------------
+
+def holm(pvalues: Sequence[float]) -> List[float]:
+    """Holm step-down adjusted p-values (family-wise error), in the input order."""
+    m = len(pvalues)
+    order = sorted(range(m), key=lambda i: pvalues[i])
+    adj = [0.0] * m
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (m - rank) * pvalues[i]))
+        adj[i] = running
+    return adj
+
+
+def bh(pvalues: Sequence[float]) -> List[float]:
+    """Benjamini-Hochberg adjusted p-values (false discovery rate), in the input order."""
+    m = len(pvalues)
+    order = sorted(range(m), key=lambda i: pvalues[i], reverse=True)
+    adj = [0.0] * m
+    running = 1.0
+    for idx, i in enumerate(order):
+        rank = m - idx
+        running = min(running, pvalues[i] * m / rank)
+        adj[i] = min(1.0, running)
+    return adj
+
+
+def adjust(pvalues: Sequence[float], correction: str = "holm") -> List[float]:
+    if correction not in CORRECTIONS:
+        raise ValueError(f"correction must be one of {', '.join(CORRECTIONS)}")
+    if len(pvalues) < 2:
+        return list(pvalues)
+    return holm(pvalues) if correction == "holm" else bh(pvalues)
+
+
+# --------------------------------------------------------------------------
+# Bayesian view, SRM, sequential
+# --------------------------------------------------------------------------
+
+def _mc(samplers: Dict[str, Callable[[random.Random], float]], order: List[str], control: str, seed: int,
+        draws: int, prior: str) -> Dict[str, Any]:
+    rng = random.Random(seed)
+    samples = {nm: [samplers[nm](rng) for _ in range(draws)] for nm in order}
+    best = {nm: 0 for nm in order}
+    for i in range(draws):
+        best[max(order, key=lambda nm: samples[nm][i])] += 1
+    c = samples[control]
+    out = {"prior": prior, "draws": draws, "seed": seed, "p_best": {nm: _r(best[nm] / draws, 4) for nm in order},
+           "vs_control": {}}
+    for nm in order:
+        if nm == control:
+            continue
+        v = samples[nm]
+        out["vs_control"][nm] = {
+            "p_beats_control": _r(sum(1 for a, b in zip(c, v) if b > a) / draws, 4),
+            "expected_loss_ship": _r(sum(max(a - b, 0.0) for a, b in zip(c, v)) / draws, 6),
+            "expected_loss_keep": _r(sum(max(b - a, 0.0) for a, b in zip(c, v)) / draws, 6)}
+    return out
+
+
+def bayes(arms: List[Tuple[str, float, float]], control: str, seed: int = 7, draws: int = DRAWS) -> Dict[str, Any]:
+    """Beta(1,1) prior, Beta(1 + k, 1 + n - k) posterior per arm, seeded Monte Carlo. For each non-control arm:
+    P(beats control), expected loss if you ship it (E[max(control - arm, 0)]) and if you keep the control."""
+    samplers = {nm: (lambda rng, k=k, n=n: rng.betavariate(1 + k, 1 + n - k)) for nm, k, n in arms}
+    return _mc(samplers, [a[0] for a in arms], control, seed, draws, "Beta(1,1)")
+
+
+def srm(counts: Dict[str, float], split: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+    """Chi-square goodness of fit of the arm sizes against the planned split (default equal)."""
+    names = list(counts)
+    total = sum(counts.values())
+    weights = list(split) if split else [1.0] * len(names)
+    if len(weights) != len(names):
+        raise ValueError(f"--split has {len(weights)} parts but the data has {len(names)} variants")
+    if any(w <= 0 for w in weights):
+        raise ValueError("--split parts must be positive")
+    sw = sum(weights)
+    expected = {nm: total * w / sw for nm, w in zip(names, weights)}
+    chi = sum((counts[nm] - expected[nm]) ** 2 / expected[nm] for nm in names if expected[nm] > 0)
+    p = chi2_sf(chi, len(names) - 1) if len(names) > 1 else 1.0
+    status = "fail" if p < SRM_FAIL_P else "warning" if p < SRM_WARN_P else "ok"
+    note = {"fail": "Sample ratio mismatch: the arms are not the sizes the split planned (p < 0.001). Something broke "
+                    "the randomization or the tracking, so the result can't be trusted. Find the cause before reading the "
+                    "lift.",
+            "warning": "The arm sizes are a little off the planned split (p < 0.01). Not proof of a problem, but check "
+                       "the assignment and tracking before you rely on the result.",
+            "ok": "Arm sizes match the planned split."}[status]
+    return {"chi_square": _r(chi, 4), "df": len(names) - 1, "p_value": _r(p, 6), "status": status,
+            "flagged": status != "ok", "trusted": status != "fail",
+            "observed": {nm: int(counts[nm]) for nm in names},
+            "expected": {nm: _r(expected[nm], 1) for nm in names},
+            "planned_split": [_r(w / sw, 4) for w in weights], "note": note}
+
+
+def msprt_lambda(theta: float, v: float, tau2: float) -> float:
+    """Mixture likelihood ratio for a difference theta_hat ~ N(theta, V) under a N(0, tau2) mixing prior
+    (Johari et al. 2017): sqrt(V / (V + tau2)) * exp(tau2 theta^2 / (2 V (V + tau2)))."""
+    if v is None or v <= 0:
+        return 1.0
+    return math.sqrt(v / (v + tau2)) * math.exp(tau2 * theta * theta / (2 * v * (v + tau2)))
+
+
+def prop_look(k1: float, n1: float, k2: float, n2: float) -> Tuple[float, float]:
+    """(theta, V) for control-vs-variant conversion at one look: theta = p2 - p1, V = p1q1/n1 + p2q2/n2."""
+    if not n1 or not n2:
+        return 0.0, 0.0
+    p1, p2 = k1 / n1, k2 / n2
+    return p2 - p1, p1 * (1 - p1) / n1 + p2 * (1 - p2) / n2
+
+
+def msprt(looks: List[Tuple[float, float]], tau: Optional[float] = None, scale: float = 0.0) -> Dict[str, Any]:
+    """Always-valid p-value across cumulative looks, each (theta_hat, V) for the variant-minus-control difference.
+
+    p_n = min(p_{n-1}, 1 / Lambda_n) with p_0 = 1, where Lambda_n is the mSPRT mixture likelihood ratio with the
+    normal approximation and a N(0, tau^2) mixing prior (Johari, Koomen, Pekelis & Walsh 2017, "Peeking at A/B Tests:
+    Why it matters, and what to do about it", KDD). It stays valid however often you look, so stopping the first day
+    it dips below alpha does not inflate false positives. tau defaults to 10% of `scale` (the pooled rate at the last
+    look, which does not depend on which arm is ahead)."""
+    if not looks:
+        return {"looks": 0, "p_values": [], "p_value": 1.0}
+    if tau is None:
+        tau = max(0.1 * scale, 1e-4)
+    tau2 = tau * tau
+    p, seq = 1.0, []
+    for theta, v in looks:
+        lam = msprt_lambda(theta, v, tau2)
+        p = min(p, 1.0 / lam if lam > 0 else 1.0)
+        seq.append(_r(p, 6))
+    return {"looks": len(looks), "tau": _r(tau, 6), "p_values": seq, "p_value": seq[-1],
+            "method": "mSPRT, normal approximation, N(0, tau^2) mixture (Johari et al. 2017)"}
+
+
+# --------------------------------------------------------------------------
+# continuous metrics
+# --------------------------------------------------------------------------
+
+def _mean(xs: Sequence[float]) -> float:
+    return sum(xs) / len(xs) if xs else 0.0
+
+
+def _var(xs: Sequence[float]) -> float:
+    if len(xs) < 2:
+        return 0.0
+    m = _mean(xs)
+    return sum((x - m) ** 2 for x in xs) / (len(xs) - 1)
+
+
+def welch(a: Sequence[float], b: Sequence[float], alpha: float = 0.05) -> Dict[str, Any]:
+    """Welch's t test on mean(b) - mean(a) with its (1 - alpha) interval."""
+    n1, n2 = len(a), len(b)
+    m1, m2 = _mean(a), _mean(b)
+    v1, v2 = _var(a), _var(b)
+    out: Dict[str, Any] = {"n_control": n1, "n_variant": n2, "mean_control": _r(m1), "mean_variant": _r(m2),
+                           "diff": _r(m2 - m1)}
+    if n1 < 2 or n2 < 2:
+        return {**out, "t": None, "df": None, "p_value": None, "lo": None, "hi": None}
+    se2 = v1 / n1 + v2 / n2
+    if se2 <= 0:
+        return {**out, "t": None, "df": None, "p_value": 1.0 if m1 == m2 else 0.0, "lo": _r(m2 - m1), "hi": _r(m2 - m1)}
+    se = math.sqrt(se2)
+    t = (m2 - m1) / se
+    df = se2 * se2 / ((v1 / n1) ** 2 / (n1 - 1) + (v2 / n2) ** 2 / (n2 - 1))
+    q = t_ppf(1 - alpha / 2, df)
+    rel = (m2 - m1) / m1 if m1 else None
+    return {**out, "t": _r(t, 4), "df": _r(df, 2), "p_value": _r(t_two_sided_p(t, df), 6), "se": _r(se),
+            "lo": _r(m2 - m1 - q * se), "hi": _r(m2 - m1 + q * se), "lift_pct": _r(100 * rel, 3) if rel is not None else None}
+
+
+def cuped(values: Dict[str, List[float]], pre: Dict[str, List[Optional[float]]]) -> Dict[str, Any]:
+    """CUPED (Deng et al. 2013): Y_adj = Y - theta (X - mean X), theta = cov(Y, X) / var(X) over all users pooled.
+    A missing pre-period value is set to the pooled mean, so that user is not adjusted."""
+    xs_all = [x for nm in pre for x in pre[nm] if x is not None]
+    if len(xs_all) < 3:
+        return {"applied": False, "reason": "too few pre-period values"}
+    mx = _mean(xs_all)
+    ys, xs = [], []
+    for nm in values:
+        for y, x in zip(values[nm], pre[nm]):
+            ys.append(y)
+            xs.append(mx if x is None else x)
+    vx = _var(xs)
+    if vx <= 0:
+        return {"applied": False, "reason": "pre-period values do not vary"}
+    my = _mean(ys)
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / (len(xs) - 1)
+    theta = cov / vx
+    adjusted = {nm: [y - theta * ((mx if x is None else x) - mx) for y, x in zip(values[nm], pre[nm])] for nm in values}
+    vy = _var(ys)
+    vadj = _var([y for nm in adjusted for y in adjusted[nm]])
+    return {"applied": True, "theta": _r(theta), "variance_reduction": _r(1 - vadj / vy, 4) if vy > 0 else None,
+            "adjusted": adjusted}
+
+
+# --------------------------------------------------------------------------
+# input
+# --------------------------------------------------------------------------
+
+def load_rows(source: Any) -> List[Dict[str, Any]]:
+    """Rows from a list, a {rows: [...]} object, or a .csv / .json path (read with actuals.py's reader)."""
+    if isinstance(source, dict):
+        source = source.get("rows") or source.get("data") or []
+    if isinstance(source, list):
+        if any(not isinstance(r, dict) for r in source):
+            raise ValueError("every row must be an object")
+        return source
+    if isinstance(source, str):
+        if not os.path.isfile(source):
+            raise ValueError(f"data file not found: {source}")
+        return _cli("actuals")._rows(source)
+    raise ValueError("data must be rows, {rows: [...]} or a .csv / .json path")
+
+
+def _norm(k: Any) -> str:
+    return str(k).strip().lower().replace(" ", "_")
+
+
+def _keymap(rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    """lower-case, trimmed column name -> the column name as written."""
+    out: Dict[str, str] = {}
+    for r in rows:
+        for k in r:
+            out.setdefault(_norm(k), k)
+    return out
+
+
+def _pick(km: Dict[str, str], wanted: Optional[str], candidates: Sequence[str], what: str) -> Optional[str]:
+    if wanted:
+        key = km.get(_norm(wanted))
+        if key is None:
+            raise ValueError(f"column '{wanted}' ({what}) is not in the data; columns: {', '.join(km.values())}")
+        return key
+    return next((km[c] for c in candidates if c in km), None)
+
+
+def _guardrail_spec(g: str) -> Tuple[str, bool]:
+    """'refunds' -> ('refunds', lower is better by name); 'retention:higher' / 'refunds:lower' set it explicitly."""
+    name, _, direction = str(g).partition(":")
+    name = name.strip()
+    if direction.strip().lower() in ("lower", "lower_is_better", "down"):
+        return name, True
+    if direction.strip().lower() in ("higher", "higher_is_better", "up"):
+        return name, False
+    return name, any(w in name.lower() for w in LOWER_IS_BETTER)
+
+
+def _gkey(km: Dict[str, str], g: str) -> str:
+    gk = km.get(_norm(g))
+    if gk is None:
+        raise ValueError(f"guardrail column '{g}' is not in the data")
+    return gk
+
+
+def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional[str],
+           guardrails: Sequence[str]) -> Dict[str, Any]:
+    if not rows:
+        raise ValueError("no rows")
+    km = _keymap(rows)
+    vkey = _pick(km, None, VARIANT_FIELDS, "variant")
+    if not vkey:
+        raise ValueError("rows need a variant column (variant, arm, group, version or bucket)")
+    gspecs = [_guardrail_spec(g) for g in guardrails if str(g).strip()]
+    gkeys = {g: _gkey(km, g) for g, _ in gspecs}
+    dkey = km.get("date") or km.get("day")
+    ukey = next((km[c] for c in USER_FIELDS if c in km), None)
+    order: List[str] = []
+
+    def arm_name(r: Dict[str, Any]) -> str:
+        return str(r.get(vkey) if r.get(vkey) is not None else "").strip()
+
+    # ratio metric per user: numerator / denominator, or a user id next to exposure + metric columns
+    if ("numerator" in km and "denominator" in km) or (ukey and "converted" not in km and
+                                                       _pick(km, exposure, EXPOSURE_FIELDS, "exposure") and
+                                                       _pick(km, metric, METRIC_FIELDS, "metric")):
+        nkey = km.get("numerator") if "numerator" in km and not metric else _pick(km, metric, METRIC_FIELDS, "metric")
+        ekey = km.get("denominator") if "denominator" in km and not exposure else _pick(km, exposure, EXPOSURE_FIELDS, "exposure")
+        val, pre = km.get("value") or km.get("revenue"), km.get("pre_value")
+        users: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        dated_rows: Dict[str, List[Tuple[str, str, float, float]]] = {}
+        for line, r in enumerate(rows, 1):
+            name = arm_name(r)
+            if not name:
+                continue
+            y, x = _num(r.get(nkey)), _num(r.get(ekey))
+            if y is None or x is None or y < 0 or x < 0:
+                raise ValueError(f"row {line}: {nkey} and {ekey} must be non-negative numbers")
+            if name not in users:
+                order.append(name)
+                users[name], dated_rows[name] = {}, []
+            uid = str(r.get(ukey)) if ukey and r.get(ukey) not in (None, "") else f"row{line}"
+            u = users[name].setdefault(uid, {"num": 0.0, "den": 0.0, "value": 0.0, "pre": None,
+                                             "g": {g: 0.0 for g, _ in gspecs}})
+            u["num"] += y
+            u["den"] += x
+            if val:
+                u["value"] += _num(r.get(val)) or 0.0
+            if pre and u["pre"] is None:
+                u["pre"] = _num(r.get(pre))
+            for g, _ in gspecs:
+                u["g"][g] += _num(r.get(gkeys[g])) or 0.0
+            if dkey:
+                dated_rows[name].append((str(r.get(dkey) or "")[:10], uid, y, x))
+        arms: Dict[str, Dict[str, Any]] = {}
+        for name in order:
+            us = list(users[name].values())
+            arms[name] = {"n": len(us), "num": [u["num"] for u in us], "den": [u["den"] for u in us],
+                          "k": sum(u["num"] for u in us), "values": [u["value"] for u in us],
+                          "pre": [u["pre"] for u in us], "g": {g: [u["g"][g] for u in us] for g, _ in gspecs},
+                          "rows": dated_rows[name]}
+        return {"kind": "ratio", "order": order, "arms": arms, "metric": f"{nkey} / {ekey}", "exposure": "users",
+                "numerator": nkey, "denominator": ekey, "has_value": bool(val), "has_pre": bool(pre),
+                "value_field": val, "gspecs": gspecs, "dated": bool(dkey), "clustered_by": ukey or "row"}
+
+    per_user = "converted" in km or (metric is None and exposure is None and "value" in km and
+                                      not any(c in km for c in EXPOSURE_FIELDS))
+    if per_user:
+        ckey = _pick(km, metric if metric and _norm(metric) != "conversions" else None, ("converted",), "conversion")
+        val, pre = km.get("value") or km.get("revenue"), km.get("pre_value")
+        arms = {}
+        for r in rows:
+            name = arm_name(r)
+            if not name:
+                continue
+            if name not in arms:
+                order.append(name)
+                arms[name] = {"k": 0, "n": 0, "values": [], "pre": [], "dates": [], "g": {g: [] for g, _ in gspecs}}
+            a = arms[name]
+            conv = (_flag(r.get(ckey)) if ckey else 0) or 0
+            a["n"] += 1
+            a["k"] += conv
+            if dkey:
+                a["dates"].append((str(r.get(dkey) or "")[:10], conv, 1))
+            if val:
+                a["values"].append(_num(r.get(val)) or 0.0)
+            if pre:
+                a["pre"].append(_num(r.get(pre)))
+            for g, _ in gspecs:
+                a["g"][g].append(_num(r.get(gkeys[g])) or 0.0)
+        return {"kind": "per_user", "order": order, "arms": arms, "metric": ckey or "converted", "exposure": "users",
+                "has_value": bool(val), "has_pre": bool(pre), "value_field": val, "gspecs": gspecs, "dated": bool(dkey)}
+
+    ekey = _pick(km, exposure, EXPOSURE_FIELDS, "exposure")
+    mkey = _pick(km, metric, METRIC_FIELDS, "metric")
+    if not ekey:
+        raise ValueError("aggregate rows need an exposure column: " + ", ".join(EXPOSURE_FIELDS))
+    if not mkey:
+        raise ValueError("aggregate rows need a metric column (" + ", ".join(METRIC_FIELDS) + ") or --metric")
+    rkey = km.get("revenue") or km.get("value")
+    arms = {}
+    for line, r in enumerate(rows, 1):
+        name = arm_name(r)
+        if not name:
+            continue
+        n, k = _num(r.get(ekey)), _num(r.get(mkey))
+        if n is None or k is None or n < 0 or k < 0:
+            raise ValueError(f"row {line}: {ekey} and {mkey} must be non-negative numbers")
+        if k > n:
+            raise ValueError(f"row {line}: {mkey} ({k:g}) is more than {ekey} ({n:g})")
+        if name not in arms:
+            order.append(name)
+            arms[name] = {"k": 0.0, "n": 0.0, "revenue": 0.0, "dates": [], "g": {g: 0.0 for g, _ in gspecs}}
+        a = arms[name]
+        a["n"] += n
+        a["k"] += k
+        if rkey:
+            a["revenue"] += _num(r.get(rkey)) or 0.0
+        if dkey:
+            a["dates"].append((str(r.get(dkey) or "")[:10], k, n))
+        for g, _ in gspecs:
+            a["g"][g] += _num(r.get(gkeys[g])) or 0.0
+    return {"kind": "aggregate", "order": order, "arms": arms, "metric": mkey, "exposure": ekey,
+            "has_revenue": bool(rkey), "revenue_field": rkey, "gspecs": gspecs, "dated": bool(dkey)}
+
+
+# --------------------------------------------------------------------------
+# one comparison engine for proportions and ratios
+# --------------------------------------------------------------------------
+
+def _est(parsed: Dict[str, Any], nm: str) -> Tuple[Optional[float], Optional[float]]:
+    """(estimate, variance of the estimate) for one arm."""
+    a = parsed["arms"][nm]
+    if parsed["kind"] == "ratio":
+        s = ratio_stats(a["num"], a["den"])
+        return s["ratio"], s["var"]
+    if not a["n"]:
+        return None, None
+    p = a["k"] / a["n"]
+    return p, p * (1 - p) / a["n"]
+
+
+def _arm_rows(parsed: Dict[str, Any]) -> List[Dict[str, Any]]:
+    out = []
+    for nm in parsed["order"]:
+        a = parsed["arms"][nm]
+        if parsed["kind"] == "ratio":
+            s = ratio_stats(a["num"], a["den"])
+            r, se = s["ratio"], s["se"]
+            lo = r - 1.96 * se if r is not None and se is not None else None
+            hi = r + 1.96 * se if r is not None and se is not None else None
+            out.append({"variant": nm, "n": int(a["n"]), "conversions": _r(s["num"], 4), "denominator": _r(s["den"], 4),
+                        "rate": _r(r), "pct": _r(100 * r, 3) if r is not None else None,
+                        "lo": _r(100 * lo, 3) if lo is not None else None, "hi": _r(100 * hi, 3) if hi is not None else None,
+                        "interval": "delta method, clustered by user"})
+            continue
+        lo, hi = wilson(a["k"], a["n"])
+        p = a["k"] / a["n"] if a["n"] else None
+        out.append({"variant": nm, "n": int(a["n"]), "conversions": int(a["k"]), "rate": _r(p),
+                    "pct": _r(100 * p, 3) if p is not None else None,
+                    "lo": _r(100 * lo, 3) if lo is not None else None, "hi": _r(100 * hi, 3) if hi is not None else None,
+                    "interval": "Wilson"})
+    return out
+
+
+def _compare(parsed: Dict[str, Any], control: str, nm: str) -> Dict[str, Any]:
+    c, v = parsed["arms"][control], parsed["arms"][nm]
+    if not v["n"]:
+        raise ValueError(f"variant {nm} has no visitors")
+    if parsed["kind"] == "ratio":
+        e1, v1 = _est(parsed, control)
+        e2, v2 = _est(parsed, nm)
+        if e1 is None or e2 is None or v1 is None or v2 is None:
+            raise ValueError(f"{nm} or {control} has too few users (or no {parsed['denominator']}) for a ratio")
+        d = e2 - e1
+        se = math.sqrt(v1 + v2)
+        dlo, dhi = d - 1.96 * se, d + 1.96 * se
+        zstat = d / se if se > 0 else 0.0
+        p = _p_two(zstat) if se > 0 else 1.0
+        rel, rlo, rhi = lift_delta(e1, v1, e2, v2)
+        dmeth, zmeth = "delta method, clustered by user", "Wald z on the ratio (delta-method variance)"
+    else:
+        d, dlo, dhi = newcombe(c["k"], c["n"], v["k"], v["n"])
+        rel, rlo, rhi = relative_lift(c["k"], c["n"], v["k"], v["n"])
+        zstat, p = two_prop_z(c["k"], c["n"], v["k"], v["n"])
+        dmeth, zmeth = "Newcombe hybrid score", "pooled two-proportion z"
+    return {"variant": nm, "control": control,
+            "diff_points": {"value": _r(100 * d, 4), "lo": _r(100 * dlo, 4), "hi": _r(100 * dhi, 4), "method": dmeth},
+            "lift_pct": {"value": _r(100 * rel, 3) if rel is not None else None,
+                         "lo": _r(100 * rlo, 3) if rlo is not None else None,
+                         "hi": _r(100 * rhi, 3) if rhi is not None else None, "method": "delta method"},
+            "z": _r(zstat, 4) if zstat is not None else None, "p_value": _r(p, 6), "test": zmeth}
+
+
+def _looks(parsed: Dict[str, Any], control: str, variant: str) -> List[Tuple[float, float]]:
+    """Cumulative (theta_hat, V) per date; one look at the totals when the rows are undated."""
+    arms = parsed["arms"]
+    if parsed["kind"] == "ratio":
+        days = sorted({d[0] for nm in (control, variant) for d in arms[nm]["rows"] if d[0]}) if parsed.get("dated") else []
+        if len(days) > 1:
+            out = []
+            for day in days:
+                st = {}
+                for nm in (control, variant):
+                    us: Dict[str, List[float]] = {}
+                    for dd, uid, y, x in arms[nm]["rows"]:
+                        if dd and dd <= day:
+                            u = us.setdefault(uid, [0.0, 0.0])
+                            u[0] += y
+                            u[1] += x
+                    st[nm] = ratio_stats([u[0] for u in us.values()], [u[1] for u in us.values()])
+                if st[control]["var"] is None or st[variant]["var"] is None:
+                    continue
+                out.append((st[variant]["ratio"] - st[control]["ratio"], st[control]["var"] + st[variant]["var"]))
+            if out:
+                return out
+        e1, v1 = _est(parsed, control)
+        e2, v2 = _est(parsed, variant)
+        return [((e2 or 0) - (e1 or 0), (v1 or 0) + (v2 or 0))]
+    if parsed.get("dated"):
+        days = sorted({d[0] for nm in (control, variant) for d in arms[nm]["dates"] if d[0]})
+        if len(days) > 1:
+            by_day = {d: {control: [0.0, 0.0], variant: [0.0, 0.0]} for d in days}
+            for nm in (control, variant):
+                for day, k, n in arms[nm]["dates"]:
+                    if day:
+                        by_day[day][nm][0] += k
+                        by_day[day][nm][1] += n
+            cum = {control: [0.0, 0.0], variant: [0.0, 0.0]}
+            out = []
+            for d in days:
+                for nm in (control, variant):
+                    cum[nm][0] += by_day[d][nm][0]
+                    cum[nm][1] += by_day[d][nm][1]
+                out.append(prop_look(cum[control][0], cum[control][1], cum[variant][0], cum[variant][1]))
+            return out
+    c, v = arms[control], arms[variant]
+    return [prop_look(c["k"], c["n"], v["k"], v["n"])]
+
+
+def _pooled(parsed: Dict[str, Any], names: Sequence[str]) -> float:
+    arms = parsed["arms"]
+    if parsed["kind"] == "ratio":
+        den = sum(sum(arms[nm]["den"]) for nm in names)
+        return sum(sum(arms[nm]["num"]) for nm in names) / den if den else 0.0
+    n = sum(arms[nm]["n"] for nm in names)
+    return sum(arms[nm]["k"] for nm in names) / n if n else 0.0
+
+
+# --------------------------------------------------------------------------
+# planning
+# --------------------------------------------------------------------------
+
+def n_per_arm(p1: float, p2: float, alpha: float = 0.05, power: float = 0.8) -> float:
+    """Standard two-proportion sample size per arm (two-sided, equal arms, unpooled under the alternative)."""
+    if not (0 < p1 < 1 and 0 < p2 < 1) or p1 == p2:
+        raise ValueError("rates must be between 0 and 1 and differ")
+    za, zb = _z(1 - alpha / 2), _z(power)
+    pbar = (p1 + p2) / 2
+    num = za * math.sqrt(2 * pbar * (1 - pbar)) + zb * math.sqrt(p1 * (1 - p1) + p2 * (1 - p2))
+    return num * num / ((p2 - p1) ** 2)
+
+
+def mde_for_n(baseline: float, n: float, alpha: float = 0.05, power: float = 0.8) -> Optional[float]:
+    """Smallest absolute lift (upward) detectable with n per arm, by bisection on the sample-size formula."""
+    if n <= 0 or not 0 < baseline < 1:
+        return None
+    lo, hi = 1e-9, 1 - baseline - 1e-9
+    if hi <= lo or n_per_arm(baseline, baseline + hi, alpha, power) > n:
+        return None
+    for _ in range(100):
+        mid = (lo + hi) / 2
+        if n_per_arm(baseline, baseline + mid, alpha, power) > n:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+def _alpha_eff(alpha: float, arms: int) -> float:
+    return alpha / (arms - 1) if arms > 2 else alpha
+
+
+def plan(baseline_rate: float, mde_abs: Optional[float] = None, mde_rel: Optional[float] = None,
+         alpha: float = 0.05, power: float = 0.8, arms: int = 2, daily_traffic: Optional[float] = None,
+         n: Optional[float] = None) -> Dict[str, Any]:
+    """People needed per arm to detect the effect, the total, days at daily_traffic (all arms together), and the
+    smallest detectable effect at fixed n (n per arm, or what 7 / 14 / 28 days of traffic give). With more than two
+    arms alpha is split across the comparisons (Bonferroni), which is what Holm needs at worst."""
+    b = float(baseline_rate)
+    if b > 1:
+        b /= 100.0                          # 3 means 3%
+    if not 0 < b < 1:
+        raise ValueError("baseline must be a rate between 0 and 1 (0.03 = 3%)")
+    arms = max(2, int(arms))
+    a_eff = _alpha_eff(alpha, arms)
+    out: Dict[str, Any] = {"baseline": _r(b), "alpha": alpha, "alpha_per_comparison": _r(a_eff), "power": power,
+                           "arms": arms, "formula": "two-proportion, two-sided: n = (z_(1-a/2) sqrt(2 p(1-p)) + "
+                                                    "z_(1-b) sqrt(p1 q1 + p2 q2))^2 / (p2 - p1)^2"}
+    if mde_abs is None and mde_rel is not None:
+        mde_abs = b * float(mde_rel)
+    if mde_abs is not None:
+        mde_abs = float(mde_abs)
+        if mde_abs == 0:
+            raise ValueError("the effect to detect must not be 0")
+        p2 = b + mde_abs
+        if not 0 < p2 < 1:
+            raise ValueError("baseline plus the effect must stay between 0 and 1")
+        need = math.ceil(n_per_arm(b, p2, a_eff, power))
+        out.update({"mde_abs": _r(mde_abs), "mde_rel": _r(mde_abs / b, 4), "target_rate": _r(p2),
+                    "n_per_arm": need, "total": need * arms})
+        if daily_traffic:
+            out["days"] = math.ceil(need * arms / float(daily_traffic))
+            out["daily_traffic"] = daily_traffic
+    if n:
+        m = mde_for_n(b, float(n), a_eff, power)
+        out["at_n"] = {"n_per_arm": int(n), "mde_abs": _r(m), "mde_rel": _r(m / b, 4) if m else None}
+    if daily_traffic:
+        out["mde_by_duration"] = []
+        for days in (7, 14, 28):
+            per_arm = float(daily_traffic) * days / arms
+            m = mde_for_n(b, per_arm, a_eff, power)
+            out["mde_by_duration"].append({"days": days, "n_per_arm": int(per_arm), "mde_abs": _r(m),
+                                           "mde_rel": _r(m / b, 4) if m else None})
+    if "n_per_arm" not in out and "at_n" not in out and "mde_by_duration" not in out:
+        raise ValueError("give an effect to detect (mde_abs or mde_rel), a fixed n, or daily traffic")
+    return out
+
+
+def _need_more(parsed: Dict[str, Any], control: str, variant: str, rel_target: float, alpha_eff: float,
+               power: float) -> Optional[int]:
+    """More people per arm needed to detect a relative lift of rel_target on the control's rate."""
+    arms = parsed["arms"]
+    c, v = arms[control], arms[variant]
+    e1, _ = _est(parsed, control)
+    if not e1 or e1 <= 0:
+        return None
+    if parsed["kind"] == "ratio":
+        _, v1 = _est(parsed, control)
+        _, v2 = _est(parsed, variant)
+        if v1 is None or v2 is None:
+            return None
+        s2 = v1 * c["n"] + v2 * v["n"]            # per-user variances of the two arms
+        delta = abs(e1 * rel_target)
+        need = (_z(1 - alpha_eff / 2) + _z(power)) ** 2 * s2 / (delta * delta)
+    else:
+        p2 = e1 * (1 + rel_target)
+        if not 0 < p2 < 1 or not 0 < e1 < 1 or p2 == e1:
+            return None
+        need = n_per_arm(e1, p2, alpha_eff, power)
+    return max(0, math.ceil(need - min(c["n"], v["n"])))
+
+
+# --------------------------------------------------------------------------
+# analysis
+# --------------------------------------------------------------------------
+
+def _resolve_control(order: List[str], control: Optional[str]) -> str:
+    if control is None:
+        return order[0]
+    match = [nm for nm in order if nm.casefold() == str(control).strip().casefold()]
+    if not match:
+        raise ValueError(f"control '{control}' is not a variant; variants: {', '.join(order)}")
+    return match[0]
+
+
+def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[float]] = None,
+            metric: Optional[str] = None, exposure: Optional[str] = None, guardrails: Sequence[str] = (),
+            sequential: bool = False, seed: int = 7, alpha: float = 0.05, power: float = 0.8,
+            tau: Optional[float] = None, min_lift: float = MIN_LIFT, correction: str = "holm",
+            segment_field: Optional[str] = None, draws: int = DRAWS) -> Dict[str, Any]:
+    """Analyse a real A/B test. See the module docstring for what each part means."""
+    if correction not in CORRECTIONS:
+        raise ValueError(f"correction must be one of {', '.join(CORRECTIONS)}")
+    rows = load_rows(data)
+    parsed = _parse(rows, metric, exposure, guardrails)
+    order, arms = parsed["order"], parsed["arms"]
+    if len(order) < 2:
+        raise ValueError(f"need at least two variants, found {len(order)}: {', '.join(order) or 'none'}")
+    control = _resolve_control(order, control)
+    if arms[control]["n"] <= 0:
+        raise ValueError("the control has no visitors")
+    variants = [nm for nm in order if nm != control]
+    multi = len(order) > 2
+
+    comps = [_compare(parsed, control, nm) for nm in variants]
+    adj = adjust([c["p_value"] for c in comps], correction) if multi else [c["p_value"] for c in comps]
+    for c, a in zip(comps, adj):
+        c["p_adjusted"] = _r(a, 6)
+
+    seq = None
+    if sequential:
+        seq = {"comparisons": {}}
+        for c in comps:
+            seq["comparisons"][c["variant"]] = msprt(_looks(parsed, control, c["variant"]), tau,
+                                                     _pooled(parsed, [control, c["variant"]]))
+        raw_seq = [seq["comparisons"][c["variant"]]["p_value"] for c in comps]
+        sadj = adjust(raw_seq, correction) if multi else raw_seq
+        for c, a in zip(comps, sadj):
+            c["sequential_p"] = seq["comparisons"][c["variant"]]["p_value"]
+            c["sequential_p_adjusted"] = _r(a, 6)
+        seq["note"] = ("Always-valid p-values (mSPRT): safe to read at every look, so stopping when one dips below "
+                       f"{alpha:g} does not inflate false positives. They are larger than the fixed-horizon p-values; "
+                       "that is the price of peeking.")
+        if not parsed.get("dated"):
+            seq["note"] += " The data has no date column, so there is one look (the totals)."
+    for c in comps:
+        p_use = c["sequential_p_adjusted"] if sequential else c["p_adjusted"]
+        c["significant"] = p_use < alpha
+        dv = c["diff_points"]["value"] or 0
+        c["direction"] = "better" if dv > 0 else "worse" if dv < 0 else "same"
+
+    if parsed["kind"] == "ratio":
+        samplers = {}
+        for nm in order:
+            e, v = _est(parsed, nm)
+            samplers[nm] = (lambda rng, e=e or 0.0, s=math.sqrt(v or 0.0): rng.gauss(e, s))
+        by = _mc(samplers, order, control, seed, draws, "flat prior, normal approximation to the delta-method estimate")
+    else:
+        by = bayes([(nm, arms[nm]["k"], arms[nm]["n"]) for nm in order], control, seed, draws)
+    for c in comps:
+        c["bayes"] = by["vs_control"][c["variant"]]
+
+    srm_res = srm({nm: arms[nm]["n"] for nm in order}, split)
+
+    out: Dict[str, Any] = {
+        "schema_version": VERSION, "evidence": "real", "note": REAL_NOTE,
+        "input": {"kind": parsed["kind"], "rows": len(rows), "metric": parsed["metric"], "exposure": parsed["exposure"],
+                  "variants": order, "alpha": alpha, "power": power, "seed": seed, "sequential": bool(sequential),
+                  "split": srm_res["planned_split"], "correction": correction, "min_lift": min_lift,
+                  **({"clustered_by": parsed["clustered_by"]} if parsed["kind"] == "ratio" else {})},
+        "control": control, "arms": _arm_rows(parsed), "comparisons": comps,
+        "correction": ({"holm": "Holm (family-wise error)", "bh": "Benjamini-Hochberg (false discovery rate)"}[correction]
+                       if multi else "none (two arms)"),
+        "bayes": {k: by[k] for k in ("prior", "draws", "seed", "p_best")},
+        "srm": srm_res, "sequential": seq, "revenue": _revenue(parsed, control, variants, alpha),
+        "guardrails": _guardrails(parsed, control, variants, alpha)}
+    seg = segment_field if segment_field is not None else ("segment" if "segment" in _keymap(rows) else None)
+    out["segments"] = _segments(rows, seg, metric, exposure, control, correction, alpha) if seg else None
+    out["verdict"] = _verdict(out, parsed, alpha, power, min_lift)
+    out["does_not_show"] = _does_not_show(out)
+    return out
+
+
+def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exposure: Optional[str], control: str,
+              correction: str, alpha: float) -> Dict[str, Any]:
+    """The main comparison inside each segment, corrected across every segment and arm. Exploratory only."""
+    km = _keymap(rows)
+    key = km.get(_norm(field))
+    if key is None:
+        raise ValueError(f"segment column '{field}' is not in the data")
+    groups: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        groups.setdefault(str(r.get(key) if r.get(key) not in (None, "") else "(blank)").strip(), []).append(r)
+    found, skipped = [], []
+    for name, sub in groups.items():
+        try:
+            parsed = _parse(sub, metric, exposure, ())
+            if control not in parsed["order"] or len(parsed["order"]) < 2:
+                raise ValueError("the control or every variant is missing in this segment")
+            arm_rows = {a["variant"]: a for a in _arm_rows(parsed)}
+            for nm in parsed["order"]:
+                if nm == control:
+                    continue
+                c = _compare(parsed, control, nm)
+                found.append({"segment": name, "variant": nm, "n_control": arm_rows[control]["n"],
+                              "n_variant": arm_rows[nm]["n"], "control_pct": arm_rows[control]["pct"],
+                              "variant_pct": arm_rows[nm]["pct"], "diff_points": c["diff_points"],
+                              "lift_pct": c["lift_pct"], "p_value": c["p_value"]})
+        except (ValueError, ZeroDivisionError) as e:
+            skipped.append({"segment": name, "reason": str(e)})
+    adj = adjust([f["p_value"] for f in found], correction) if found else []
+    for f, a in zip(found, adj):
+        f["p_adjusted"] = _r(a, 6)
+        f["significant"] = a < alpha
+    return {"field": key, "exploratory": True, "correction": correction, "comparisons_corrected": len(found),
+            "rows": found, "skipped": skipped,
+            "note": f"Exploratory: each segment re-runs the test on a slice, corrected across all {len(found)} segment and "
+                    f"arm comparisons ({'Holm' if correction == 'holm' else 'Benjamini-Hochberg'}). Use it to pick the "
+                    "next test, not to ship to one segment."}
+
+
+def _revenue(parsed: Dict[str, Any], control: str, variants: List[str], alpha: float) -> Optional[Dict[str, Any]]:
+    arms = parsed["arms"]
+    if parsed["kind"] == "aggregate":
+        if not parsed.get("has_revenue"):
+            return None
+        return {"field": parsed["revenue_field"], "tested": False,
+                "per_exposure": {nm: _r(arms[nm]["revenue"] / arms[nm]["n"], 4) if arms[nm]["n"] else None
+                                 for nm in [control, *variants]},
+                "note": "Revenue per visitor from totals only. Testing it needs per-user rows (variant, converted, value), "
+                        "because the spread of revenue between people is not in the totals."}
+    if not parsed.get("has_value"):
+        return None
+    values = {nm: arms[nm]["values"] for nm in [control, *variants]}
+    res: Dict[str, Any] = {"field": parsed["value_field"], "tested": True, "method": "Welch t test on mean value per user",
+                           "comparisons": {}}
+    cup = None
+    if parsed.get("has_pre"):
+        cup = cuped(values, {nm: arms[nm]["pre"] for nm in values})
+        res["cuped"] = {k: v for k, v in cup.items() if k != "adjusted"}
+    for nm in variants:
+        row = {"raw": welch(values[control], values[nm], alpha)}
+        if cup and cup.get("applied"):
+            row["cuped"] = welch(cup["adjusted"][control], cup["adjusted"][nm], alpha)
+        main = row.get("cuped") or row["raw"]
+        row["significant"] = main.get("p_value") is not None and main["p_value"] < alpha
+        res["comparisons"][nm] = row
+    return res
+
+
+def _guardrails(parsed: Dict[str, Any], control: str, variants: List[str], alpha: float) -> List[Dict[str, Any]]:
+    arms = parsed["arms"]
+    out = []
+    for g, lower_better in parsed["gspecs"]:
+        for nm in variants:
+            c, v = arms[control], arms[nm]
+            row: Dict[str, Any] = {"metric": g, "variant": nm, "lower_is_better": lower_better}
+            if parsed["kind"] == "aggregate":
+                kc, kv = c["g"][g], v["g"][g]
+                _, p = two_prop_z(kc, c["n"], kv, v["n"])
+                pc, pv = kc / c["n"], kv / v["n"]
+                row.update({"control": _r(100 * pc, 4), "variant_value": _r(100 * pv, 4), "unit": "% of exposure",
+                            "p_value": _r(p, 6)})
+                diff = pv - pc
+            else:
+                xs, ys = c["g"][g], v["g"][g]
+                if all(x in (0.0, 1.0) for x in xs + ys):
+                    _, p = two_prop_z(sum(xs), len(xs), sum(ys), len(ys))
+                    row.update({"control": _r(100 * _mean(xs), 4), "variant_value": _r(100 * _mean(ys), 4),
+                                "unit": "% of users", "p_value": _r(p, 6)})
+                else:
+                    w = welch(xs, ys, alpha)
+                    p = w["p_value"] if w["p_value"] is not None else 1.0
+                    row.update({"control": w["mean_control"], "variant_value": w["mean_variant"], "unit": "mean per user",
+                                "p_value": w["p_value"]})
+                diff = _mean(ys) - _mean(xs)
+            worse = diff > 0 if lower_better else diff < 0
+            row["harmed"] = bool(worse and p < alpha)
+            row["note"] = (f"{g} got significantly worse under {nm}." if row["harmed"] else
+                           f"No significant harm to {g} under {nm}.")
+            out.append(row)
+    return out
+
+
+def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: float, min_lift: float) -> Dict[str, Any]:
+    control = res["control"]
+    comps = res["comparisons"]
+    arms = parsed["arms"]
+    reasons: List[str] = []
+    harmed = {g["variant"] for g in res["guardrails"] if g["harmed"]}
+    seq = res["input"]["sequential"]
+    p_key = "sequential_p_adjusted" if seq else "p_adjusted"
+    if not res["srm"]["trusted"]:
+        return {"decision": "untrusted", "headline": "Can't trust this result: sample ratio mismatch",
+                "reasons": [res["srm"]["note"]], "ship": None}
+    if res["srm"]["status"] == "warning":
+        reasons.append(res["srm"]["note"])
+    winners = [c for c in comps if c["significant"] and c["direction"] == "better"]
+    losers = [c for c in comps if c["significant"] and c["direction"] == "worse"]
+    if winners:
+        best = max(winners, key=lambda c: c["diff_points"]["value"] or 0)
+        if best["variant"] in harmed:
+            bad = ", ".join(g["metric"] for g in res["guardrails"] if g["harmed"] and g["variant"] == best["variant"])
+            return {"decision": "hold", "headline": f"Don't ship {best['variant']} yet: it wins on {res['input']['metric']} "
+                                                    f"but hurts {bad}",
+                    "reasons": reasons + [f"{best['variant']} beat {control} (p = {best[p_key]:.4g}), but a guardrail "
+                                          "got significantly worse."], "ship": None}
+        a_best, a_ctrl = _arm(res, best["variant"]), _arm(res, control)
+        lp = best["lift_pct"]
+        reasons.append(f"{best['variant']} converted at {a_best['pct']:.3g}% against {a_ctrl['pct']:.3g}% for {control}"
+                       + (f": a lift of {lp['value']:.3g}% ({lp['lo']:.3g}% to {lp['hi']:.3g}%)" if lp["value"] is not None else "")
+                       + f", {'always-valid ' if seq else ''}p = {best[p_key]:.4g}"
+                       + (" after correction." if len(comps) > 1 else "."))
+        reasons.append("The arm sizes match the planned split" + (" and no guardrail got worse." if res["guardrails"] else "."))
+        return {"decision": "ship", "headline": f"Ship {best['variant']}", "reasons": reasons, "ship": best["variant"]}
+    if losers and len(losers) == len(comps):
+        return {"decision": "keep_control", "headline": f"Keep {control}: the other variant{'s' if len(comps) > 1 else ''} did worse",
+                "reasons": reasons + [f"{c['variant']} came in {abs(c['diff_points']['value']):.3g} points lower "
+                                      f"(p = {c[p_key]:.4g})." for c in losers], "ship": None}
+    open_comps = [c for c in comps if not c["significant"]]
+    inside = [c for c in open_comps if c["lift_pct"]["lo"] is not None and
+              -100 * min_lift < c["lift_pct"]["lo"] and c["lift_pct"]["hi"] < 100 * min_lift]
+    if open_comps and len(inside) == len(open_comps):
+        return {"decision": "no_difference", "headline": "No real difference",
+                "reasons": reasons + [f"Every lift interval sits inside +/-{100 * min_lift:g}%, the smallest lift worth "
+                                      "finding. Treat the variants as equal on this metric."],
+                "ship": None, "need_more_per_arm": 0}
+    a_eff = _alpha_eff(alpha, len(comps) + 1)
+    cur = min(arms[nm]["n"] for nm in arms)
+    plans = []
+    for c in open_comps:
+        obs = (c["lift_pct"]["value"] or 0) / 100
+        target = math.copysign(max(abs(obs), min_lift), obs if obs else 1)
+        plans.append((c, abs(obs), _need_more(parsed, control, c["variant"], target, a_eff, power)))
+    big = [(c, n) for c, o, n in plans if o >= min_lift and n is not None]
+    small = [(c, n) for c, o, n in plans if o < min_lift]
+    if not big and small and all(n is None or n > 9 * cur for _, n in small):
+        return {"decision": "no_difference", "headline": "No real difference",
+                "reasons": reasons + [f"No variant is significant. The gap seen so far is below the {100 * min_lift:g}% "
+                                      "lift worth finding, and confirming even that would take more than ten times the "
+                                      "traffic so far. Treat the variants as equal on this metric."],
+                "ship": None, "need_more_per_arm": None}
+    pool = big or [(c, n) for c, n in small if n is not None]
+    if not pool:
+        return {"decision": "keep_running", "headline": "Keep running",
+                "reasons": reasons + ["No variant is significant, and there are too few conversions to size how many "
+                                      "more people the test needs."], "ship": None, "need_more_per_arm": None}
+    more = max(n for _, n in pool)
+    what = "the lift seen so far" if big else f"a {100 * min_lift:g}% lift"
+    return {"decision": "keep_running", "headline": f"Keep running, need about {more:,} more per arm",
+            "reasons": reasons + [f"No variant is significant yet. Detecting {what} with {int(power * 100)}% power needs "
+                                  f"about {more:,} more people in each arm (power calculation)."],
+            "ship": None, "need_more_per_arm": more}
+
+
+def _arm(res: Dict[str, Any], name: str) -> Dict[str, Any]:
+    return next(a for a in res["arms"] if a["variant"] == name)
+
+
+def _does_not_show(res: Dict[str, Any]) -> List[str]:
+    out = ["It measures the test window only. Novelty and seasonality can fade or flip a lift over the following weeks.",
+           "It does not say why a variant did better or worse.",
+           "A p-value is not the chance that the variant is better. The Bayesian line (P beats control) answers that, "
+           "under a flat prior."]
+    if res.get("segments"):
+        out.append("The segment results are exploratory. A segment that looks different needs its own test before you "
+                   "target it.")
+    else:
+        out.append("It does not show effects inside segments. Slicing by segment after the fact needs its own correction.")
+    if not res["input"]["sequential"]:
+        out.append("The p-values assume you decided the sample size in advance. If you looked daily and stopped when it "
+                   "looked good, rerun with --sequential.")
+    if not res.get("revenue"):
+        out.append(f"It covers {res['input']['metric']} only. A conversion lift is not a revenue lift; per-user rows with "
+                   "a value column test revenue.")
+    elif not res["revenue"].get("tested"):
+        out.append("Revenue was not tested (totals only).")
+    if not res["guardrails"]:
+        out.append("No guardrail metrics were given, so harm elsewhere (refunds, churn, unsubscribes) was not checked.")
+    return out
+
+
+# --------------------------------------------------------------------------
+# simulated split tests (planning and scoring)
+# --------------------------------------------------------------------------
+
+def _read_json(path: str) -> Any:
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _key_order(key: str) -> Tuple[int, str]:
+    s = str(key).lstrip("#").lstrip("vV")
+    return (int(s), "") if s.isdigit() else (10 ** 6, str(key))
+
+
+def _shrink(arms: List[Dict[str, Any]], factor: float = SPLIT_SHRINK_PRIOR) -> None:
+    vals = [a["rate"] for a in arms if a.get("rate") is not None]
+    base = sum(vals) / len(vals) if vals else None
+    for a in arms:
+        if a.get("shrunk") is None and base is not None and a.get("rate") is not None:
+            a["shrunk"] = round(base + factor * (a["rate"] - base), 1)
+            a["shrunk_source"] = f"computed here with the split-test prior {factor}"
+
+
+def sim_arms(run_dir: str) -> Dict[str, Any]:
+    """A run's simulated split test: survey.json (re-analysed with claude_cli/marketing.py), else summary.json's
+    marketing.messages_ranked, else experiment_result.json. Rates are simulated would-convert shares in %."""
+    run_dir = os.path.abspath(run_dir)
+    if not os.path.isdir(run_dir):
+        raise ValueError(f"run folder not found: {run_dir}")
+    tried: List[str] = []
+    msgs = None
+    source = ""
+    sp = os.path.join(run_dir, "survey.json")
+    if os.path.isfile(sp):
+        tried.append("survey.json")
+        try:
+            survey = _read_json(sp)
+            if isinstance(survey, dict) and survey.get("mode") == "split":
+                a = _cli("marketing").analyze({"survey": survey})   # the split arms need no profiles
+                if a.get("split_test") and len(a.get("messages_ranked") or []) >= 2:
+                    msgs, source = a["messages_ranked"], "survey.json"
+        except Exception:  # noqa: BLE001 - fall through to the saved summary
+            msgs = None
+    if msgs is None:
+        sm = os.path.join(run_dir, "summary.json")
+        if os.path.isfile(sm):
+            tried.append("summary.json")
+            mk = (_read_json(sm) or {}).get("marketing") or {}
+            if mk.get("split_test") and len(mk.get("messages_ranked") or []) >= 2:
+                msgs, source = mk["messages_ranked"], "summary.json"
+    arms: List[Dict[str, Any]] = []
+    note = ""
+    if msgs is not None:
+        for m in msgs:
+            if m.get("convert_yes") is None:
+                continue
+            arms.append({"id": str(m.get("key")), "label": str(m.get("label") or m.get("key")),
+                         "n": int(m.get("votes") or m.get("n") or 0), "rate": float(m["convert_yes"]),
+                         "shrunk": m.get("convert_yes_shrunk")})
+        arms.sort(key=lambda a: _key_order(a["id"]))
+    else:
+        ep = os.path.join(run_dir, "experiment_result.json")
+        if os.path.isfile(ep):
+            tried.append("experiment_result.json")
+            ex = _read_json(ep) or {}
+            for v in ex.get("variants") or []:
+                if v.get("value") is None or v.get("unit", "%") != "%":
+                    continue
+                arms.append({"id": str(v.get("id")), "label": str(v.get("label") or v.get("id")),
+                             "n": int(v.get("n") or 0), "rate": float(v["value"]), "shrunk": v.get("convert_yes_shrunk")})
+            if arms and all(_key_order(a["id"])[0] < 10 ** 6 for a in arms):
+                arms.sort(key=lambda a: _key_order(a["id"]))
+            elif arms:
+                note = ("experiment_result.json lists variants by rank, not in the order you wrote them; pass control "
+                        "to choose the control arm.")
+            source = "experiment_result.json"
+    if len(arms) < 2:
+        raise ValueError("no simulated split test with two or more arms in this run (looked at "
+                         + (", ".join(tried) or "nothing: no survey.json, summary.json or experiment_result.json") + ")")
+    _shrink(arms)
+    for a in arms:
+        a.setdefault("shrunk_source", "saved by the run")
+    return {"evidence": "simulated", "source": source, "arms": arms, "note": note, "run": os.path.basename(run_dir)}
+
+
+def _sim_control(sim: Dict[str, Any], control: Optional[str]) -> Dict[str, Any]:
+    if control is None:
+        return sim["arms"][0]
+    c = str(control).strip().casefold()
+    for a in sim["arms"]:
+        if c in (a["id"].casefold(), a["label"].casefold()):
+            return a
+    raise ValueError(f"control '{control}' is not a simulated arm; arms: {', '.join(a['id'] for a in sim['arms'])}")
+
+
+def plan_from_simulation(run_dir: str, baseline: Optional[float] = None, control: Optional[str] = None,
+                         alpha: float = 0.05, power: float = 0.8, daily_traffic: Optional[float] = None) -> Dict[str, Any]:
+    """Size a real A/B test from a run's simulated split test.
+
+    The planning effect is the shrunk simulated lift (convert_yes_shrunk) of the arm furthest from the control, as a
+    relative lift. The conservative case halves it, because simulated gaps run 2-4x larger than real ones (CLAUDE.md,
+    the segment shrink note: Chen, Zhu & Zheng 2026). The baseline is your real conversion rate when you give it;
+    otherwise the simulated control rate, which is stated intent and usually far above real conversion."""
+    sim = sim_arms(run_dir)
+    ctrl = _sim_control(sim, control)
+    others = [a for a in sim["arms"] if a is not ctrl and a.get("shrunk") is not None]
+    if not others or ctrl.get("shrunk") in (None, 0):
+        raise ValueError("the simulated control arm has no shrunk would-convert share to plan from")
+    pick = max(others, key=lambda a: abs(a["shrunk"] - ctrl["shrunk"]))
+    rel = (pick["shrunk"] - ctrl["shrunk"]) / ctrl["shrunk"]
+    if rel == 0:
+        raise ValueError("the simulated arms are tied after shrinking: there is no simulated effect to plan from")
+    if baseline is not None:
+        b = float(baseline)
+        b = b / 100.0 if b > 1 else b
+        bsrc = "real: the baseline you gave"
+    else:
+        b = ctrl["rate"] / 100.0
+        bsrc = ("simulated: the control's stated would-convert share. Real conversion rates are usually far lower; "
+                "pass your real baseline for a usable plan.")
+    arms_n = len(sim["arms"])
+    cases = {}
+    for name, factor in (("planning", 1.0), ("conservative", CONSERVATIVE_FACTOR)):
+        r = rel * factor
+        try:
+            p = plan(b, mde_rel=r, alpha=alpha, power=power, arms=arms_n, daily_traffic=daily_traffic)
+            cases[name] = {"relative_lift": _r(r, 4), "mde_abs": p["mde_abs"], "target_rate": p["target_rate"],
+                           "n_per_arm": p["n_per_arm"], "total": p["total"], **({"days": p["days"]} if "days" in p else {})}
+        except ValueError as e:
+            cases[name] = {"relative_lift": _r(r, 4), "error": str(e)}
+    return {"evidence": "simulated", "label": SIM_NOTE, "run": sim["run"], "source": sim["source"],
+            "control": ctrl["id"], "planning_variant": pick["id"],
+            "arms": [{k: a.get(k) for k in ("id", "label", "n", "rate", "shrunk", "shrunk_source")} for a in sim["arms"]],
+            "simulated_lift": {"raw_points": _r(pick["rate"] - ctrl["rate"], 2),
+                               "shrunk_points": _r(pick["shrunk"] - ctrl["shrunk"], 2),
+                               "shrunk_relative": _r(rel, 4)},
+            "baseline": {"rate": _r(b), "source": bsrc}, "alpha": alpha, "power": power, "arms_in_test": arms_n,
+            "cases": cases, "conservative_factor": CONSERVATIVE_FACTOR,
+            "why_halve": "Simulated gaps run 2-4x larger than real ones (CLAUDE.md segment shrink note; Chen, Zhu & "
+                         "Zheng 2026). The shrunk lift takes some of that out; halving it again plans for the low end.",
+            "note": sim.get("note") or ""}
+
+
+def _match(sim: Dict[str, Any], real_names: List[str], control_real: str,
+           control_sim: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], str]:
+    """Real variant name -> simulated arm: by id or label first, then by position (real control = simulated control)."""
+    by_name = {}
+    for nm in real_names:
+        for a in sim["arms"]:
+            if nm.casefold() in (a["id"].casefold(), a["label"].casefold()):
+                by_name[nm] = a
+    if len(by_name) == len(real_names):
+        return by_name, "name"
+    if len(sim["arms"]) < len(real_names):
+        raise ValueError(f"the real test has {len(real_names)} variants but the run simulated {len(sim['arms'])}")
+    sim_ctrl = _sim_control(sim, control_sim)
+    rest = [a for a in sim["arms"] if a is not sim_ctrl]
+    out = {control_real: sim_ctrl}
+    for nm, a in zip([n for n in real_names if n != control_real], rest):
+        out[nm] = a
+    return out, "position"
+
+
+def score_simulation(run_dir: str, real_result: Dict[str, Any], ledger: Optional[str] = None, source: str = "",
+                     control: Optional[str] = None, write: bool = True) -> Dict[str, Any]:
+    """Did the simulated winner match the real one? Direction agreement per comparison, whether the simulated
+    (shrunk) relative lift sits inside the real lift's interval, and the ratio of simulated to real lift. Appends the
+    score to the forecast ledger (claude_cli/forecast_ledger.py) when one exists next to the run, else to
+    abtest_scores.jsonl in the same folder."""
+    if not isinstance(real_result, dict) or not real_result.get("arms") or not real_result.get("comparisons"):
+        raise ValueError("real result must be an abtest.json from `abtest analyze` (arms and comparisons)")
+    sim = sim_arms(run_dir)
+    real_names = [a["variant"] for a in real_result["arms"]]
+    rctrl = real_result.get("control") or real_names[0]
+    mapping, matched_by = _match(sim, real_names, rctrl, control)
+    sc = mapping[rctrl]
+    comps, checks = [], []
+    for c in real_result["comparisons"]:
+        sv = mapping.get(c["variant"])
+        if sv is None:
+            continue
+        sim_rel = (sv["shrunk"] - sc["shrunk"]) / sc["shrunk"] if sc.get("shrunk") else None
+        sim_raw = (sv["rate"] - sc["rate"]) / sc["rate"] if sc.get("rate") else None
+        lp = c.get("lift_pct") or {}
+        real_rel = lp.get("value")
+        agree = None
+        if sim_rel is not None and real_rel is not None:
+            agree = (sim_rel > 0) == (real_rel > 0) and sim_rel != 0 and real_rel != 0
+        inside = (lp.get("lo") is not None and sim_rel is not None and lp["lo"] <= 100 * sim_rel <= lp["hi"])
+        ratio = (100 * sim_rel / real_rel) if sim_rel is not None and real_rel else None
+        comps.append({"real_variant": c["variant"], "simulated_arm": sv["id"],
+                      "simulated_lift_pct": {"shrunk": _r(100 * sim_rel, 2) if sim_rel is not None else None,
+                                             "raw": _r(100 * sim_raw, 2) if sim_raw is not None else None},
+                      "real_lift_pct": {"value": real_rel, "lo": lp.get("lo"), "hi": lp.get("hi")},
+                      "real_significant": bool(c.get("significant")),
+                      "direction_agrees": agree, "inside_real_interval": inside,
+                      "ratio_simulated_to_real": _r(ratio, 2) if ratio is not None else None})
+        checks.append({"check": f"{c['variant']}: direction", "hit": bool(agree)})
+        checks.append({"check": f"{c['variant']}: simulated lift inside the real interval", "hit": bool(inside)})
+    real_top = max(real_result["arms"], key=lambda a: a.get("rate") or 0)["variant"]
+    matched = {nm: a for nm, a in mapping.items() if nm in real_names}
+    sim_top_real = max(matched, key=lambda nm: matched[nm]["shrunk"] if matched[nm].get("shrunk") is not None else -1)
+    verdict = real_result.get("verdict") or {}
+    winner_hit = sim_top_real == real_top
+    checks.insert(0, {"check": "winner", "hit": winner_hit})
+    hits = sum(1 for c in checks if c["hit"])
+    result = {"winner": {"simulated": matched[sim_top_real]["id"], "simulated_as_real_name": sim_top_real,
+                         "real": real_top, "real_decision": verdict.get("decision"),
+                         "real_winner_significant": verdict.get("decision") == "ship", "match": winner_hit},
+              "matched_by": matched_by, "comparisons": comps, "checks": checks, "hits": hits, "total": len(checks)}
+    out = {"evidence": {"simulated": f"{sim['source']} in run {sim['run']} (simulated)",
+                        "real": "the A/B test result you supplied (real)"},
+           "run": sim["run"], "result": result, "reading": _score_reading(result)}
+    if write:
+        out["ledger"] = _append_score(run_dir, out, real_result, ledger, source)
+    return out
+
+
+def _score_reading(r: Dict[str, Any]) -> str:
+    w = r["winner"]
+    parts = [f"The simulation picked {w['simulated']} and the real test's top arm was {w['real']}"
+             f"{'' if w['real_winner_significant'] else ' (not significant in the real test)'}: "
+             f"{'a match' if w['match'] else 'a miss'}."]
+    for c in r["comparisons"]:
+        ratio = c["ratio_simulated_to_real"]
+        parts.append(f"{c['real_variant']}: simulated lift {c['simulated_lift_pct']['shrunk']}% (shrunk) against a real "
+                     f"{c['real_lift_pct']['value']}%; direction {'agrees' if c['direction_agrees'] else 'differs'}, "
+                     f"{'inside' if c['inside_real_interval'] else 'outside'} the real interval"
+                     + (f", {ratio}x the real lift." if ratio is not None else "."))
+    return " ".join(parts)
+
+
+def _append_score(run_dir: str, out: Dict[str, Any], real_result: Dict[str, Any], ledger: Optional[str],
+                  source: str) -> str:
+    fl = _cli("forecast_ledger")
+    root = os.path.dirname(os.path.abspath(run_dir))
+    path = ledger or os.path.join(root, "forecast_ledger.jsonl")
+    if not os.path.exists(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(path)), "abtest_scores.jsonl")
+    lock_sha = None
+    lp = os.path.join(run_dir, "forecast_lock.json")
+    if os.path.isfile(lp):
+        try:
+            lock_sha = _read_json(lp).get("sha256")
+        except (OSError, ValueError):
+            lock_sha = None
+    body = {"kind": "abtest_score", "version": VERSION, "run": out["run"],
+            "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": str(source)[:300],
+            "lock_sha256": lock_sha,
+            "actual": {"evidence": "real", "control": real_result.get("control"),
+                       "arms": [{k: a.get(k) for k in ("variant", "n", "rate")} for a in real_result["arms"]],
+                       "decision": (real_result.get("verdict") or {}).get("decision")},
+            "result": {k: out["result"][k] for k in ("winner", "checks", "hits", "total", "matched_by")}}
+    digest = fl.sha(body)
+    fl._append(path, {**body, "id": digest[:12], "sha256": digest})
+    return os.path.abspath(path)
+
+
+# --------------------------------------------------------------------------
+# Markdown
+# --------------------------------------------------------------------------
+
+def _f(x: Any, nd: int = 3) -> str:
+    if x is None:
+        return "-"
+    return f"{x:.{nd}g}" if isinstance(x, float) else (f"{x:,}" if isinstance(x, int) else str(x))
+
+
+def render_markdown(res: Dict[str, Any]) -> str:
+    v = res["verdict"]
+    ratio = res["input"]["kind"] == "ratio"
+    L = ["# A/B test analysis (real data)", "", REAL_NOTE, "", f"## Verdict: {v['headline']}", ""]
+    L += [f"- {r}" for r in v["reasons"]]
+    unit = "x100" if ratio else "%"
+    L += ["", "## Results by variant", "",
+          f"Metric: {res['input']['metric']}" + (f" per user, clustered by {res['input'].get('clustered_by')}" if ratio
+                                                 else f" per {res['input']['exposure']}") + f". Control: {res['control']}.",
+          "", f"| Variant | People | {'Numerator' if ratio else 'Conversions'} | Rate ({unit}) | 95% interval | P(best) |",
+          "|---|---|---|---|---|---|"]
+    for a in res["arms"]:
+        L.append(f"| {a['variant']} | {a['n']:,} | {_f(a['conversions'])} | {_f(a['pct'])} | {_f(a['lo'])} to "
+                 f"{_f(a['hi'])} ({a['interval']}) | {_f(res['bayes']['p_best'].get(a['variant']))} |")
+    seq = res["input"]["sequential"]
+    L += ["", "## Each variant against the control", "",
+          "| Variant | Difference (points) | Relative lift | p | p adjusted | " + ("Always-valid p | " if seq else "")
+          + "P(beats control) | Expected loss if shipped | Significant |",
+          "|---|---|---|---|---|" + ("---|" if seq else "") + "---|---|---|"]
+    for c in res["comparisons"]:
+        d, lf = c["diff_points"], c["lift_pct"]
+        L.append(f"| {c['variant']} | {_f(d['value'])} ({_f(d['lo'])} to {_f(d['hi'])}) | {_f(lf['value'])}% "
+                 f"({_f(lf['lo'])}% to {_f(lf['hi'])}%) | {_f(c['p_value'], 4)} | {_f(c['p_adjusted'], 4)} | "
+                 + (f"{_f(c.get('sequential_p_adjusted'), 4)} | " if seq else "")
+                 + f"{_f(c['bayes']['p_beats_control'])} | {_f(c['bayes']['expected_loss_ship'], 3)} | "
+                 f"{'yes' if c['significant'] else 'no'} |")
+    L += ["", f"Correction: {res['correction']}. Bayesian view: {res['bayes']['prior']}, {res['bayes']['draws']:,} draws, "
+              f"seed {res['bayes']['seed']}.", "", "## Checks", "",
+          f"- Sample ratio: chi-square {res['srm']['chi_square']} (df {res['srm']['df']}), p = {_f(res['srm']['p_value'], 4)}. "
+          f"{res['srm']['note']}"]
+    if res.get("sequential"):
+        L.append(f"- Sequential: {res['sequential']['note']}")
+    rev = res.get("revenue")
+    if rev:
+        if rev.get("tested"):
+            for nm, row in rev["comparisons"].items():
+                main = row.get("cuped") or row["raw"]
+                L.append(f"- Revenue per user ({rev['field']}), {nm} vs {res['control']}: {_f(main['mean_variant'], 4)} vs "
+                         f"{_f(main['mean_control'], 4)}, difference {_f(main['diff'], 4)} ({_f(main['lo'], 4)} to "
+                         f"{_f(main['hi'], 4)}), Welch p = {_f(main['p_value'], 4)}"
+                         + (" after CUPED." if row.get("cuped") else "."))
+            if (rev.get("cuped") or {}).get("applied"):
+                L.append(f"- CUPED: theta {rev['cuped']['theta']}, variance cut by "
+                         f"{_f(100 * (rev['cuped']['variance_reduction'] or 0), 3)}% using the pre-period value.")
+        else:
+            L.append(f"- Revenue: {rev['note']}")
+    for g in res["guardrails"]:
+        L.append(f"- Guardrail {g['metric']} ({g['variant']}): {_f(g['control'], 4)} vs {_f(g['variant_value'], 4)} "
+                 f"{g['unit']}, p = {_f(g['p_value'], 4)}. {g['note']}")
+    seg = res.get("segments")
+    if seg:
+        L += ["", f"## By {seg['field']} (exploratory)", "", seg["note"], "",
+              "| Segment | Variant | People (control / variant) | Control | Variant | Lift | p adjusted | Significant |",
+              "|---|---|---|---|---|---|---|---|"]
+        for s in seg["rows"]:
+            L.append(f"| {s['segment']} | {s['variant']} | {s['n_control']:,} / {s['n_variant']:,} | {_f(s['control_pct'])} | "
+                     f"{_f(s['variant_pct'])} | {_f(s['lift_pct']['value'])}% | {_f(s['p_adjusted'], 4)} | "
+                     f"{'yes (exploratory)' if s['significant'] else 'no'} |")
+        for s in seg["skipped"]:
+            L.append(f"\nSkipped {s['segment']}: {s['reason']}")
+    L += ["", "## What this result does not show", ""] + [f"- {x}" for x in res["does_not_show"]]
+    return "\n".join(L) + "\n"
+
+
+def render_plan_markdown(p: Dict[str, Any]) -> str:
+    if p.get("evidence") == "simulated":
+        L = ["# Real test plan from a simulated split test", "", p["label"], "",
+             f"Run {p['run']} ({p['source']}). Control {p['control']}; planning on {p['planning_variant']}: simulated "
+             f"lift {p['simulated_lift']['raw_points']} points raw, {p['simulated_lift']['shrunk_points']} points after "
+             f"shrinking ({_f(100 * p['simulated_lift']['shrunk_relative'])}% relative).", "",
+             f"Baseline {_f(100 * p['baseline']['rate'])}% ({p['baseline']['source']})", "",
+             "| Case | Relative lift | Target rate | People per arm | Total | Days |", "|---|---|---|---|---|---|"]
+        for name, c in p["cases"].items():
+            if c.get("error"):
+                L.append(f"| {name} | {_f(100 * c['relative_lift'])}% | - | {c['error']} | - | - |")
+            else:
+                L.append(f"| {name} | {_f(100 * c['relative_lift'])}% | {_f(100 * c['target_rate'])}% | {c['n_per_arm']:,} | "
+                         f"{c['total']:,} | {c.get('days', '-')} |")
+        return "\n".join(L + ["", p["why_halve"]]) + "\n"
+    L = ["# A/B test plan", "", f"Baseline {_f(100 * p['baseline'])}%, alpha {p['alpha']}, power {p['power']}, "
+                               f"{p['arms']} arms."]
+    if "n_per_arm" in p:
+        L.append(f"To detect {_f(100 * p['mde_abs'])} points ({_f(100 * p['mde_rel'])}% relative): {p['n_per_arm']:,} "
+                 f"per arm, {p['total']:,} in total" + (f", about {p['days']} days." if "days" in p else "."))
+    if p.get("at_n"):
+        L.append(f"With {p['at_n']['n_per_arm']:,} per arm the smallest detectable lift is "
+                 f"{_f(100 * (p['at_n']['mde_abs'] or 0))} points.")
+    for d in p.get("mde_by_duration") or []:
+        L.append(f"After {d['days']} days ({d['n_per_arm']:,} per arm): smallest detectable lift "
+                 f"{_f(100 * (d['mde_abs'] or 0))} points ({_f(100 * (d['mde_rel'] or 0))}% relative).")
+    return "\n".join(L) + "\n"
+
+
+def save(res: Dict[str, Any], out: str) -> Dict[str, str]:
+    """abtest.json and abtest.md (same stem)."""
+    out = os.path.abspath(out)
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    md = os.path.splitext(out)[0] + ".md"
+    with open(md, "w", encoding="utf-8") as f:
+        f.write(render_markdown(res))
+    return {"json": out, "markdown": md}

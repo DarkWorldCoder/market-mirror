@@ -1567,6 +1567,61 @@ Request body:
 
 Returns: {verdict, overlap, calibration, corrected, ppi (incl. allocation), spread}
 
+### `POST /api/abtest/analyze`
+
+Analyse a real A/B test (rows in the body; real data, no simulation): rates with Wilson or delta-method intervals, Newcombe difference, delta-method lift, z test with Holm or Benjamini-Hochberg across arms, Beta(1,1) P(beats control) and expected loss (seeded), sample ratio check, optional always-valid mSPRT p-values, Welch and CUPED on per-user value, guardrails, exploratory segments and a plain verdict (synchronous, no LLM).
+
+Request body:
+
+```json
+{
+  "rows": [
+    {
+      "variant": "A",
+      "visitors": 1000,
+      "conversions": 200
+    },
+    {
+      "variant": "B",
+      "visitors": 1000,
+      "conversions": 240
+    }
+  ],
+  "control": "A",
+  "split": [
+    50,
+    50
+  ],
+  "guardrails": [
+    "refunds"
+  ],
+  "sequential": false,
+  "seed": 7,
+  "correction": "holm"
+}
+```
+
+Returns: {evidence: real, control, arms, comparisons, correction, bayes, srm, sequential, revenue, guardrails, segments, verdict, does_not_show, markdown}
+
+### `POST /api/abtest/plan`
+
+People per arm for a real A/B test (two-proportion formula), total, days at a daily traffic, and the smallest detectable lift at a fixed n (synchronous, no LLM).
+
+Request body:
+
+```json
+{
+  "baseline": 0.03,
+  "mde_rel": 0.1,
+  "alpha": 0.05,
+  "power": 0.8,
+  "arms": 2,
+  "daily_traffic": 2000
+}
+```
+
+Returns: {n_per_arm, total, days, mde_abs, mde_rel, at_n, mde_by_duration, markdown}
+
 ### `POST /api/simulation/predict`
 
 Predictions with intervals, scaled by the calibration store (synchronous).
