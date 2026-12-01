@@ -895,6 +895,28 @@ TOOLS = [
          "control": {"type": "string"},
          "map": {"type": "string", "description": "real=simulated arm pairs, e.g. control=#1,test=#2"}},
          "required": ["platform", "experiment", "run"]}},
+    {"name": "mmm", "description": (
+        "MMM bridge (offline, no model calls, nothing simulated). action=export_priors turns a verified real lift test "
+        "(absolute path of an abtest.json from ab_test analyze) into a Google Meridian ROI prior for one channel: "
+        "incremental conversions with a 95% interval, ROI = incremental value / spend, and a LogNormal (mu, sigma) "
+        "fitted like Meridian's lognormal_dist_from_range; it refuses an untrusted test and a non-significant one "
+        "unless allow_null. Writes priors.json/.md (one entry per channel, with the Meridian code) next to the "
+        "abtest.json when that is inside mirofish_runs, else into mirofish_runs. action=import_curves reads the team's "
+        "MMM response curves (absolute path of a JSON or CSV: Hill ec, slope, max_response with geometric adstock "
+        "decay, or spend -> response points per channel) into mirofish_runs/mmm_curves.json. action=budget splits "
+        "`total` per period across those channels by greedy marginal return and writes mmm_budget.json/.md. Say the "
+        "budget comes from the imported MMM, not the simulation, and quote the prior's interval."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["export_priors", "import_curves", "budget"]},
+         "abtest": {"type": "string", "description": "export_priors: absolute path of abtest.json"},
+         "channel": {"type": "string"}, "spend": {"type": "number"},
+         "value_per_conversion": {"type": "number"}, "variant": {"type": "string"},
+         "allow_null": {"type": "boolean"},
+         "file": {"type": "string", "description": "import_curves: absolute path of curves.json or curves.csv"},
+         "source": {"type": "string", "description": "import_curves: which model the curves come from"},
+         "total": {"type": "number", "description": "budget: total budget per period"},
+         "step": {"type": "number"}},
+         "required": ["action"]}},
     {"name": "scorecard", "description": (
         "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
         "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
@@ -1576,6 +1598,44 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += [flag, str(a[k])[:300]]
         for g in a.get("guardrails") or []:
             args += ["--guardrail", str(g)[:200]]
+        return _cli_result(sh(args, timeout=300))
+    if name == "mmm":
+        action = a.get("action")
+        try:
+            runs = os.path.realpath(_runs_root())
+            if action == "export_priors":
+                ab = _regular_file(a.get("abtest"), "abtest")
+                if a.get("spend") in (None, ""):
+                    raise ValueError("export_priors needs spend")
+                folder = os.path.dirname(ab) if _inside(os.path.dirname(ab), runs) else runs
+                os.makedirs(folder, exist_ok=True)
+                out = _contained_write(os.path.join(folder, "priors.json"))
+                args = ["cli", "mmm", "export-priors", "--abtest", ab, "--spend", str(float(a["spend"])), "--out", out]
+                for k in ("channel", "variant"):
+                    if a.get(k):
+                        args += ["--" + k, str(a[k])[:120]]
+                if a.get("value_per_conversion") not in (None, ""):
+                    args += ["--value-per-conversion", str(float(a["value_per_conversion"]))]
+                if a.get("allow_null"):
+                    args.append("--allow-null")
+            elif action == "import_curves":
+                src = _regular_file(a.get("file"), "file")
+                os.makedirs(runs, exist_ok=True)
+                out = _contained_write(os.path.join(runs, "mmm_curves.json"))
+                args = ["cli", "mmm", "import-curves", "--file", src, "--out", out]
+                if a.get("source"):
+                    args += ["--source", str(a["source"])[:200]]
+            elif action == "budget":
+                if a.get("total") in (None, ""):
+                    raise ValueError("budget needs total")
+                out = _contained_write(os.path.join(runs, "mmm_budget.json"))
+                args = ["cli", "mmm", "budget", "--total", str(float(a["total"])), "--runs", runs, "--out", out]
+                if a.get("step") not in (None, ""):
+                    args += ["--step", str(float(a["step"]))]
+            else:
+                raise ValueError("action must be export_priors, import_curves or budget")
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
         return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
         try:

@@ -2362,6 +2362,56 @@ def cmd_experiment_sync(c: Optional[Client], a) -> Any:
     return res
 
 
+def cmd_mmm(c: Optional[Client], a) -> Any:
+    """MMM bridge: export a real lift test as a Meridian ROI prior, import a team's MMM response curves, and split a
+    budget under those curves (greedy marginal return). Offline, stdlib only; nothing here is simulated."""
+    import mmm_bridge as mb
+    runs = a.runs or "mirofish_runs"
+    try:
+        if a.action == "export-priors":
+            if not a.abtest or a.spend is None:
+                raise ValueError("export-priors needs --abtest abtest.json and --spend (the channel's spend in the test)")
+            with open(a.abtest[1:] if a.abtest.startswith("@") else a.abtest, encoding="utf-8") as f:
+                res = json.load(f)
+            entry = mb.export_priors(res, a.channel, a.spend, a.value_per_conversion, a.variant, a.exposed,
+                                     a.allow_null, a.start, a.end, source=os.path.abspath(a.abtest.lstrip("@")))
+            out = a.out or "priors.json"
+            existing = None
+            if os.path.isfile(out):
+                with open(out, encoding="utf-8") as f:
+                    existing = json.load(f)
+            doc = mb.merge_priors(existing, entry)
+            paths = mb.write(doc, out, mb.priors_markdown(doc))
+            r = entry["roi"]
+            log(f"mmm: {entry['channel']} ROI {r['value']:.4g} ({r['lo']:.4g} to {r['hi']:.4g}) from the real test; "
+                f"LogNormal mu {entry['prior']['mu']:.4f}, sigma {entry['prior']['sigma']:.4f}")
+            return {"priors": paths["json"], "markdown": paths["markdown"], "channel": entry["channel"],
+                    "evidence": entry["evidence"], "roi": entry["roi"], "prior": entry["prior"],
+                    "incremental_conversions": entry["incremental_conversions"], "channels": doc["channel_order"],
+                    "meridian_code": doc["meridian_code"]}
+        if a.action == "import-curves":
+            if not a.file:
+                raise ValueError("import-curves needs --file curves.json or curves.csv")
+            doc = mb.import_curves(a.file, a.out or os.path.join(runs, mb.CURVES_FILE), a.source or "",
+                                   a.period or "week")
+            log(f"mmm: imported {len(doc['channels'])} response curves into {doc['saved']}")
+            return {"curves": doc["saved"], "evidence": doc["evidence"], "channels": list(doc["channels"]),
+                    "described": doc["described"], "note": doc.get("note")}
+        if a.total is None:
+            raise ValueError("budget needs --total (budget per period)")
+        cpath = a.curves or os.path.join(runs, mb.CURVES_FILE)
+        if not os.path.isfile(cpath):
+            raise ValueError(f"no imported curves at {cpath}: run `mmm import-curves --file curves.json` first")
+        with open(cpath, encoding="utf-8") as f:
+            doc = json.load(f)
+        b = mb.budget(doc, a.total, a.step)
+        paths = mb.write(b, a.out or os.path.join(runs, mb.BUDGET_FILE), mb.budget_markdown(b))
+        log("mmm: " + b["notes"][0])
+        return {**b, "saved": paths["json"], "markdown": paths["markdown"]}
+    except (ValueError, OSError) as e:
+        raise CLIError(f"mmm {a.action}: {e}")
+
+
 def cmd_scorecard(c: Optional[Client], a) -> Any:
     """Track record: every simulated-vs-real comparison in the runs folder (ledger, backtests, calibrations, A/B scores)."""
     import scorecard as sc_mod
@@ -3712,6 +3762,30 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--map", action="append", help="real=simulated arm pairs (A=#1,B=#2; repeatable); without it the "
                                                   "result is analysed but not scored")
     s.add_argument("--ledger", help="ledger to append the score to (default: the runs folder's forecast_ledger.jsonl)")
+    s = sub.add_parser("mmm", help="MMM bridge: real lift test -> Meridian ROI prior; import MMM response curves; "
+                                   "split a budget under them (offline, not simulated)")
+    s.add_argument("action", choices=["export-priors", "import-curves", "budget"])
+    s.add_argument("--abtest", help="export-priors: abtest.json from abtest analyze (a real test)")
+    s.add_argument("--channel", default="media", help="export-priors: the media channel the test measured")
+    s.add_argument("--spend", type=float, help="export-priors: spend on the channel for the variant arm during the test")
+    s.add_argument("--value-per-conversion", type=float, help="export-priors: revenue per conversion, for revenue ROI "
+                                                              "(default: ROI in conversions per unit of spend)")
+    s.add_argument("--variant", help="export-priors: which variant (default the verdict's winner)")
+    s.add_argument("--exposed", type=float, help="export-priors: people the lift applies to (default the variant arm)")
+    s.add_argument("--allow-null", action="store_true", help="export-priors: export a test that was not significant")
+    s.add_argument("--start", help="export-priors: test start date (for CalibrationBuilder)")
+    s.add_argument("--end", help="export-priors: test end date")
+    s.add_argument("--file", help="import-curves: curves.json ({channels: {name: {ec, slope, max_response, decay} or "
+                                  "{points: [[spend, response], ...]}}}) or curves.csv (channel,spend,response or "
+                                  "channel,ec,slope,max_response,decay)")
+    s.add_argument("--source", help="import-curves: which model the curves come from (e.g. Meridian 2026-11)")
+    s.add_argument("--period", help="import-curves: the period one curve covers (default week)")
+    s.add_argument("--total", type=float, help="budget: total budget per period to split")
+    s.add_argument("--step", type=float, help="budget: allocation step (default total / 1000)")
+    s.add_argument("--curves", help="budget: curves file (default <runs>/mmm_curves.json)")
+    s.add_argument("--runs", help="runs folder (default mirofish_runs)")
+    s.add_argument("--out", help="export-priors: priors.json (merged per channel); import-curves: default "
+                                 "<runs>/mmm_curves.json; budget: default <runs>/mmm_budget.json")
     s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
                                          "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")
     s.add_argument("--runs", help="runs folder (default mirofish_runs)")
@@ -4248,7 +4322,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4264,7 +4338,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":
