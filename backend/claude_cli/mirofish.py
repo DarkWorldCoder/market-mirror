@@ -2343,6 +2343,25 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
         raise CLIError(f"abtest {a.action}: {e}")
 
 
+def cmd_experiment_sync(c: Optional[Client], a) -> Any:
+    """Pull a real experiment's per-variant results from GrowthBook or PostHog (read-only GETs; the key comes from
+    GROWTHBOOK_API_KEY / POSTHOG_API_KEY and is never saved), analyse them into the run's abtest.json and, with an
+    explicit --map, score the run's simulated split test and append the score to the forecast ledger."""
+    import experiment_sync as es
+    try:
+        res = es.pull(a.platform, a.experiment, a.run_dir, base_url=a.api_url, project=a.project, metric=a.metric,
+                      mapping=_map_arg(a.map), control=a.control, guardrails=a.guardrail or [], ledger=a.ledger)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"experiment-sync {a.action}: {e}")
+    log(f"experiment-sync: {res['verdict']} (real data from {res['platform']} experiment {res['experiment']})")
+    if res.get("score"):
+        log(f"experiment-sync: scored the simulated split, {res['score']['hits']} of {res['score']['total']} checks "
+            f"hit; appended to {res['score']['ledger']}")
+    elif res.get("score_note"):
+        log("experiment-sync: " + res["score_note"])
+    return res
+
+
 def cmd_scorecard(c: Optional[Client], a) -> Any:
     """Track record: every simulated-vs-real comparison in the runs folder (ledger, backtests, calibrations, A/B scores)."""
     import scorecard as sc_mod
@@ -3676,6 +3695,23 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--map", action="append", help="score: real=simulated arm pairs (A=#1,B=#2; repeatable) when names "
                                                   "or positions don't match the arms one to one")
     s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
+    s = sub.add_parser("experiment-sync", help="pull a real experiment's results from GrowthBook or PostHog (read-only), "
+                                               "analyse them into the run's abtest.json and score the simulated split")
+    s.add_argument("action", choices=["pull"])
+    s.add_argument("--platform", required=True, choices=["growthbook", "posthog"])
+    s.add_argument("--experiment", required=True, help="the experiment id on that platform")
+    s.add_argument("--run-dir", required=True, help="the run with the simulated split test; abtest.json lands here")
+    s.add_argument("--api-url", help="the platform's API host (default https://api.growthbook.io/api or "
+                                     "https://us.posthog.com; https only, except localhost). --base-url stays the "
+                                     "MarketMirror backend URL")
+    s.add_argument("--project", help="posthog: project id (default POSTHOG_PROJECT_ID)")
+    s.add_argument("--metric", help="metric id, uuid or name (default: the experiment's first metric)")
+    s.add_argument("--guardrail", action="append", help="a guardrail metric id or name, optionally with a "
+                                                       "non-inferiority margin (refunds:0.5pp:lower; repeatable)")
+    s.add_argument("--control", help="control variant name (default: the platform's first variant)")
+    s.add_argument("--map", action="append", help="real=simulated arm pairs (A=#1,B=#2; repeatable); without it the "
+                                                  "result is analysed but not scored")
+    s.add_argument("--ledger", help="ledger to append the score to (default: the runs folder's forecast_ledger.jsonl)")
     s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
                                          "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")
     s.add_argument("--runs", help="runs folder (default mirofish_runs)")
@@ -4212,7 +4248,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4228,7 +4264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

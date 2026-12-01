@@ -1,0 +1,375 @@
+"""experiment_sync.py - pull a real experiment's results from GrowthBook or PostHog and score the run against them.
+
+A simulated split test makes a claim; the team's real experiment platform already holds the answer. `pull` fetches
+the per-variant exposures and conversions of one experiment with read-only HTTP GETs, turns them into abtest rows,
+runs `abtest.analyze` (saved as abtest.json and abtest.md in the run), and, when an explicit variant map is given,
+runs `abtest.score_simulation`, which appends the score to the forecast ledger. The ledger row names the run, the
+platform and the experiment. The sync record (experiment_sync.json) keeps the map, the rows and where they came
+from. The API key is read from the environment and is never logged or saved.
+
+Endpoints (read-only GETs; no write call is ever made to either platform):
+
+* GrowthBook: `GET {base}/v1/experiments/{id}/results` (base default https://api.growthbook.io/api; self-hosted
+  instances use their own API host). Auth: `Authorization: Bearer <secret key>`. The body is `{experiment, result}`;
+  `result.results[]` holds one entry per dimension value (`dimension`, `totalUsers`, `checks.srm`, `metrics[]`), each
+  metric has `metricId` and `variations[]` with `variationId`, `users` and `analyses[]` (`numerator`, `denominator`,
+  `mean`, `ciLow`, `ciHigh`, `chanceToBeatControl` / `pValue`). Exposures are `users`, conversions the analysis
+  `numerator`. Source: https://docs.growthbook.io/api/experiments/operation/getExperimentResults.md and
+  https://docs.growthbook.io/api (base URL and auth).
+* PostHog: `GET {base}/api/projects/{project}/experiments/{id}/metrics_recalculation/latest/` (base default
+  https://us.posthog.com), plus `GET .../experiments/{id}/` for the experiment's name and metric order. Auth:
+  `Authorization: Bearer <personal API key>` with the `experiment:read` scope. The latest run has `results[]` with
+  `metric_uuid`, `status` and `result` in the ExperimentQueryResponse shape: `baseline` and `variant_results[]`, each
+  with `key`, `number_of_samples`, `sum`, `sum_squares` and, for funnel metrics, `step_counts`. Exposures are
+  `number_of_samples`, conversions the last `step_counts` entry (funnels) or `sum` (a count of converted users).
+  `result_source: timeseries_fallback` marks cold-start placeholder numbers. Sources:
+  https://posthog.com/docs/experiments/surfaces/api (path, bearer auth, scope),
+  PostHog/posthog products/experiments/backend/presentation/views.py (metrics_recalculation/latest action) and
+  serializers.py (MetricRecalculationResultSerializer), posthog/schema.py (ExperimentQueryResponse,
+  ExperimentStatsBaseValidated). PostHog has no plain results route on current versions; this is the one its own
+  MCP server documents as "Get experiment results" (a pure read that never starts a calculation).
+
+Everything fetched is real and labelled real. Stdlib only, no model calls.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import ipaddress
+import json
+import math
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+VERSION = 1
+PLATFORMS = ("growthbook", "posthog")
+DEFAULT_BASE = {"growthbook": "https://api.growthbook.io/api", "posthog": "https://us.posthog.com"}
+KEY_ENV = {"growthbook": "GROWTHBOOK_API_KEY", "posthog": "POSTHOG_API_KEY"}
+PROJECT_ENV = "POSTHOG_PROJECT_ID"
+MAX_BYTES = 20 * 1024 * 1024
+TIMEOUT = 30
+REAL_NOTE = ("Real experiment results read from {platform} (read-only). No simulation is involved in these numbers; "
+             "the score compares them with the run's simulated split test.")
+_BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _abtest():
+    path = os.path.join(_BACKEND, "app", "services", "abtest.py")
+    spec = importlib.util.spec_from_file_location("mm_experiment_sync_abtest", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+# --------------------------------------------------------------------------
+# HTTP: GET only, no redirects (a redirect would carry the key to another host)
+# --------------------------------------------------------------------------
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - urllib hook
+        raise ValueError(f"the server redirected the request (HTTP {code}); point --api-url at the API host itself")
+
+
+def _local(host: str) -> bool:
+    if host in ("localhost",) or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_base(url: str) -> str:
+    """The API base URL without a trailing slash. https only, except on this computer (a key never travels in the
+    clear over a network); no user name, password, query or fragment."""
+    u = urllib.parse.urlsplit(str(url or "").strip())
+    if u.scheme not in ("https", "http") or not u.hostname:
+        raise ValueError("--api-url must be an http(s) URL such as https://api.growthbook.io/api")
+    if u.scheme == "http" and not _local(u.hostname):
+        raise ValueError("--api-url must use https (plain http is allowed for localhost only)")
+    if u.username or u.password or u.query or u.fragment:
+        raise ValueError("--api-url must not carry a user name, password, query or fragment")
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path.rstrip("/"), "", ""))
+
+
+def _seg(v: Any, what: str) -> str:
+    s = str(v or "").strip()
+    if not s or len(s) > 200 or any(c in s for c in "/?#\\") or s in (".", ".."):
+        raise ValueError(f"{what} must be a plain id (no slashes), got {v!r}")
+    return urllib.parse.quote(s, safe="-_.~:")
+
+
+def get_json(url: str, key: str, timeout: float = TIMEOUT) -> Any:
+    """One read-only GET with a bearer key. Errors name the host and status, never the key."""
+    host = urllib.parse.urlsplit(url).netloc
+    path = urllib.parse.urlsplit(url).path
+    req = urllib.request.Request(url, method="GET", headers={
+        "Authorization": f"Bearer {key}", "Accept": "application/json", "User-Agent": "MarketMirror-experiment-sync"})
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            body = r.read(MAX_BYTES + 1)
+    except urllib.error.HTTPError as e:
+        hint = {401: " (check the key)", 403: " (the key lacks read access to this experiment)",
+                404: " (no such experiment, project or results yet)"}.get(e.code, "")
+        raise ValueError(f"{host} answered HTTP {e.code} for GET {path}{hint}") from None
+    except urllib.error.URLError as e:
+        raise ValueError(f"could not reach {host}: {e.reason}") from None
+    if len(body) > MAX_BYTES:
+        raise ValueError(f"{host} returned more than {MAX_BYTES // (1024 * 1024)} MB for GET {path}")
+    try:
+        return json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise ValueError(f"{host} did not return JSON for GET {path}") from None
+
+
+# --------------------------------------------------------------------------
+# responses -> abtest aggregate rows
+# --------------------------------------------------------------------------
+
+def _num(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+        return None
+    return float(v)
+
+
+def _count(v: Any, what: str) -> int:
+    x = _num(v)
+    if x is None or x < 0:
+        raise ValueError(f"{what} is missing or not a count")
+    if abs(x - round(x)) > 1e-6:
+        raise ValueError(f"{what} is {x:g}, not a whole number of people; pick a conversion metric")
+    return int(round(x))
+
+
+def _guard_name(spec: str) -> str:
+    return str(spec).split(":", 1)[0].strip()
+
+
+def _pick_metric(metrics: List[Dict[str, Any]], want: Optional[str], ids: Tuple[str, ...], names: Tuple[str, ...],
+                 what: str) -> Dict[str, Any]:
+    if not metrics:
+        raise ValueError(f"the {what} has no metric results yet")
+    if not want:
+        return metrics[0]
+    w = str(want).strip()
+    for keys in (ids, names):
+        hits = [m for m in metrics if any(str(m.get(k) or "") == w for k in keys)]
+        if len(hits) == 1:
+            return hits[0]
+    hits = [m for m in metrics if any(str(m.get(k) or "").casefold() == w.casefold() for k in ids + names)]
+    if len(hits) == 1:
+        return hits[0]
+    avail = ", ".join(str(next((m.get(k) for k in names + ids if m.get(k)), "?")) for m in metrics)
+    raise ValueError(f"no single metric matches {w!r}; the {what} has: {avail}")
+
+
+def growthbook_rows(body: Dict[str, Any], metric: Optional[str] = None,
+                    guardrails: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Aggregate rows {variant, visitors, conversions[, guardrail counts]} from GET /v1/experiments/{id}/results."""
+    if not isinstance(body, dict) or not isinstance(body.get("result"), dict):
+        raise ValueError("the GrowthBook response has no result object")
+    exp = body.get("experiment") if isinstance(body.get("experiment"), dict) else {}
+    res = body["result"]
+    entries = [r for r in res.get("results") or [] if isinstance(r, dict)]
+    if not entries:
+        raise ValueError("the GrowthBook result has no results yet (has the experiment collected data?)")
+    entry = entries[0] if len(entries) == 1 else next(
+        (r for r in entries if str(r.get("dimension") or "").strip().lower() in ("", "all")), None)
+    if entry is None:
+        raise ValueError("the GrowthBook result is broken down by a dimension; pull it without one")
+    metrics = [m for m in entry.get("metrics") or [] if isinstance(m, dict)]
+    main = _pick_metric(metrics, metric, ("metricId",), ("metricName",), "GrowthBook result")
+    names = {}
+    for i, v in enumerate(exp.get("variations") or []):
+        if isinstance(v, dict) and v.get("variationId") is not None:
+            names[str(v["variationId"])] = (i, str(v.get("name") or v.get("key") or v["variationId"]))
+
+    def per_variation(m: Dict[str, Any], what: str) -> Dict[str, Tuple[int, int]]:
+        out = {}
+        for v in m.get("variations") or []:
+            if not isinstance(v, dict) or v.get("variationId") is None:
+                continue
+            an = next((a for a in v.get("analyses") or [] if isinstance(a, dict)), {})
+            vid = str(v["variationId"])
+            users = _count(v.get("users") if v.get("users") is not None else an.get("denominator"),
+                           f"{what}: users of variation {vid}")
+            k = _count(an.get("numerator"), f"{what}: conversions (numerator) of variation {vid}")
+            if k > users:
+                raise ValueError(f"{what}: variation {vid} has {k} conversions for {users} users, so the metric is "
+                                 "not a count of converted users; pick a binomial (proportion) metric with --metric")
+            out[vid] = (users, k)
+        return out
+
+    mname = str(main.get("metricName") or main.get("metricId"))
+    base = per_variation(main, f"metric {mname}")
+    if len(base) < 2:
+        raise ValueError(f"metric {mname} has fewer than two variations with numbers")
+    order = sorted(base, key=lambda vid: (names.get(vid, (10 ** 6, ""))[0], vid))
+    rows = [{"variant": names.get(vid, (0, vid))[1], "visitors": base[vid][0], "conversions": base[vid][1]}
+            for vid in order]
+    for g in guardrails:
+        gname = _guard_name(g)
+        gm = _pick_metric(metrics, gname, ("metricId",), ("metricName",), "GrowthBook result")
+        gv = per_variation(gm, f"guardrail {gname}")
+        for row, vid in zip(rows, order):
+            if vid not in gv:
+                raise ValueError(f"guardrail {gname} has no numbers for variation {vid}")
+            row[gname] = gv[vid][1]
+    srm = (entry.get("checks") or {}).get("srm") if isinstance(entry.get("checks"), dict) else None
+    info = {"experiment_name": exp.get("name"), "metric": mname, "metric_id": main.get("metricId"),
+            "phase": res.get("phase"), "date_start": res.get("dateStart"), "date_end": res.get("dateEnd"),
+            "date_updated": res.get("dateUpdated"), "platform_srm_p": srm}
+    return rows, info
+
+
+def posthog_rows(latest: Dict[str, Any], experiment: Optional[Dict[str, Any]] = None, metric: Optional[str] = None,
+                 guardrails: Sequence[str] = ()) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """Aggregate rows from GET .../experiments/{id}/metrics_recalculation/latest/ (ExperimentQueryResponse per metric)."""
+    if not isinstance(latest, dict):
+        raise ValueError("the PostHog response is not an object")
+    exp = experiment if isinstance(experiment, dict) else {}
+    meta = {}
+    for m in (exp.get("metrics") or []) + (exp.get("metrics_secondary") or []):
+        if isinstance(m, dict) and m.get("uuid"):
+            meta[str(m["uuid"])] = m
+    done = []
+    for r in latest.get("results") or []:
+        if isinstance(r, dict) and r.get("status") == "completed" and isinstance(r.get("result"), dict):
+            uid = str(r.get("metric_uuid") or "")
+            done.append({**r, "uuid": uid, "name": (meta.get(uid) or {}).get("name") or ""})
+    if not done:
+        raise ValueError("the PostHog experiment has no completed metric results yet")
+    if not metric and meta:                         # the experiment's first (primary) metric when it has a result
+        first = [str(m["uuid"]) for m in exp.get("metrics") or [] if isinstance(m, dict) and m.get("uuid")]
+        done.sort(key=lambda r: first.index(r["uuid"]) if r["uuid"] in first else len(first))
+
+    def per_variant(r: Dict[str, Any], what: str) -> List[Tuple[str, int, int]]:
+        q = r["result"]
+        arms = ([q["baseline"]] if isinstance(q.get("baseline"), dict) else []) + \
+               [v for v in q.get("variant_results") or [] if isinstance(v, dict)]
+        out = []
+        for a in arms:
+            key = str(a.get("key") or "")
+            if not key:
+                raise ValueError(f"{what}: a variant has no key")
+            n = _count(a.get("number_of_samples"), f"{what}: exposures (number_of_samples) of {key}")
+            steps = a.get("step_counts")
+            k = _count(steps[-1] if isinstance(steps, list) and steps else a.get("sum"), f"{what}: conversions of {key}")
+            if k > n:
+                raise ValueError(f"{what}: {key} has a sum of {k} for {n} exposures, so it is a mean or sum metric, not "
+                                 "a count of converted users; pick a funnel or conversion metric with --metric")
+            out.append((key, n, k))
+        return out
+
+    main = _pick_metric(done, metric, ("uuid", "metric_uuid"), ("name",), "PostHog run")
+    mname = main.get("name") or main["uuid"]
+    arms = per_variant(main, f"metric {mname}")
+    if len(arms) < 2:
+        raise ValueError(f"metric {mname} has fewer than two variants with numbers")
+    rows = [{"variant": k, "visitors": n, "conversions": c} for k, n, c in arms]
+    for g in guardrails:
+        gname = _guard_name(g)
+        gr = _pick_metric(done, gname, ("uuid", "metric_uuid"), ("name",), "PostHog run")
+        gv = {k: c for k, _, c in per_variant(gr, f"guardrail {gname}")}
+        for row in rows:
+            if row["variant"] not in gv:
+                raise ValueError(f"guardrail {gname} has no numbers for variant {row['variant']}")
+            row[gname] = gv[row["variant"]]
+    info = {"experiment_name": exp.get("name"), "metric": mname, "metric_id": main["uuid"],
+            "query_to": latest.get("query_to"), "completed_at": latest.get("completed_at"),
+            "result_source": latest.get("result_source") or "recalculation"}
+    return rows, info
+
+
+# --------------------------------------------------------------------------
+# pull
+# --------------------------------------------------------------------------
+
+def _key(platform: str, key: Optional[str], env: Dict[str, str]) -> str:
+    k = key if key is not None else env.get(KEY_ENV[platform], "")
+    if not str(k or "").strip():
+        raise ValueError(f"set {KEY_ENV[platform]} to a read-only {platform} key (it is read from the environment "
+                         "and never saved)")
+    return str(k).strip()
+
+
+def fetch(platform: str, experiment: str, base_url: Optional[str] = None, project: Optional[str] = None,
+          metric: Optional[str] = None, guardrails: Sequence[str] = (), key: Optional[str] = None,
+          env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Rows and provenance for one experiment. GETs only."""
+    if platform not in PLATFORMS:
+        raise ValueError(f"--platform must be one of {', '.join(PLATFORMS)}")
+    env = dict(os.environ) if env is None else env
+    secret = _key(platform, key, env)
+    base = check_base(base_url or DEFAULT_BASE[platform])
+    exp_id = _seg(experiment, "--experiment")
+    calls = []
+    if platform == "growthbook":
+        path = f"/v1/experiments/{exp_id}/results"
+        calls.append("GET " + path)
+        rows, info = growthbook_rows(get_json(base + path, secret), metric, guardrails)
+    else:
+        proj = _seg(project or env.get(PROJECT_ENV, ""), "--project (or POSTHOG_PROJECT_ID)")
+        root = f"/api/projects/{proj}/experiments/{exp_id}"
+        calls.append(f"GET {root}/")
+        try:
+            exp = get_json(base + root + "/", secret)
+        except ValueError as e:
+            if "HTTP 404" in str(e) or "HTTP 401" in str(e) or "HTTP 403" in str(e):
+                raise
+            exp = None                                              # names only; the results call decides
+        calls.append(f"GET {root}/metrics_recalculation/latest/")
+        rows, info = posthog_rows(get_json(base + root + "/metrics_recalculation/latest/", secret), exp, metric,
+                                  guardrails)
+    host = urllib.parse.urlsplit(base).netloc
+    proj_out = (project or env.get(PROJECT_ENV) or None) if platform == "posthog" else None
+    return {"platform": platform, "experiment": str(experiment), "project": proj_out, "host": host, "calls": calls, "rows": rows, "info": info,
+            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def pull(platform: str, experiment: str, run_dir: str, base_url: Optional[str] = None, project: Optional[str] = None,
+         metric: Optional[str] = None, mapping: Optional[Dict[str, str]] = None, control: Optional[str] = None,
+         guardrails: Sequence[str] = (), ledger: Optional[str] = None, key: Optional[str] = None,
+         env: Optional[Dict[str, str]] = None, seed: int = 7) -> Dict[str, Any]:
+    """Fetch, analyse (abtest.json in the run), save the sync record and, with an explicit map, score the run."""
+    run_dir = os.path.abspath(run_dir)
+    if not os.path.isdir(run_dir):
+        raise ValueError(f"run folder not found: {run_dir}")
+    got = fetch(platform, experiment, base_url, project, metric, guardrails, key, env)
+    ab = _abtest()
+    res = ab.analyze(got["rows"], control=control, guardrails=list(guardrails), seed=seed)
+    res["source"] = {"platform": platform, "experiment": got["experiment"], "host": got["host"],
+                     "project": got["project"], "metric": got["info"].get("metric"), "fetched_at": got["fetched_at"],
+                     "read_only": True}
+    res["note"] = REAL_NOTE.format(platform="GrowthBook" if platform == "growthbook" else "PostHog")
+    paths = ab.save(res, os.path.join(run_dir, "abtest.json"))
+    names = [r["variant"] for r in got["rows"]]
+    score = None
+    score_note = ""
+    if mapping:
+        unknown = [k for k in mapping if k not in names]
+        if unknown:
+            raise ValueError(f"--map names variants the experiment does not have: {', '.join(unknown)} "
+                             f"(it has {', '.join(names)})")
+        src = f"{platform} experiment {got['experiment']} at {got['host']}" + (
+            f" (project {got['project']})" if got["project"] else "") + f", metric {got['info'].get('metric')}"
+        score = ab.score_simulation(run_dir, res, ledger=ledger, source=src, mapping=mapping)
+    else:
+        score_note = ("Not scored: pass --map real=simulated pairs (e.g. " + ",".join(f"{n}=#{i + 1}" for i, n in
+                      enumerate(names)) + ") so the variant mapping is explicit and saved.")
+    record = {"kind": "experiment_sync", "version": VERSION, "evidence": "real",
+              "note": res["note"], "platform": platform, "experiment": got["experiment"], "host": got["host"],
+              "project": got["project"], "calls": got["calls"], "fetched_at": got["fetched_at"], "info": got["info"],
+              "rows": got["rows"], "mapping": mapping or None, "control": res["control"],
+              "abtest": paths, "verdict": res["verdict"]["headline"], "decision": res["verdict"]["decision"],
+              "score": ({"ledger": score["ledger"], "hits": score["result"]["hits"], "total": score["result"]["total"],
+                         "reading": score["reading"]} if score else None), "score_note": score_note or None}
+    out = os.path.join(run_dir, "experiment_sync.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(record, f, ensure_ascii=False, indent=2)
+    return {**record, "record": out}

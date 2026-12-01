@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli",
+    "ab_test", "experiment_sync", "scorecard", "triage", "library", "norms", "bass", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -180,7 +180,7 @@ PHASE_TOOLS: Dict[str, tuple] = {
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
              "bass", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "scorecard", "triage", "library", "norms", "bass", "cli"),
 }
 
 LABELS = {
@@ -195,7 +195,8 @@ LABELS = {
     "job_status": "Checking the job", "results": "Reading the results", "list_runs": "Listing saved runs",
     "compare_runs": "Comparing two runs", "ask_buyers": "Asking the simulated buyers", "calibrate": "Checking against real answers",
     "backtest": "Scoring against real ads", "holdout_backtest": "Scoring held-out experiments", "predict": "Predicting",
-    "ab_test": "Reading the real A/B test", "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
+    "ab_test": "Reading the real A/B test", "experiment_sync": "Pulling the real experiment (read-only)",
+    "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
     "library": "Searching the experiment library", "norms": "Comparing with category norms",
     "bass": "Fitting a launch curve (simulated)",
     "brain_response": "Predicting brain response (research)",
@@ -218,6 +219,7 @@ OUTSIDE_NOTES = {
     "provider_setup": "asks your model provider which models it offers (no model call)",
     "website_test": "sends simulated visitors to the live website",
     "brain_response": "sends the ads to your own TRIBE v2 brain-response server (MM_BRAIN_RESPONSE_URL)",
+    "experiment_sync": "reads the experiment's results from GrowthBook or PostHog with your read-only key (no writes)",
 }
 
 
@@ -276,13 +278,15 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "website_test":
         bump(SPEND)
         bump(OUTSIDE, OUTSIDE_NOTES["website_test"])
-    if name in ("research", "browse_page", "brain_response"):
+    if name in ("research", "browse_page", "brain_response", "experiment_sync"):
         bump(OUTSIDE, OUTSIDE_NOTES[name])
     if name == "provider_setup" and args.get("action") == "check":
         bump(OUTSIDE, OUTSIDE_NOTES["provider_setup"])
     if name == "cli":
         argv = args.get("args") if isinstance(args.get("args"), list) else []
-        if not argv or str(argv[0]) not in FREE_CLI:
+        if argv and str(argv[0]) == "experiment-sync":
+            bump(OUTSIDE, OUTSIDE_NOTES["experiment_sync"])
+        elif not argv or str(argv[0]) not in FREE_CLI:
             bump(SPEND)
     return {"cost": cost, "notes": notes}
 

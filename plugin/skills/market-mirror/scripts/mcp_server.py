@@ -873,6 +873,28 @@ TOOLS = [
          "map": {"type": "string", "description": "score: real=simulated arm pairs, e.g. A=#1,B=#2"},
          "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
          "required": ["action"]}},
+    {"name": "experiment_sync", "description": (
+        "Close the sim-to-real loop with a real experiment platform. Pulls one GrowthBook or PostHog experiment's "
+        "per-variant exposures and conversions with read-only GETs (GrowthBook GET /v1/experiments/{id}/results; "
+        "PostHog GET /api/projects/{project}/experiments/{id}/metrics_recalculation/latest/), analyses them like "
+        "ab_test analyze into the run's abtest.json and abtest.md, and with `map` (real=simulated arm pairs, e.g. "
+        "control=#1,test=#2) scores the run's simulated split test and appends the score to the forecast ledger, "
+        "naming the platform and experiment. Writes experiment_sync.json (map, rows, where they came from) into the "
+        "run. The key comes from GROWTHBOOK_API_KEY or POSTHOG_API_KEY in the server's environment, never from the "
+        "arguments, and is never saved. No write call is made to either platform. Report the numbers as real and the "
+        "split it is scored against as simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "platform": {"type": "string", "enum": ["growthbook", "posthog"]},
+         "experiment": {"type": "string", "description": "the experiment id on that platform"},
+         "run": {"type": "string", "description": "run name under mirofish_runs (or its absolute path)"},
+         "base_url": {"type": "string", "description": "API host, https (default the platform's cloud host)"},
+         "project": {"type": "string", "description": "posthog: project id (default POSTHOG_PROJECT_ID)"},
+         "metric": {"type": "string", "description": "metric id, uuid or name (default the first metric)"},
+         "guardrails": {"type": "array", "items": {"type": "string"},
+                        "description": "guardrail metric ids or names, optionally with a margin: refunds:0.5pp:lower"},
+         "control": {"type": "string"},
+         "map": {"type": "string", "description": "real=simulated arm pairs, e.g. control=#1,test=#2"}},
+         "required": ["platform", "experiment", "run"]}},
     {"name": "scorecard", "description": (
         "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
         "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
@@ -1531,6 +1553,29 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += ["--control", str(a["control"])]
             if a.get("map"):
                 args += ["--map", str(a["map"])]
+        return _cli_result(sh(args, timeout=300))
+    if name == "experiment_sync":
+        try:
+            run_dir = _contained_run(a.get("run"))
+            platform = a.get("platform")
+            if platform not in ("growthbook", "posthog"):
+                raise ValueError("platform must be growthbook or posthog")
+            exp = str(a.get("experiment") or "").strip()
+            if not exp or len(exp) > 200 or any(ch in exp for ch in "/?#\\"):
+                raise ValueError("experiment must be a plain id")
+            if os.path.islink(os.path.join(run_dir, "abtest.json")) or \
+                    os.path.islink(os.path.join(run_dir, "experiment_sync.json")):
+                raise ValueError("refusing to write through a link in the run folder")
+            _contained_write(os.path.join(run_dir, "abtest.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "experiment-sync", "pull", "--platform", platform, "--experiment", exp, "--run-dir", run_dir]
+        for k, flag in (("base_url", "--api-url"), ("project", "--project"), ("metric", "--metric"),
+                        ("control", "--control"), ("map", "--map")):
+            if a.get(k):
+                args += [flag, str(a[k])[:300]]
+        for g in a.get("guardrails") or []:
+            args += ["--guardrail", str(g)[:200]]
         return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
         try:

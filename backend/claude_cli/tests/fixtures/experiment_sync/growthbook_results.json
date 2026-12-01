@@ -1,0 +1,70 @@
+{
+  "experiment": {
+    "id": "exp_19g61vlf2k8bo7",
+    "trackingKey": "pricing-page-headline",
+    "name": "Pricing page headline",
+    "status": "stopped",
+    "variations": [
+      {"variationId": "var_lsp1", "key": "0", "name": "Control", "description": ""},
+      {"variationId": "var_lsp2", "key": "1", "name": "Save time", "description": ""}
+    ],
+    "phases": [{"name": "Main", "dateStarted": "2026-10-01T00:00:00Z", "dateEnded": "2026-10-29T00:00:00Z",
+                "trafficSplit": [{"variationId": "var_lsp1", "weight": 0.5}, {"variationId": "var_lsp2", "weight": 0.5}]}],
+    "enhancedStatus": {"status": "stopped", "detailedStatus": "Won", "needsAttention": false}
+  },
+  "result": {
+    "id": "snp_2a9b",
+    "dateUpdated": "2026-10-29T06:00:00Z",
+    "experimentId": "exp_19g61vlf2k8bo7",
+    "phase": "0",
+    "dateStart": "2026-10-01T00:00:00Z",
+    "dateEnd": "2026-10-29T00:00:00Z",
+    "dimension": {"type": "none"},
+    "settings": {"statsEngine": "frequentist"},
+    "queryIds": ["qry_1"],
+    "results": [
+      {
+        "dimension": "All",
+        "totalUsers": 8000,
+        "checks": {"srm": 0.82},
+        "metrics": [
+          {
+            "metricId": "met_signup",
+            "metricName": "Signed up",
+            "variations": [
+              {"variationId": "var_lsp1", "variationName": "Control", "users": 4000,
+               "analyses": [{"engine": "frequentist", "numerator": 400, "denominator": 4000, "mean": 0.1,
+                             "stddev": 0.3, "percentChange": 0, "ciLow": 0, "ciHigh": 0}]},
+              {"variationId": "var_lsp2", "variationName": "Save time", "users": 4010,
+               "analyses": [{"engine": "frequentist", "numerator": 520, "denominator": 4010, "mean": 0.1297,
+                             "stddev": 0.336, "percentChange": 0.297, "effectStandardError": 0.07,
+                             "ciLow": 0.15, "ciHigh": 0.44, "pValue": 0.00002}]}
+            ]
+          },
+          {
+            "metricId": "met_refund",
+            "metricName": "Refunded",
+            "variations": [
+              {"variationId": "var_lsp1", "users": 4000,
+               "analyses": [{"engine": "frequentist", "numerator": 40, "denominator": 4000, "mean": 0.01,
+                             "stddev": 0.1, "percentChange": 0, "ciLow": 0, "ciHigh": 0}]},
+              {"variationId": "var_lsp2", "users": 4010,
+               "analyses": [{"engine": "frequentist", "numerator": 80, "denominator": 4010, "mean": 0.02,
+                             "stddev": 0.14, "percentChange": 0.99, "ciLow": 0.4, "ciHigh": 1.6, "pValue": 0.0004}]}
+            ]
+          },
+          {
+            "metricId": "met_revenue",
+            "metricName": "Revenue",
+            "variations": [
+              {"variationId": "var_lsp1", "users": 4000,
+               "analyses": [{"engine": "frequentist", "numerator": 52000.5, "denominator": 4000, "mean": 13.0}]},
+              {"variationId": "var_lsp2", "users": 4010,
+               "analyses": [{"engine": "frequentist", "numerator": 56000.25, "denominator": 4010, "mean": 13.96}]}
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

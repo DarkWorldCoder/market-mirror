@@ -1,0 +1,273 @@
+"""experiment_sync.py: GrowthBook and PostHog results pulled from a fake local server (recorded sample JSON shaped
+like each platform's docs), turned into abtest rows, analysed into abtest.json, scored with an explicit map into the
+ledger; GET only, no redirects, the key never saved; the CLI, the MCP tool and the chat tool class."""
+
+import http.server
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CLI_DIR = os.path.dirname(HERE)
+sys.path.insert(0, CLI_DIR)
+import experiment_sync as es  # noqa: E402
+import forecast_ledger  # noqa: E402
+
+ROOT = os.path.abspath(os.path.join(CLI_DIR, "..", ".."))
+FIX = os.path.join(HERE, "fixtures", "experiment_sync")
+KEY = "secret_TESTKEY_do_not_save_123"
+
+
+def fixture(name):
+    with open(os.path.join(FIX, name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+class FakePlatform:
+    """http.server on localhost in a thread. Serves the recorded JSON by path; records every request."""
+
+    def __init__(self, routes, redirect=None):
+        self.routes, self.redirect, self.seen = routes, redirect or {}, []
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def _any(self):
+                outer.seen.append((self.command, self.path, self.headers.get("Authorization")))
+                if self.command != "GET":
+                    self.send_response(405)
+                    self.end_headers()
+                    return
+                if self.path in outer.redirect:
+                    self.send_response(302)
+                    self.send_header("Location", outer.redirect[self.path])
+                    self.end_headers()
+                    return
+                if self.headers.get("Authorization") != f"Bearer {KEY}":
+                    self.send_response(401)
+                    self.end_headers()
+                    return
+                body = outer.routes.get(self.path)
+                if body is None:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                data = json.dumps(body).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _any
+
+            def log_message(self, *a):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+GB_PATH = "/api/v1/experiments/exp_19g61vlf2k8bo7/results"
+PH_ROOT = "/api/projects/77/experiments/4211"
+
+
+def make_run(root, name="sim_run"):
+    run = os.path.join(root, name)
+    os.makedirs(run)
+    with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump({"marketing": {"split_test": True, "messages_ranked": [
+            {"key": "#1", "label": "Plain", "votes": 40, "convert_yes": 30.0, "convert_yes_shrunk": 31.0},
+            {"key": "#2", "label": "Save time", "votes": 40, "convert_yes": 45.0, "convert_yes_shrunk": 39.0}]}}, f)
+    return run
+
+
+class Parsing(unittest.TestCase):
+    def test_growthbook_rows(self):
+        rows, info = es.growthbook_rows(fixture("growthbook_results.json"))
+        self.assertEqual(rows, [{"variant": "Control", "visitors": 4000, "conversions": 400},
+                                {"variant": "Save time", "visitors": 4010, "conversions": 520}])
+        self.assertEqual(info["metric"], "Signed up")
+        rows, _ = es.growthbook_rows(fixture("growthbook_results.json"), guardrails=["Refunded:0.5pp:lower"])
+        self.assertEqual([r["Refunded"] for r in rows], [40, 80])
+        with self.assertRaises(ValueError):            # revenue is a sum, not converted people
+            es.growthbook_rows(fixture("growthbook_results.json"), metric="met_revenue")
+        with self.assertRaises(ValueError):
+            es.growthbook_rows(fixture("growthbook_results.json"), metric="nope")
+
+    def test_posthog_rows_primary_metric_first(self):
+        rows, info = es.posthog_rows(fixture("posthog_latest.json"), fixture("posthog_experiment.json"))
+        self.assertEqual(info["metric"], "Activated")
+        self.assertEqual(rows, [{"variant": "control", "visitors": 3000, "conversions": 600},
+                                {"variant": "test", "visitors": 2990, "conversions": 690}])
+        with self.assertRaises(ValueError):            # a mean metric is refused
+            es.posthog_rows(fixture("posthog_latest.json"), fixture("posthog_experiment.json"),
+                            metric="Pageviews per user")
+
+    def test_base_url_rules(self):
+        self.assertEqual(es.check_base("https://api.growthbook.io/api/"), "https://api.growthbook.io/api")
+        self.assertEqual(es.check_base("http://localhost:3100/api"), "http://localhost:3100/api")
+        for bad in ("http://gb.example.com/api", "ftp://x", "https://u:p@x.io", "https://x.io/api?k=1", ""):
+            with self.assertRaises(ValueError, msg=bad):
+                es.check_base(bad)
+        with self.assertRaises(ValueError):
+            es.fetch("growthbook", "../x", base_url="https://x.io", key="k")
+        with self.assertRaises(ValueError) as cm:
+            es.fetch("growthbook", "e1", base_url="https://x.io", env={})
+        self.assertIn("GROWTHBOOK_API_KEY", str(cm.exception))
+
+
+class Pull(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.runs = os.path.join(self.d, "mirofish_runs")
+        self.run = make_run(self.runs)
+        self.ledger = os.path.join(self.runs, "forecast_ledger.jsonl")
+        self.fake = FakePlatform({
+            GB_PATH: fixture("growthbook_results.json"),
+            PH_ROOT + "/": fixture("posthog_experiment.json"),
+            PH_ROOT + "/metrics_recalculation/latest/": fixture("posthog_latest.json")},
+            redirect={"/api/v1/experiments/moved/results": "http://127.0.0.1:1/elsewhere"})
+        self.addCleanup(self.fake.close)
+
+    def _no_key_saved(self):
+        for dirpath, _, files in os.walk(self.d):
+            for fn in files:
+                with open(os.path.join(dirpath, fn), encoding="utf-8", errors="replace") as f:
+                    self.assertNotIn(KEY, f.read(), fn)
+
+    def test_growthbook_round_trip_scores_into_ledger(self):
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
+                      mapping={"Control": "#1", "Save time": "#2"}, env={"GROWTHBOOK_API_KEY": KEY})
+        self.assertTrue(all(m == "GET" for m, _, _ in self.fake.seen))
+        self.assertEqual([p for _, p, _ in self.fake.seen], [GB_PATH])
+        self.assertEqual(res["evidence"], "real")
+        self.assertEqual(res["decision"], "ship")
+        with open(os.path.join(self.run, "abtest.json"), encoding="utf-8") as f:
+            ab = json.load(f)
+        self.assertEqual(ab["evidence"], "real")
+        self.assertEqual(ab["source"]["platform"], "growthbook")
+        self.assertTrue(os.path.isfile(os.path.join(self.run, "abtest.md")))
+        with open(os.path.join(self.run, "experiment_sync.json"), encoding="utf-8") as f:
+            rec = json.load(f)
+        self.assertEqual(rec["mapping"], {"Control": "#1", "Save time": "#2"})
+        rows = forecast_ledger.read_ledger(self.ledger) if os.path.exists(self.ledger) else []
+        if not rows:                                     # no ledger yet next to the run: abtest_scores.jsonl
+            rows = forecast_ledger.read_ledger(os.path.join(self.runs, "abtest_scores.jsonl"))
+        self.assertEqual(rows[-1]["kind"], "abtest_score")
+        self.assertEqual(rows[-1]["run"], "sim_run")
+        self.assertIn("growthbook experiment exp_19g61vlf2k8bo7", rows[-1]["source"])
+        self.assertTrue(rows[-1]["result"]["winner"]["match"])
+        self._no_key_saved()
+
+    def test_posthog_with_guardrail_hold(self):
+        res = es.pull("posthog", "4211", self.run, base_url=self.fake.url, project="77",
+                      mapping={"control": "#1", "test": "#2"}, ledger=self.ledger, env={"POSTHOG_API_KEY": KEY})
+        self.assertEqual([p for _, p, _ in self.fake.seen], [PH_ROOT + "/", PH_ROOT + "/metrics_recalculation/latest/"])
+        self.assertEqual(res["rows"][1], {"variant": "test", "visitors": 2990, "conversions": 690})
+        self.assertEqual(forecast_ledger.read_ledger(self.ledger)[-1]["kind"], "abtest_score")
+        self._no_key_saved()
+
+    def test_growthbook_guardrail_blocks_ship(self):
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
+                      guardrails=["Refunded:0.5pp:lower"], env={"GROWTHBOOK_API_KEY": KEY})
+        self.assertEqual(res["decision"], "hold")
+        self.assertIsNone(res["score"])
+        self.assertIn("--map", res["score_note"])
+
+    def test_refusals(self):
+        env = {"GROWTHBOOK_API_KEY": KEY}
+        with self.assertRaises(ValueError) as cm:        # a redirect would carry the key elsewhere
+            es.pull("growthbook", "moved", self.run, base_url=self.fake.url + "/api", env=env)
+        self.assertIn("redirect", str(cm.exception))
+        with self.assertRaises(ValueError) as cm:
+            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
+                    env={"GROWTHBOOK_API_KEY": "wrong"})
+        self.assertIn("HTTP 401", str(cm.exception))
+        self.assertNotIn("wrong", str(cm.exception))
+        with self.assertRaises(ValueError):
+            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
+                    mapping={"Nope": "#1"}, env=env)
+        with self.assertRaises(ValueError):
+            es.pull("posthog", "4211", self.run, base_url=self.fake.url, env={"POSTHOG_API_KEY": KEY})  # no project
+        self.assertTrue(all(m == "GET" for m, _, _ in self.fake.seen))
+
+    def test_cli(self):
+        env = {**os.environ, "GROWTHBOOK_API_KEY": KEY}
+        p = subprocess.run([sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "experiment-sync", "pull",
+                            "--platform", "growthbook", "--experiment", "exp_19g61vlf2k8bo7",
+                            "--api-url", self.fake.url + "/api", "--run-dir", self.run,
+                            "--map", "Control=#1,Save time=#2", "--ledger", self.ledger],
+                           capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        out = json.loads(p.stdout)
+        self.assertEqual(out["score"]["ledger"], os.path.abspath(self.ledger))
+        self.assertNotIn(KEY, p.stdout + p.stderr)
+        self._no_key_saved()
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        path = os.path.join(ROOT, "plugin", "skills", "market-mirror", "scripts", "mcp_server.py")
+        spec = importlib.util.spec_from_file_location("mcp_server_experiment_sync", path)
+        self.mcp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mcp)
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        os.makedirs(os.path.join(self.d, "mirofish_runs", "a_run"))
+        self.calls = []
+
+        def fake_sh(args, timeout=120):
+            if args == ["home"]:
+                return {"ok": True, "stdout": self.d + "\n", "stderr": ""}
+            self.calls.append(args)
+            return {"ok": True, "stdout": json.dumps({"ok": True}), "stderr": ""}
+        p = mock.patch.object(self.mcp, "sh", fake_sh)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_mcp_tool(self):
+        self.assertIn("experiment_sync", [t["name"] for t in self.mcp.TOOLS])
+        self.mcp.call("experiment_sync", {"platform": "posthog", "experiment": "4211", "run": "a_run", "project": "77",
+                                          "map": "control=#1,test=#2", "guardrails": ["refunds:0.5pp:lower"]})
+        args = self.calls[-1]
+        self.assertEqual(args[:3], ["cli", "experiment-sync", "pull"])
+        self.assertIn(os.path.realpath(os.path.join(self.d, "mirofish_runs", "a_run")), args)
+        self.assertIn("--guardrail", args)
+        n = len(self.calls)
+        for bad in ({"platform": "posthog", "experiment": "1", "run": "../x"},
+                    {"platform": "optimizely", "experiment": "1", "run": "a_run"},
+                    {"platform": "growthbook", "experiment": "a/b", "run": "a_run"}):
+            self.assertIn("error", self.mcp.call("experiment_sync", bad))
+        self.assertEqual(len(self.calls), n)
+        schema = next(t for t in self.mcp.TOOLS if t["name"] == "experiment_sync")["inputSchema"]["properties"]
+        self.assertFalse(any("key" in k for k in schema))   # the key never travels in the arguments
+
+    def test_chat_tool(self):
+        path = os.path.join(ROOT, "backend", "app", "services", "chat_agent", "tools.py")
+        spec = importlib.util.spec_from_file_location("chat_tools_experiment_sync", path)
+        t = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(t)
+        self.assertIn("experiment_sync", t.MCP_TOOLS)
+        self.assertEqual(t.classify("experiment_sync", {"platform": "growthbook"})["cost"], t.OUTSIDE)
+        self.assertEqual(t.classify("cli", {"args": ["experiment-sync", "pull"]})["cost"], t.OUTSIDE)
+        self.assertNotIn("experiment_sync", t.SIMULATED)
+        for name in t.all_tools():
+            self.assertTrue(any(name in t.phase_tools(p) for p in t.PHASES), name)
+
+
+if __name__ == "__main__":
+    unittest.main()
