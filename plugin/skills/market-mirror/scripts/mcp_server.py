@@ -912,6 +912,20 @@ TOOLS = [
          "run": {"type": "string", "description": "show: run name under mirofish_runs or an absolute path"},
          "category": {"type": "string"}, "platform": {"type": "string"}, "market": {"type": "string"}},
          "required": ["action"]}},
+    {"name": "bass", "description": (
+        "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
+        "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
+        "influence, q word of mouth, m adopters) by least squares with a grid and Nelder-Mead, gives 95% bootstrap "
+        "intervals over rounds, and projects the curve over `periods` (one round read as one period) scaled to "
+        "`market_size` by the simulated adoption share. Writes bass.json and bass.md into the run. lock=true also locks "
+        "the curve into the forecast ledger once; score (absolute path of {cumulative: [...]} or {per_period: [...]} "
+        "real sales) scores a locked curve. Say the curve is simulated and a planning shape, not a sales forecast."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "market_size": {"type": "number"}, "periods": {"type": "integer", "minimum": 4, "maximum": 520},
+         "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
+         "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
+         "required": ["run"]}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -1529,6 +1543,22 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
         if ledger:
             args += ["--ledger", ledger]
+        return _cli_result(sh(args, timeout=300))
+    if name == "bass":
+        try:
+            run_dir = _contained_run(a.get("run"))
+            real = _regular_file(a["score"], "score") if a.get("score") else None
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "bass", "--run-dir", run_dir]
+        if real:
+            return _cli_result(sh(args + ["--score", real], timeout=300))
+        if a.get("market_size") not in (None, ""):
+            args += ["--market-size", str(float(a["market_size"]))]
+        if a.get("periods"):
+            args += ["--periods", str(max(4, min(520, int(a["periods"]))))]
+        if not a.get("lock"):
+            args.append("--no-lock")
         return _cli_result(sh(args, timeout=300))
     if name == "norms":
         action = a.get("action")

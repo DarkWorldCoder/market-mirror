@@ -2265,7 +2265,7 @@ def _split_arg(v: Optional[str]) -> Optional[List[float]]:
     try:
         parts = [float(x) for x in str(v).replace(":", ",").split(",") if x.strip()]
     except ValueError:
-        raise CLIError(f"abtest: --split must be numbers like 50,50 (got {v})")
+        raise CLIError(f"expected numbers separated by commas, e.g. 50,50 (got {v})")
     return parts or None
 
 
@@ -2412,6 +2412,39 @@ def cmd_norms(c: Optional[Client], a) -> Any:
     return {"position": paths["json"], "markdown": paths["markdown"], "simulated": True, "dims": pos["dims"],
             "rows": [{k: r.get(k) for k in ("metric", "platform", "value", "percentile", "n", "group", "note", "real_norm")}
                      for r in pos["rows"]]}
+
+
+def cmd_bass(c: Optional[Client], a) -> Any:
+    """Bass diffusion launch curve fitted to the simulated adoption over the social rounds (simulated), projected over
+    --periods and locked into the forecast ledger; --score checks a locked curve against real sales."""
+    import bass as bs
+    if not os.path.isdir(a.run_dir):
+        raise CLIError(f"bass: no run folder at {a.run_dir}")
+    ledger = a.ledger or os.path.join(os.path.dirname(os.path.abspath(a.run_dir)), "forecast_ledger.jsonl")
+    try:
+        if a.score:
+            actual = market_cli._load_json_arg(a.score if a.score.startswith("@") else "@" + a.score)
+            res = bs.score(a.run_dir, actual, ledger, a.source or "")
+            r = res["result"]
+            log(f"bass: scored the locked curve over {r['periods']} periods; cumulative MAPE {r['mape_cumulative']}%")
+            return res
+        series = _split_arg(a.series) if a.series else None
+        res = bs.analyze(a.run_dir, series=series, market_size=a.market_size, periods=a.periods, reps=a.bootstrap,
+                         seed=a.seed)
+        if not a.no_lock:
+            if os.path.exists(os.path.join(a.run_dir, "bass_lock.json")):
+                res["lock_note"] = "already locked: bass_lock.json exists, so this fit was not locked again"
+            else:
+                res["lock"] = bs.lock(res, a.run_dir, ledger, a.note or "", a.due or "")
+    except ValueError as e:
+        raise CLIError(f"bass: {e}")
+    paths = bs.write(res, a.run_dir, a.out)
+    f = res["fit"]
+    log(f"bass: simulated p {f['p']:.3g}, q {f['q']:.3g}, m {f['m']:.3g} simulated people"
+        + (f"; locked as {res['lock']['id']}" if res.get("lock") else ""))
+    return {"bass": paths["json"], "markdown": paths["markdown"], "evidence": "simulated", "fit": f,
+            "ultimate_adopters": res["projection"]["ultimate_adopters"], "unit": res["projection"]["unit"],
+            "lock": res.get("lock"), "lock_note": res.get("lock_note"), "label": res["label"]}
 
 
 def cmd_triage(c: Optional[Client], a) -> Any:
@@ -3662,6 +3695,22 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--real", action="append", help="extra real results: an ads-import JSON, normalized actuals or "
                                                    "abtest.json (repeatable)")
 
+    s = sub.add_parser("bass", help="Bass diffusion launch curve from the simulated adoption over the social rounds "
+                                    "(simulated), with a bootstrap band, locked into the forecast ledger (offline)")
+    s.add_argument("--run-dir", required=True)
+    s.add_argument("--market-size", type=float, help="people in the real market; scales the simulated adoption share")
+    s.add_argument("--periods", type=int, default=52, help="periods to project (one round = one period; default 52)")
+    s.add_argument("--series", help="new adopters per round instead of reading the run, e.g. 2,5,9,6,3")
+    s.add_argument("--bootstrap", type=int, default=200, help="bootstrap refits for the intervals (default 200)")
+    s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--no-lock", action="store_true", help="do not lock the curve into the forecast ledger")
+    s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
+    s.add_argument("--note", help="lock: a note stored with the locked curve")
+    s.add_argument("--due", help="lock: when real sales are expected (e.g. 2027-03-01)")
+    s.add_argument("--score", help="@real.json {cumulative: [...]} or {per_period: [...]}: score the locked curve")
+    s.add_argument("--source", help="score: where the real numbers come from")
+    s.add_argument("--out", help="bass JSON path (default <run-dir>/bass.json; Markdown next to it)")
+
     s = sub.add_parser("triage", help="rank a run's simulated variants (split or feed test), drop the clear losers, pick the "
                                       "top k plus the control for a real test and size it (offline)")
     s.add_argument("--run-dir", required=True, help="the run with the split test, feed test or experiment_result.json")
@@ -4153,7 +4202,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4169,7 +4218,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library", "norms") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

@@ -463,12 +463,16 @@ def build(runs_dir: str = "mirofish_runs", ledger: Optional[str] = None) -> Dict
     if os.path.isfile(ledger):
         rows = _read_jsonl(ledger, notes)
         lc, lp, pending = from_ledger(rows, notes)
+        bass_scored = {r.get("sha256") for r in rows if r.get("kind") == "bass_score"}
+        pending += sum(1 for r in rows if r.get("kind") == "bass_lock" and r.get("sha256") not in bass_scored)
         comps += lc
         seg_pairs += lp
         counts["ledger_scores"] = len({r.get("sha256") for r in rows if r.get("kind") == "score"})
         for r in rows:
             if r.get("kind") in ("abtest", "abtest_score"):
                 ab_rows.append((r, "", ledger))
+            elif r.get("kind") in ("bass_lock", "bass_score"):
+                pass                                  # launch curves are scored in bass.py, not counted here
             elif r.get("kind") not in ("lock", "score", "abtest", "abtest_score"):
                 notes.append(f"skipped a ledger row of kind '{r.get('kind')}': unknown kind")
     else:

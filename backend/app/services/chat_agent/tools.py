@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "scorecard", "triage", "library", "norms", "cli",
+    "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -178,9 +178,9 @@ PHASE_TOOLS: Dict[str, tuple] = {
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
-             "cli"),
+             "bass", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "norms", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli"),
 }
 
 LABELS = {
@@ -197,6 +197,7 @@ LABELS = {
     "backtest": "Scoring against real ads", "holdout_backtest": "Scoring held-out experiments", "predict": "Predicting",
     "ab_test": "Reading the real A/B test", "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
     "library": "Searching the experiment library", "norms": "Comparing with category norms",
+    "bass": "Fitting a launch curve (simulated)",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -205,9 +206,9 @@ LABELS = {
 
 # Results that come from simulated buyers carry a Simulated badge, set by the renderer from this list.
 SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website_test", "results", "compare_runs",
-             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience"}
+             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass"}
 
-FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms"}
+FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass"}
 OUTSIDE_NOTES = {
     "research": "contacts public websites (Hacker News, the App Store, Reddit and any page you gave)",
     "browse_page": "opens the public page you gave in a read-only browser",
