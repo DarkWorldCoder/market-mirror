@@ -1,0 +1,27 @@
+{
+ "pairs": [
+  {
+   "creative": "hero",
+   "real_ad": "Hero",
+   "sim_ctr": 2.4,
+   "real_ctr": 1.4
+  },
+  {
+   "creative": "ugc",
+   "real_ad": "UGC",
+   "sim_ctr": 2.0,
+   "real_ctr": 1.9
+  },
+  {
+   "creative": "promo",
+   "real_ad": "Promo",
+   "sim_ctr": 1.1,
+   "real_ctr": 0.8
+  }
+ ],
+ "n": 3,
+ "spearman": 0.5,
+ "top1_match": false,
+ "top_sim": "hero",
+ "top_real": "ugc"
+}

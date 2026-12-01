@@ -159,6 +159,57 @@ def _contained_run(run: Any) -> str:
     return path
 
 
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _contained_write(path: Any, suffix: str = ".json") -> str:
+    """A file the server may write: an absolute path that resolves (links followed) to a place inside mirofish_runs,
+    with the given suffix, and not itself a link. Its .md sibling must not be a link either."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError("an output path must be absolute")
+    path = path.strip()
+    if not path.endswith(suffix):
+        raise ValueError(f"an output path must end in {suffix}")
+    root = os.path.realpath(_runs_root())
+    parent = os.path.realpath(os.path.dirname(path))
+    if not _inside(parent, root):
+        raise ValueError(f"outputs are written inside {root} only: {path!r}")
+    target = os.path.join(parent, os.path.basename(path))
+    for p in (target, os.path.splitext(target)[0] + ".md"):
+        if os.path.islink(p):
+            raise ValueError(f"refusing to write through a link: {p!r}")
+    return target
+
+
+def _contained_dir(path: Any) -> str:
+    """A folder the server may write into: mirofish_runs itself or a folder inside it (links resolved)."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError("a folder path must be absolute")
+    root = os.path.realpath(_runs_root())
+    real = os.path.realpath(path.strip())
+    if not _inside(real, root):
+        raise ValueError(f"only mirofish_runs ({root}) or a folder inside it: {path!r}")
+    if not os.path.isdir(real):
+        raise ValueError(f"no folder at {path!r}")
+    return real
+
+
+def _regular_file(path: Any, what: str) -> str:
+    """An absolute path to an existing regular file (links followed); folders, devices and pipes are refused."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError(f"{what} must be an absolute path")
+    real = os.path.realpath(path.strip())
+    try:
+        st = os.stat(real)
+    except OSError:
+        raise ValueError(f"{what} not found: {path!r}")
+    import stat as _stat
+    if not _stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{what} must be a regular file: {path!r}")
+    return real
+
+
 def results(run: str) -> Dict[str, Any]:
     try:
         run_dir = _contained_run(run)
@@ -782,6 +833,61 @@ TOOLS = [
          "id_field": {"type": "string"}, "segment_field": {"type": "string"},
          "run": {"type": "string", "description": "a run with calibration.json, to use its panel correlation"},
          "halfwidth": {"type": "number"}, "out_dir": {"type": "string"}}, "required": ["real_csv"]}},
+    {"name": "ab_test", "description": (
+        "Real A/B tests (offline, no model calls). action=analyze reads the owner's real results (absolute path to a CSV "
+        "or JSON: aggregate rows {variant, visitors, conversions}, per-user rows {variant, converted, value?, pre_value?} "
+        "or per-user ratio rows {variant, user_id, clicks, impressions}) and writes abtest.json and abtest.md: rates with "
+        "intervals, lift, p-values corrected across arms (holm or bh), P(beats control) and expected loss, a sample "
+        "ratio check (p < 0.001: can't trust the result), optional always-valid sequential p-values for peeking, Welch "
+        "and CUPED on revenue per user, guardrails, exploratory segments, and a verdict (ship / keep running, need about "
+        "N more per arm / inconclusive / no real difference) with what the result does not show. action=plan sizes a test from a "
+        "baseline and a lift, or from a run's simulated split test (`run`): the shrunk simulated lift and half of it "
+        "(simulated gaps run 2-4x larger than real ones); call that effect simulated and a planning assumption. "
+        "action=score checks a run's simulated winner against a real abtest.json and appends the score to the forecast "
+        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
+         "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
+         "control": {"type": "string"}, "split": {"type": "string", "description": "analyze: planned split, e.g. 50,50"},
+         "metric": {"type": "string"}, "exposure": {"type": "string"},
+         "guardrails": {"type": "array", "items": {"type": "string"}, "description": "e.g. refunds, retention:higher"},
+         "sequential": {"type": "boolean"}, "correction": {"type": "string", "enum": ["holm", "bh"]},
+         "segment_field": {"type": "string"}, "seed": {"type": "integer"},
+         "baseline": {"type": "number", "description": "plan: real baseline rate, 0.03 = 3%"},
+         "mde_rel": {"type": "number"}, "mde_abs": {"type": "number"}, "arms": {"type": "integer"},
+         "daily": {"type": "number", "description": "plan: daily traffic across all arms"},
+         "run": {"type": "string", "description": "plan / score: a run with a simulated split test"},
+         "real": {"type": "string", "description": "score: absolute path of abtest.json"},
+         "map": {"type": "string", "description": "score: real=simulated arm pairs, e.g. A=#1,B=#2"},
+         "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
+         "required": ["action"]}},
+    {"name": "scorecard", "description": (
+        "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
+        "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
+        "Per test type (survey rate, split or creative winner, price, CTR ranking, top audience, decision): n, how often "
+        "the simulated winner was the real winner with a 95% interval, median error in points, median simulated/real "
+        "ratio, rank correlation and misses; under 5 comparisons it says 'too few to judge'. Bias checks across runs: "
+        "positivity lean (mean simulated minus real), share of calibrations that found answers too alike, and how much "
+        "the panel stretches or squeezes gaps between audiences. Lists the 10 largest misses by run. Writes "
+        "scorecard.json and scorecard.md into the runs folder and changes nothing else. Offline, no model calls. "
+        "Quote every rate with its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"},
+         "ledger": {"type": "string", "description": "forecast ledger (default <runs>/forecast_ledger.jsonl)"}}}},
+    {"name": "triage", "description": (
+        "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
+        "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
+        "groups the ones the simulation cannot separate from the leader; recommends the top `top` plus the current "
+        "control. Sizes the real test per arm (two-proportion formula, alpha 0.05, power 0.8) for half the simulated "
+        "lift, since simulated gaps run 2-4x larger than real ones, and gives the days needed at `daily` traffic. "
+        "Writes triage.json and triage.md into the run. Offline, no model calls. The ranking is simulated: say so."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "top": {"type": "integer", "minimum": 1, "description": "variants besides the control to test for real (default 2)"},
+         "baseline": {"type": "number", "description": "the control's real rate, e.g. 0.03 (default: its simulated rate)"},
+         "daily": {"type": "number", "description": "visitors or impressions per day across the whole real test"},
+         "control": {"type": "string", "description": "variant id of the current control (default: the first listed)"},
+         "source": {"type": "string", "enum": ["auto", "split", "feed", "experiment"]}}, "required": ["run"]}},
     {"name": "cli", "description": "Advanced: run any MarketMirror CLI command as a background job, e.g. ['survey','--simulation','sim_x','--offer','...']. See CLAUDE.md in the engine.",
      "inputSchema": {"type": "object", "properties": {"args": {"type": "array", "items": {"type": "string"}}}, "required": ["args"]}},
 ]
@@ -1316,6 +1422,84 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--run-dir", a["run"] if os.path.isabs(a["run"]) else os.path.join("mirofish_runs", a["run"])]
         if a.get("halfwidth"):
             args += ["--halfwidth", str(float(a["halfwidth"]))]
+        return _cli_result(sh(args, timeout=300))
+    if name == "ab_test":
+        action = a.get("action")
+        if action not in ("analyze", "plan", "score"):
+            raise ValueError("action must be analyze, plan or score")
+        args = ["cli", "abtest", action]
+        run_dir = _contained_run(a["run"]) if a.get("run") else None
+        for key in ("data", "real", "out"):
+            if a.get(key) and not os.path.isabs(str(a[key])):
+                raise ValueError(f"{key} must be an absolute path")
+        if action == "analyze":
+            if not a.get("data"):
+                raise ValueError("analyze needs data: the absolute path of the results CSV or JSON")
+            data = _regular_file(a["data"], "data")              # reads may sit outside mirofish_runs
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif run_dir:
+                out = _contained_write(os.path.join(run_dir, "abtest.json"))
+            elif _inside(os.path.dirname(data), os.path.realpath(_runs_root())):
+                out = _contained_write(os.path.join(os.path.dirname(data), "abtest.json"))
+            else:                                                 # data outside: the result lands in mirofish_runs
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(data))[0])[:60] or "data"
+                os.makedirs(os.path.join(_runs_root(), "abtests"), exist_ok=True)
+                out = _contained_write(os.path.join(_runs_root(), "abtests", f"abtest_{stem}.json"))
+            args += ["--data", data, "--out", out]
+            for g in a.get("guardrails") or []:
+                args += ["--guardrail", str(g)]
+            if a.get("sequential"):
+                args.append("--sequential")
+            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed"):
+                if a.get(k) not in (None, ""):
+                    args += ["--" + k.replace("_", "-"), str(a[k])]
+        elif action == "plan":
+            if run_dir:
+                args += ["--run-dir", run_dir]
+            elif a.get("baseline") is None:
+                raise ValueError("plan needs baseline (e.g. 0.03) or run")
+            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control"):
+                if a.get(k) not in (None, ""):
+                    args += ["--" + k.replace("_", "-"), str(a[k])]
+        else:
+            if not run_dir or not a.get("real"):
+                raise ValueError("score needs run and real (absolute path of abtest.json)")
+            args += ["--run-dir", run_dir, "--real", _regular_file(a["real"], "real")]
+            if a.get("control"):
+                args += ["--control", str(a["control"])]
+            if a.get("map"):
+                args += ["--map", str(a["map"])]
+        return _cli_result(sh(args, timeout=300))
+    if name == "scorecard":
+        try:
+            if a.get("runs"):
+                runs = _contained_dir(str(a["runs"]))         # scorecard.json/.md are written here
+            else:
+                runs = os.path.realpath(_runs_root())
+                if not os.path.isdir(runs):
+                    return {"error": f"no runs folder at {runs}"}
+            ledger = _regular_file(a["ledger"], "ledger") if a.get("ledger") else None
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
+        if ledger:
+            args += ["--ledger", ledger]
+        return _cli_result(sh(args, timeout=300))
+    if name == "triage":
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "triage", "--run-dir", run_dir]
+        if a.get("top"):
+            args += ["--top", str(int(a["top"]))]
+        for k in ("baseline", "daily"):
+            if a.get(k) not in (None, ""):
+                args += ["--" + k, str(float(a[k]))]
+        for k in ("control", "source"):
+            if a.get(k):
+                args += ["--" + k, str(a[k])]
         return _cli_result(sh(args, timeout=300))
     if name == "cli":
         return job(["cli", *[str(x) for x in a["args"]]], "cli " + " ".join(map(str, a["args"][:2])))

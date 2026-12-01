@@ -2259,6 +2259,127 @@ def cmd_forecast(c: Optional[Client], a) -> Any:
         raise CLIError(f"forecast {a.action}: {e}")
 
 
+def _split_arg(v: Optional[str]) -> Optional[List[float]]:
+    if not v:
+        return None
+    try:
+        parts = [float(x) for x in str(v).replace(":", ",").split(",") if x.strip()]
+    except ValueError:
+        raise CLIError(f"abtest: --split must be numbers like 50,50 (got {v})")
+    return parts or None
+
+
+def _map_arg(v: Optional[List[str]]) -> Optional[Dict[str, str]]:
+    """--map A=#1 --map B=#2 (or A=#1,B=#2): real variant -> simulated arm id or label."""
+    if not v:
+        return None
+    out: Dict[str, str] = {}
+    for part in (p for item in v for p in str(item).split(",") if p.strip()):
+        real, sep, sim = part.partition("=")
+        if not sep or not real.strip() or not sim.strip():
+            raise CLIError(f"abtest: --map takes real=simulated pairs like A=#1 (got {part})")
+        if real.strip() in out:
+            raise CLIError(f"abtest: --map names {real.strip()} twice")
+        out[real.strip()] = sim.strip()
+    return out
+
+
+def cmd_abtest(c: Optional[Client], a) -> Any:
+    """Real A/B test results: analyze them, plan a test (from a baseline or a run's simulated split), or score a run's
+    simulated winner against the real result. Offline, stdlib only, no model calls."""
+    ab = market_cli.load_service("abtest")
+    try:
+        if a.action == "analyze":
+            if not a.data:
+                raise ValueError("abtest analyze needs --data results.csv or @rows.json")
+            data = a.data[1:] if a.data.startswith("@") else a.data
+            if not os.path.isfile(data):
+                if a.data.strip()[:1] not in "[{":
+                    raise ValueError(f"data file not found: {data}")
+                data = json.loads(a.data)                       # inline JSON rows
+            out = a.out or "abtest.json"
+            if isinstance(data, str):                           # never overwrite the rows with the summary
+                src = os.path.realpath(data)
+                for target in (out, os.path.splitext(out)[0] + ".md"):
+                    if os.path.realpath(target) == src:
+                        raise ValueError(f"the output {target} is the input data file; pass --out to write elsewhere")
+            res = ab.analyze(data, control=a.control, split=_split_arg(a.split), metric=a.metric, exposure=a.exposure,
+                             guardrails=a.guardrail or [], sequential=a.sequential, seed=a.seed, alpha=a.alpha,
+                             power=a.power, tau=a.tau, min_lift=a.min_lift, correction=a.correction,
+                             segment_field=a.segment_field, per_user=a.per_user)
+            paths = ab.save(res, out)
+            v = res["verdict"]
+            log(f"abtest: {v['headline']} (real data, {len(res['arms'])} variants, control {res['control']})")
+            return {"verdict": v["headline"], "decision": v["decision"], "evidence": "real", **paths}
+        if a.action == "plan":
+            if a.run_dir:
+                res = ab.plan_from_simulation(a.run_dir, baseline=a.baseline, control=a.control, alpha=a.alpha,
+                                              power=a.power, daily_traffic=a.daily)
+            else:
+                if a.baseline is None:
+                    raise ValueError("abtest plan needs --baseline (e.g. 0.03) or --run-dir")
+                res = ab.plan(a.baseline, mde_abs=a.mde_abs, mde_rel=a.mde_rel, alpha=a.alpha, power=a.power,
+                              arms=a.arms, daily_traffic=a.daily, n=a.n)
+            if a.out:
+                os.makedirs(os.path.dirname(os.path.abspath(a.out)) or ".", exist_ok=True)
+                with open(a.out, "w", encoding="utf-8") as f:
+                    json.dump(res, f, ensure_ascii=False, indent=2)
+                with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
+                    f.write(ab.render_plan_markdown(res))
+            return res
+        if not a.run_dir or not a.real:
+            raise ValueError("abtest score needs --run-dir and --real abtest.json")
+        real = market_cli._load_json_arg(a.real if a.real.startswith("@") else "@" + a.real)
+        res = ab.score_simulation(a.run_dir, real, ledger=a.ledger, source=a.source or "", control=a.control,
+                                  mapping=_map_arg(a.map))
+        r = res["result"]
+        log(f"abtest: scored the simulated split in {res['run']} against the real test, {r['hits']} of {r['total']} "
+            f"checks hit; appended to {res['ledger']}")
+        return res
+    except (ValueError, OSError) as e:
+        raise CLIError(f"abtest {a.action}: {e}")
+
+
+def cmd_scorecard(c: Optional[Client], a) -> Any:
+    """Track record: every simulated-vs-real comparison in the runs folder (ledger, backtests, calibrations, A/B scores)."""
+    import scorecard as sc_mod
+    runs = a.runs or "mirofish_runs"
+    sc = sc_mod.build(runs, a.ledger)
+    paths = sc_mod.write(sc, a.out or os.path.join(runs, "scorecard.json"))
+    log(f"scorecard: {sc['n_comparisons']} simulated-vs-real comparisons across {sc['n_runs']} runs")
+    for line in sc["shows"][:3]:
+        log("scorecard: " + line)
+    return {"scorecard": paths["json"], "markdown": paths["markdown"], "comparisons": sc["n_comparisons"],
+            "runs": sc["n_runs"], "preregistered": sc["preregistered"], "misses": sc["misses"],
+            "types": {k: (t["reading"] if not t["judged"] else {"n": t["n"], "winner_hit": t["winner_hit"],
+                                                               "median_abs_error_points": t["median_abs_error_points"],
+                                                               "median_ratio": t["median_ratio"]})
+                      for k, t in sc["types"].items()},
+            "bias": {k: b["reading"] for k, b in sc["bias"].items()},
+            "shows": sc["shows"], "cannot_show": sc["cannot_show"], "skipped": sc["notes"]}
+
+
+def cmd_triage(c: Optional[Client], a) -> Any:
+    """Narrow many simulated variants to the few worth a real test, and size that test."""
+    import triage as tr
+    if not os.path.isdir(a.run_dir):
+        raise CLIError(f"triage: no run folder at {a.run_dir}")
+    try:
+        data = tr.load(a.run_dir, a.source)
+        t = tr.triage(data, top=a.top, baseline=a.baseline, daily=a.daily, control=a.control)
+        paths = tr.write(t, a.run_dir, a.out)
+    except ValueError as e:
+        raise CLIError(str(e))
+    p = t["plan"]
+    log(f"triage: {t['source']} test, {len(t['variants'])} variants; test {', '.join(t['test_for_real'])} for real, "
+        f"drop {len(t['drop'])}" + (f"; {p['n_per_arm']:,} per arm" if p["n_per_arm"] else "")
+        + (f", about {p['days']} days" if p["days"] else ""))
+    return {"triage": paths["json"], "markdown": paths["markdown"], "simulated": True, "source": t["source"],
+            "leader": t["leader"], "test_for_real": t["test_for_real"], "control": t["control"],
+            "cannot_separate": t["cannot_separate"], "drop": t["drop"], "n_per_arm": p["n_per_arm"],
+            "total": p["total"], "days": p["days"], "baseline": p["baseline"],
+            "baseline_is_simulated": p["baseline_is_simulated"], "warnings": t["warnings"]}
+
 def cmd_questionnaire(c: Client, a) -> Any:
     out_dir = a.run_dir or os.path.join("mirofish_runs", a.simulation)
     raw = read_text_arg(a.questions) or ""
@@ -3408,6 +3529,62 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--source", help="score: where the real numbers come from")
     s.add_argument("--out", help="table: Markdown path (default next to the ledger)")
 
+    s = sub.add_parser("abtest", help="real A/B test results: analyze (lift, intervals, SRM, sequential, CUPED, "
+                                      "guardrails, verdict), plan a test, or score a run's simulated winner (offline)")
+    s.add_argument("action", choices=["analyze", "plan", "score"])
+    s.add_argument("--data", help="analyze: results.csv / rows.json (or @rows.json): aggregate rows {variant, visitors, "
+                                  "conversions}, per-user rows {variant, converted, value?, pre_value?} or per-user "
+                                  "ratio rows {variant, numerator, denominator} / {variant, user_id, clicks, impressions}")
+    s.add_argument("--control", help="control variant (default: the first one)")
+    s.add_argument("--split", help="analyze: planned split for the sample ratio check, e.g. 50,50 (default equal)")
+    s.add_argument("--metric", help="analyze: outcome column (default conversions, signups, clicks ... in that order)")
+    s.add_argument("--exposure", help="analyze: exposure column (default visitors, users, sends, impressions ...)")
+    s.add_argument("--guardrail", action="append", help="analyze: a guardrail column; a significant move the wrong way "
+                                                       "blocks shipping (refunds:lower / retention:higher; repeatable)")
+    s.add_argument("--sequential", action="store_true", help="analyze: always-valid p-values (mSPRT) for peeking")
+    s.add_argument("--per-user", action="store_true", help="analyze: read rows with a user id next to exposure and "
+                                                          "metric columns as per-user ratio rows (default: only when "
+                                                          "the ids vary within an arm)")
+    s.add_argument("--tau", type=float, help="analyze: mSPRT mixing SD on the difference (default 10%% of the pooled "
+                                             "rate at the first look, fixed before later looks)")
+    s.add_argument("--correction", choices=["holm", "bh"], default="holm",
+                   help="analyze: multiple-comparison correction across arms and segments (default holm)")
+    s.add_argument("--segment-field", help="analyze: column to break results down by, exploratory (default: segment, "
+                                           "when present)")
+    s.add_argument("--min-lift", type=float, default=0.05, help="analyze: smallest relative lift worth finding (0.05)")
+    s.add_argument("--seed", type=int, default=7, help="analyze: seed for the Bayesian draws")
+    s.add_argument("--alpha", type=float, default=0.05)
+    s.add_argument("--power", type=float, default=0.8)
+    s.add_argument("--baseline", type=float, help="plan: real baseline rate (0.03 = 3%%)")
+    s.add_argument("--mde-abs", type=float, help="plan: smallest absolute lift to detect (0.005 = half a point)")
+    s.add_argument("--mde-rel", type=float, help="plan: smallest relative lift to detect (0.1 = 10%%)")
+    s.add_argument("--arms", type=int, default=2, help="plan: number of arms including the control")
+    s.add_argument("--daily", type=float, help="plan: daily traffic across all arms, for days and MDE by duration")
+    s.add_argument("--n", type=float, help="plan: fixed people per arm, gives the smallest detectable lift")
+    s.add_argument("--run-dir", help="plan / score: a run with a simulated split test")
+    s.add_argument("--real", help="score: abtest.json from abtest analyze")
+    s.add_argument("--ledger", help="score: ledger to append to, created when missing (default: the runs folder's "
+                                    "forecast_ledger.jsonl, or abtest_scores.jsonl there when it does not exist)")
+    s.add_argument("--source", help="score: where the real result comes from")
+    s.add_argument("--map", action="append", help="score: real=simulated arm pairs (A=#1,B=#2; repeatable) when names "
+                                                  "or positions don't match the arms one to one")
+    s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
+    s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
+                                         "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")
+    s.add_argument("--runs", help="runs folder (default mirofish_runs)")
+    s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
+    s.add_argument("--out", help="scorecard JSON path (default <runs>/scorecard.json; Markdown next to it)")
+
+    s = sub.add_parser("triage", help="rank a run's simulated variants (split or feed test), drop the clear losers, pick the "
+                                      "top k plus the control for a real test and size it (offline)")
+    s.add_argument("--run-dir", required=True, help="the run with the split test, feed test or experiment_result.json")
+    s.add_argument("--top", type=int, default=2, help="how many variants besides the control to test for real (default 2)")
+    s.add_argument("--baseline", type=float, help="the control's real rate, e.g. 0.03 (default: its simulated rate)")
+    s.add_argument("--daily", type=float, help="visitors or impressions per day across the whole real test")
+    s.add_argument("--control", help="variant id of the current control (default: the first variant listed)")
+    s.add_argument("--source", choices=["auto", "split", "feed", "experiment"], default="auto")
+    s.add_argument("--out", help="triage JSON path (default <run-dir>/triage.json; Markdown next to it)")
+
     s = sub.add_parser("questionnaire", help="your own questions (scale, nps, choice, multi, open) answered by the "
                                              "saved personas, with option order shuffled per person")
     s.add_argument("--simulation", required=True)
@@ -3889,7 +4066,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -3905,7 +4082,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "brain-response") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

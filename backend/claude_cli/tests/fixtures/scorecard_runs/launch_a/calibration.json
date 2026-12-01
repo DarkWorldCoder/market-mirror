@@ -1,0 +1,39 @@
+{
+ "verdict": "correct",
+ "n_real": 120,
+ "n_synthetic": 60,
+ "calibration": {
+  "by_group": {
+   "Students": {
+    "mean_syn": 0.42,
+    "mean_real": 0.3,
+    "gap": 0.12,
+    "verdict": "correct"
+   },
+   "Parents": {
+    "mean_syn": 0.25,
+    "mean_real": 0.24,
+    "gap": 0.01,
+    "verdict": "correct"
+   },
+   "Teachers": {
+    "mean_syn": 0.35,
+    "mean_real": 0.27,
+    "gap": 0.08,
+    "verdict": "correct"
+   }
+  }
+ },
+ "ppi": {
+  "overall": {
+   "panel_mean": 0.34,
+   "real_only": {
+    "estimate": 0.27
+   },
+   "n_real": 120
+  }
+ },
+ "spread": {
+  "verdict": "too alike"
+ }
+}

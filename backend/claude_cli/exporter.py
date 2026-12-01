@@ -105,7 +105,7 @@ RUN_FILES = [
     "report", "survey", "feed_test", "analyst_panel", "backtest", "run_manifest", "market_report", "feed_story", "pitch", "ideas", "ad_patterns", "choice_maxdiff", "choice_conjoint", "choice_gabor_granger", "focus_group", "calibration", "email_test", "research", "campaign_plan", "predictions", "study_summary", "behavior_state", "thought_stream", "thought_harvest",
     "gtm_suite", "buying_committee", "creative_optimizer", "sales_battlecard", "journey_sim", "pricing_conjoint", "competitor_intel",
     "cro_lab", "landing_teardown", "sales_roleplay", "causal_whatif", "segment_personalization",
-    "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response",
+    "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response", "scorecard",
 ]
 
 
@@ -172,6 +172,19 @@ def behavior_states(bundle: Dict[str, Any], scope: str = "default") -> Dict[str,
     return {str(k): v for k, v in chosen.items() if isinstance(v, dict)}
 
 
+def _runs_scorecard(run_dir: str) -> Optional[Dict[str, Any]]:
+    """<runs>/scorecard.json next to the run folder, when it is a scorecard (has per-type results)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(run_dir)), "scorecard.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            sc = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return sc if isinstance(sc, dict) and isinstance(sc.get("types"), dict) else None
+
+
 def load_run_dir(run_dir: str) -> Dict[str, Any]:
     bundle: Dict[str, Any] = {}
     copy_behavior_state(run_dir)
@@ -184,6 +197,10 @@ def load_run_dir(run_dir: str) -> Dict[str, Any]:
                 bundle[name] = json.load(f)
         except (OSError, json.JSONDecodeError):
             continue
+    if "scorecard" not in bundle:          # `scorecard` writes to the runs folder, the parent of the run
+        sc = _runs_scorecard(run_dir)
+        if sc is not None:
+            bundle["scorecard"] = sc
     # Normalise shapes
     for key, inner in [
         ("profiles_twitter", "profiles"), ("profiles_reddit", "profiles"),
@@ -1292,6 +1309,7 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
                          ("ad patterns", lambda: report_view.ad_patterns_section(bundle.get("ad_patterns"), insights.get("adpatterns"))),
                          ("choice tests", lambda: report_view.choice_section(bundle)),
                          ("focus group", lambda: report_view.focus_group_section(bundle.get("focus_group"))),
+                         ("track record", lambda: report_view.track_record_section(bundle.get("scorecard"))),
                          ("real-sample check", lambda: report_view.calibration_section(bundle.get("calibration"))),
                          ("feelings", lambda: report_view.emotion_section({"scopes": {"default": behavior_states(bundle)}},
                                                                           bundle.get("feed_test"), pitch,

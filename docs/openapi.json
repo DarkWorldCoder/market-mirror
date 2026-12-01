@@ -5461,6 +5461,113 @@
         }
       }
     },
+    "/api/abtest/analyze": {
+      "post": {
+        "summary": "Analyse a real A/B test (rows in the body; real data, no simulation): rates with Wilson or delta-method intervals, Newcombe difference, delta-method lift, z test with Holm or Benjamini-Hochberg across arms, Beta(1,1) P(beats control) and expected loss (seeded), sample ratio check, optional always-valid mSPRT p-values, Welch and CUPED on per-user value, guardrails, exploratory segments and a plain verdict (synchronous, no LLM)",
+        "tags": [
+          "Reliability and prediction"
+        ],
+        "responses": {
+          "200": {
+            "description": "{evidence: real, control, arms, comparisons, correction, bayes, srm, sequential, revenue, guardrails, segments, verdict, does_not_show, markdown}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "rows": [
+                  {
+                    "variant": "A",
+                    "visitors": 1000,
+                    "conversions": 200,
+                    "refunds": 10
+                  },
+                  {
+                    "variant": "B",
+                    "visitors": 1000,
+                    "conversions": 240,
+                    "refunds": 11
+                  }
+                ],
+                "control": "A",
+                "split": [
+                  50,
+                  50
+                ],
+                "guardrails": [
+                  "refunds"
+                ],
+                "sequential": false,
+                "seed": 7,
+                "correction": "holm"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/abtest/plan": {
+      "post": {
+        "summary": "People per arm for a real A/B test (two-proportion formula), total, days at a daily traffic, and the smallest detectable lift at a fixed n (synchronous, no LLM)",
+        "tags": [
+          "Reliability and prediction"
+        ],
+        "responses": {
+          "200": {
+            "description": "{n_per_arm, total, days, mde_abs, mde_rel, at_n, mde_by_duration, markdown}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "baseline": 0.03,
+                "mde_rel": 0.1,
+                "alpha": 0.05,
+                "power": 0.8,
+                "arms": 2,
+                "daily_traffic": 2000
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/simulation/predict": {
       "post": {
         "summary": "Predictions with intervals, scaled by the calibration store (synchronous)",

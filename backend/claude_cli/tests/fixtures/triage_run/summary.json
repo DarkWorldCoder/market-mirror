@@ -1,0 +1,47 @@
+{
+ "simulation_id": "sim_fixture",
+ "marketing": {
+  "split_test": true,
+  "split_shrink": {
+   "factor": 0.55
+  },
+  "messages_ranked": [
+   {
+    "key": "#2",
+    "label": "Built for busy parents",
+    "votes": 50,
+    "convert_yes": 30.0
+   },
+   {
+    "key": "#3",
+    "label": "Half the price of a tutor",
+    "votes": 50,
+    "convert_yes": 29.0
+   },
+   {
+    "key": "#4",
+    "label": "Loved by 10,000 families",
+    "votes": 50,
+    "convert_yes": 26.0
+   },
+   {
+    "key": "#1",
+    "label": "Save 2 hours a week",
+    "votes": 50,
+    "convert_yes": 22.0
+   },
+   {
+    "key": "#5",
+    "label": "Try it free",
+    "votes": 50,
+    "convert_yes": 8.0
+   },
+   {
+    "key": "#6",
+    "label": "AI homework help",
+    "votes": 50,
+    "convert_yes": 6.0
+   }
+  ]
+ }
+}
