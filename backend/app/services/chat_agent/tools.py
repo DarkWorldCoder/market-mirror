@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "scorecard", "triage", "library", "cli",
+    "ab_test", "scorecard", "triage", "library", "norms", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -177,9 +177,10 @@ PHASE_TOOLS: Dict[str, tuple] = {
     "audience": ("design_audience", "analytics_audience", "intake", "real_split", "market_test", "understand",
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
-             "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "cli"),
+             "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
+             "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "norms", "cli"),
 }
 
 LABELS = {
@@ -195,7 +196,7 @@ LABELS = {
     "compare_runs": "Comparing two runs", "ask_buyers": "Asking the simulated buyers", "calibrate": "Checking against real answers",
     "backtest": "Scoring against real ads", "holdout_backtest": "Scoring held-out experiments", "predict": "Predicting",
     "ab_test": "Reading the real A/B test", "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
-    "library": "Searching the experiment library",
+    "library": "Searching the experiment library", "norms": "Comparing with category norms",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -206,7 +207,7 @@ LABELS = {
 SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website_test", "results", "compare_runs",
              "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience"}
 
-FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library"}
+FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms"}
 OUTSIDE_NOTES = {
     "research": "contacts public websites (Hacker News, the App Store, Reddit and any page you gave)",
     "browse_page": "opens the public page you gave in a read-only browser",

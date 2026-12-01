@@ -2387,6 +2387,33 @@ def cmd_library(c: Optional[Client], a) -> Any:
             "top_audiences": st["top_audiences"], "top_messages": st["top_messages"]}
 
 
+def cmd_norms(c: Optional[Client], a) -> Any:
+    """Category norms from saved runs (simulated) and imported real results (real), kept apart. build writes
+    <runs>/norms.json/.md; show writes <run>/norms_position.json/.md with percentile badges for the dashboard."""
+    import norms as nm
+    if a.run_dir and not os.path.isdir(a.run_dir):
+        raise CLIError(f"norms: no run folder at {a.run_dir}")
+    runs = a.runs or (os.path.dirname(os.path.abspath(a.run_dir)) if a.run_dir else "mirofish_runs")
+    store = nm.build(runs, a.real or [])
+    if a.action == "build":
+        paths = nm.write(store, os.path.join(runs, "norms.json"), nm.markdown(store))
+        shown = sum(1 for g in store["simulated"].values() if g["shown"])
+        log(f"norms: {store['n_runs']} runs, {store['n_real_sources']} real sources; {shown} simulated norms with "
+            f"{nm.MIN_RUNS}+ runs")
+        return {"norms": paths["json"], "markdown": paths["markdown"], "runs": store["n_runs"],
+                "real_sources": store["n_real_sources"], "simulated_norms_shown": shown,
+                "real_norms_shown": sum(1 for g in store["real"].values() if g["shown"]), "skipped": store["notes"]}
+    if not a.run_dir:
+        raise CLIError("norms show needs --run-dir")
+    pos = nm.show(store, a.run_dir, a.category, a.platform, a.market)
+    paths = nm.write(pos, os.path.join(a.run_dir, "norms_position.json"), nm.position_markdown(pos))
+    shown = [r for r in pos["rows"] if r["shown"]]
+    log(f"norms: {len(shown)} of {len(pos['rows'])} simulated scores have a norm ({nm.MIN_RUNS}+ earlier runs)")
+    return {"position": paths["json"], "markdown": paths["markdown"], "simulated": True, "dims": pos["dims"],
+            "rows": [{k: r.get(k) for k in ("metric", "platform", "value", "percentile", "n", "group", "note", "real_norm")}
+                     for r in pos["rows"]]}
+
+
 def cmd_triage(c: Optional[Client], a) -> Any:
     """Narrow many simulated variants to the few worth a real test, and size that test."""
     import triage as tr
@@ -3623,6 +3650,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=int, default=20, help="search: most matches to return (default 20)")
     s.add_argument("--ledger", help="stats: forecast ledger for the simulated-vs-real check (default <runs>/forecast_ledger.jsonl)")
 
+    s = sub.add_parser("norms", help="category norms: simulated scores (CTR, would buy, intent, landing conversion) "
+                                     "by category, platform and market from saved runs, real norms kept apart; show "
+                                     "places a run as percentiles (offline)")
+    s.add_argument("action", choices=["build", "show"])
+    s.add_argument("--run-dir", help="show: the run to place (build: its parent is the runs folder)")
+    s.add_argument("--runs", help="runs folder (default: the parent of --run-dir, else mirofish_runs)")
+    s.add_argument("--category", help="show: compare with this category instead of the run's own")
+    s.add_argument("--platform", help="show: only this platform's scores")
+    s.add_argument("--market", help="show: compare with this market instead of the run's own")
+    s.add_argument("--real", action="append", help="extra real results: an ads-import JSON, normalized actuals or "
+                                                   "abtest.json (repeatable)")
+
     s = sub.add_parser("triage", help="rank a run's simulated variants (split or feed test), drop the clear losers, pick the "
                                       "top k plus the control for a real test and size it (offline)")
     s.add_argument("--run-dir", required=True, help="the run with the split test, feed test or experiment_result.json")
@@ -4114,7 +4153,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4130,7 +4169,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library", "norms") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

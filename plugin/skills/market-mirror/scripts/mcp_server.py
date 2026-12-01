@@ -899,6 +899,19 @@ TOOLS = [
          "q": {"type": "string", "description": "search: words to find"},
          "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"}},
          "required": ["action"]}},
+    {"name": "norms", "description": (
+        "Category norms (offline, no model calls). action=show places a run's simulated scores (expected CTR per "
+        "platform, would-buy share, purchase intent mean, landing conversion after a click) as percentiles among other "
+        "saved runs' simulated scores in the same category, platform and market, widening the group until it has at "
+        "least 5 runs; under 5 it shows no norm. Real norms from imported results (ads-import, actuals, backtests, real "
+        "A/B tests) sit beside them for reference and are never mixed with simulated ones. Writes "
+        "norms_position.json/.md into the run (the dashboard shows them as badges). action=build writes norms.json/.md "
+        "for the whole runs folder. Call every percentile simulated and give its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["build", "show"]},
+         "run": {"type": "string", "description": "show: run name under mirofish_runs or an absolute path"},
+         "category": {"type": "string"}, "platform": {"type": "string"}, "market": {"type": "string"}},
+         "required": ["action"]}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -1516,6 +1529,24 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
         if ledger:
             args += ["--ledger", ledger]
+        return _cli_result(sh(args, timeout=300))
+    if name == "norms":
+        action = a.get("action")
+        if action not in ("build", "show"):
+            return {"error": "action must be build or show"}
+        runs = os.path.realpath(_runs_root())
+        if action == "build":
+            if not os.path.isdir(runs):
+                return {"error": f"no runs folder at {runs}"}
+            return _cli_result(sh(["cli", "norms", "build", "--runs", runs], timeout=300))
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "norms", "show", "--run-dir", run_dir, "--runs", runs]
+        for k in ("category", "platform", "market"):
+            if a.get(k):
+                args += ["--" + k, str(a[k])[:120]]
         return _cli_result(sh(args, timeout=300))
     if name == "library":
         action = a.get("action")

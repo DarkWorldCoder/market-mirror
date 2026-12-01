@@ -869,6 +869,38 @@ def track_record_section(sc: Optional[Dict[str, Any]]) -> Optional[Tuple[str, st
     return ("track-record", "Track record", head + body)
 
 
+def norms_section(pos: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, str]]:
+    """'Category norms': norms_position.json in the run (built by `mirofish.py norms show`). Each simulated score
+    with a percentile badge among earlier runs' simulated scores, its n, and real norms beside it for reference."""
+    if not isinstance(pos, dict) or not isinstance(pos.get("rows"), list) or not pos["rows"]:
+        return None
+    rows = []
+    for r in pos["rows"]:
+        if not isinstance(r, dict):
+            continue
+        unit = r.get("unit") or ""
+        val = f'{r.get("value"):g}{unit}' if isinstance(r.get("value"), (int, float)) else "–"
+        if r.get("shown") and isinstance(r.get("percentile"), (int, float)):
+            p = r["percentile"]
+            cls = "pos" if p >= 75 else "neg" if p <= 25 else "neutral"
+            badge = ui.Raw(ui.pill(f"{int(round(p))}th percentile", cls) + f' <span class="muted small">n={r.get("n")}, '
+                           f'{_e(r.get("group") or "")}</span>')
+        else:
+            badge = r.get("note") or "No norm yet"
+        rn = r.get("real_norm") if isinstance(r.get("real_norm"), dict) else None
+        real = f'median {rn["median"]:g}{unit}, n={rn["n"]}' if rn else "–"
+        plat = r.get("platform")
+        rows.append([r.get("label"), ui.PLATFORM_LABEL.get(plat, "All" if plat in ("*", None) else str(plat)), val,
+                     badge, real])
+    body = (ui.table(["Score (simulated)", "Platform", "This run", "Among earlier runs (simulated)",
+                      "Real norm (reference)"], rows, sortable=False)
+            + f'<p class="muted small">{_e(pos.get("label") or "")} A norm needs at least {pos.get("min_runs", 5)} '
+              'earlier runs.</p>')
+    head = ui.section_head("Category norms", "Where this run's simulated scores sit among earlier simulated runs of the "
+                           "same category, platform and market.")
+    return ("category-norms", "Category norms", head + body)
+
+
 def calibration_section(cal: Optional[Dict[str, Any]], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:
     """'Real-sample check': the calibrate verdict, the AIPW-corrected rate, and the PPI++ interval with the
     effective sample size and how many more real answers a target precision needs."""
