@@ -31,6 +31,7 @@ import forecast_ledger as fl
 VERSION = 1
 BOOTSTRAP = 200
 SEED = 7
+SIM_UNIT = "simulated people"
 POSITIVE_ACTIONS = ("LIKE_POST", "REPOST")
 LABEL = ("Simulated launch curve: fitted to how simulated people took up the product over the social rounds. It is a "
          "planning shape, not a sales forecast. One round is read as one period, which is an assumption.")
@@ -219,8 +220,9 @@ def adoption(run_dir: str) -> Dict[str, Any]:
         target = args.get("post_author_name") or args.get("original_author_name")
         if target and target in brand_names:
             mark(a.get("agent_id"), a.get("round_num"), "liked or reposted a brand post")
-    last = max(rounds_tl + list(first.values()) + [0])
-    start = min(rounds_tl + list(first.values()) + [0])
+    seen = rounds_tl + list(first.values())                  # the real rounds; 0 only when there are none
+    last = max(seen) if seen else 0
+    start = min(seen) if seen else 0
     series = [0.0] * (last - start + 1)
     for r in first.values():
         series[r - start] += 1
@@ -257,7 +259,7 @@ def analyze(run_dir: Optional[str] = None, series: Optional[Sequence[float]] = N
     boots = bootstrap(y, est, cap, reps, seed)
     share = est["m"] / cap if cap else None
     scale = (market_size * share) if (market_size and share) else None
-    unit = "people in the market" if scale else "simulated people"
+    unit = "people in the market" if scale else SIM_UNIT
     m_proj = scale or est["m"]
 
     def ci(key: str, f: Callable[[Dict[str, float]], Optional[float]] = None) -> Optional[List[float]]:
@@ -334,7 +336,7 @@ def lock(res: Dict[str, Any], run_dir: str, ledger: str, note: str = "", outcome
         json.dump({**body, "sha256": digest}, f, ensure_ascii=False, indent=2)
     entry = {"kind": "bass_lock", "id": digest[:12], "sha256": digest, "run": body["run"], "locked_at": body["locked_at"],
              "outcome_due": body["outcome_due"], "prediction": {k: pred[k] for k in ("p", "q", "adoption_share",
-                                                                                      "market_size", "periods")}}
+                                                                                      "market_size", "unit", "periods")}}
     fl._append(ledger, entry)
     return {**entry, "file": os.path.abspath(path), "ledger": os.path.abspath(ledger)}
 
@@ -349,6 +351,12 @@ def score(run_dir: str, actual: Dict[str, Any], ledger: str, source: str = "") -
     digest = locked.pop("sha256", None)
     if fl.sha(locked) != digest:
         raise ValueError("bass_lock.json no longer matches its hash: it was edited after locking")
+    lp = locked.get("prediction") or {}
+    unit = lp.get("unit") or ("people in the market" if lp.get("market_size") else SIM_UNIT)
+    if unit == SIM_UNIT:
+        raise ValueError("this curve was locked in simulated people (no market size), so it cannot be scored against "
+                         "real sales: the counts are on different scales. Lock a curve with --market-size (copy the "
+                         "run if this one is already locked) and score that one.")
     if isinstance(actual.get("cumulative"), list):
         real = [float(x) for x in actual["cumulative"]]
     elif isinstance(actual.get("per_period"), list):

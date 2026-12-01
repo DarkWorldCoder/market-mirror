@@ -162,19 +162,23 @@ def abtest_entry(path: str, obj: Dict[str, Any], runs_dir: str) -> Dict[str, Any
                                                                    if isinstance(g, dict)]}
 
 
+REAL_LEDGER_KINDS = ("score", "abtest_score", "abtest", "bass_score")    # rows that carry a real outcome
+
+
 def ledger_entries(path: str, runs_dir: str, notes: List[str]) -> List[Dict[str, Any]]:
     out = []
     for i, row in enumerate(scorecard._read_jsonl(path, notes), 1):
         kind = str(row.get("kind") or "?")
         date = str(row.get("locked_at") or row.get("scored_at") or "")[:10]
         what = {"lock": "forecast locked", "score": "forecast scored", "abtest_score": "simulated split scored against a "
-                "real A/B test", "abtest": "A/B test score", "bass_lock": "launch curve locked"}.get(kind, kind)
+                "real A/B test", "abtest": "A/B test score", "bass_lock": "launch curve locked",
+                "bass_score": "launch curve scored against real sales"}.get(kind, kind)
         res = row.get("result") if isinstance(row.get("result"), dict) else {}
         hit = None
         w = res.get("winner") if isinstance(res.get("winner"), dict) else None
         if w and isinstance(w.get("match"), bool):
             hit = w["match"]
-        out.append({"kind": "ledger", "evidence": "real" if kind in ("score", "abtest_score", "abtest") else "simulated",
+        out.append({"kind": "ledger", "evidence": "real" if kind in REAL_LEDGER_KINDS else "simulated",
                     "name": f"{os.path.relpath(path, runs_dir)}#{i}", "ledger_kind": kind, "run": row.get("run"),
                     "date": date, "what": what, "id": row.get("id"), "winner_hit": hit,
                     "prediction": row.get("prediction") if kind in ("lock", "bass_lock") else None})

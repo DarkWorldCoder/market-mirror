@@ -98,3 +98,13 @@ def test_registry_example_runs(client):
     body = next(e for e in ENDPOINTS if e["path"] == "/api/abtest/analyze")["body"]
     r = client.post("/api/abtest/analyze", json=body)
     assert r.status_code == 200, r.get_json()
+
+
+def test_more_than_ten_looks_are_refused(client):
+    rows = [{"variant": "A", "visitors": 20000, "conversions": 800}, {"variant": "B", "visitors": 20000, "conversions": 880}]
+    r = client.post("/api/abtest/analyze", json={"rows": rows, "look": 1, "looks": 11})
+    assert r.status_code == 400
+    assert "at most 10" in r.get_json()["error"]
+    r = client.post("/api/abtest/plan", json={"baseline": 0.03, "mde_rel": 0.1, "looks": 50})
+    assert r.status_code == 400
+    assert "at most 10" in r.get_json()["error"]

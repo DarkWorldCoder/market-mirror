@@ -862,7 +862,7 @@ TOOLS = [
          "segment_field": {"type": "string"}, "seed": {"type": "integer"},
          "covariate": {"type": "string", "description": "analyze: CUPAC covariate column, or absolute path of a {segment: rate} map"},
          "covariate_run": {"type": "string", "description": "analyze: run name the covariate came from"},
-         "look": {"type": "integer", "minimum": 1}, "looks": {"type": "integer", "minimum": 2, "maximum": 20},
+         "look": {"type": "integer", "minimum": 1}, "looks": {"type": "integer", "minimum": 2, "maximum": 10},
          "spending": {"type": "string", "enum": ["obf", "pocock", "ld-obf", "ld-pocock"]},
          "fractions": {"type": "string", "description": "information fraction per look, e.g. 0.3,0.6,1"},
          "baseline": {"type": "number", "description": "plan: real baseline rate, 0.03 = 3%"},
@@ -918,7 +918,7 @@ TOOLS = [
         "influence, q word of mouth, m adopters) by least squares with a grid and Nelder-Mead, gives 95% bootstrap "
         "intervals over rounds, and projects the curve over `periods` (one round read as one period) scaled to "
         "`market_size` by the simulated adoption share. Writes bass.json and bass.md into the run. lock=true also locks "
-        "the curve into the forecast ledger once; score (absolute path of {cumulative: [...]} or {per_period: [...]} "
+        "the curve into the forecast ledger once (only a curve with market_size can be scored against real sales); score (absolute path of {cumulative: [...]} or {per_period: [...]} "
         "real sales) scores a locked curve. Say the curve is simulated and a planning shape, not a sales forecast."),
      "inputSchema": {"type": "object", "properties": {
          "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
@@ -1509,7 +1509,10 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                     args += ["--" + k.replace("_", "-"), str(a[k])]
             if a.get("covariate"):
                 cov = str(a["covariate"])
-                args += ["--covariate", _regular_file(cov, "covariate") if os.path.isabs(cov) else cov]
+                # anything that looks like a path is a file: absolute and regular, never a relative ../ walk
+                if os.path.isabs(cov) or "/" in cov or "\\" in cov or cov.lower().endswith((".json", ".csv")):
+                    cov = _regular_file(cov, "covariate")
+                args += ["--covariate", cov]
             if a.get("covariate_run"):
                 args += ["--covariate-run", _contained_run(a["covariate_run"])]
         elif action == "plan":
@@ -1557,8 +1560,7 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--market-size", str(float(a["market_size"]))]
         if a.get("periods"):
             args += ["--periods", str(max(4, min(520, int(a["periods"]))))]
-        if not a.get("lock"):
-            args.append("--no-lock")
+        args.append("--lock" if a.get("lock") else "--no-lock")
         return _cli_result(sh(args, timeout=300))
     if name == "norms":
         action = a.get("action")

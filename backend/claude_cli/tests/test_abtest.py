@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -646,6 +647,31 @@ class Cupac(unittest.TestCase):
         self.assertGreater(cov["variance_reduction"], 0.1)
         self.assertAlmostEqual(cov["covariate_mean"], 0.485, delta=0.05)    # shares in % read as 0-1
 
+    def test_count_and_revenue_columns_keep_their_units(self):
+        # a per-user covariate above 1 (past orders, past spend) is not a share in %: no division by 100
+        rng = random.Random(3)
+        rows = []
+        for i in range(400):
+            orders = rng.randint(0, 40)
+            rows.append({"variant": "A" if i % 2 else "B", "converted": int(rng.random() < 0.1 + orders / 100),
+                         "past_orders": orders, "past_spend": orders * 25.0})
+        mean = sum(r["past_orders"] for r in rows) / len(rows)
+        cov = ab.analyze(rows, control="A", covariate="past_orders")["covariate"]
+        self.assertTrue(cov["applied"])
+        self.assertAlmostEqual(cov["covariate_mean"], mean, delta=1e-3)
+        self.assertFalse(cov["percent_to_share"])
+        cov = ab.analyze(rows, control="A", covariate="past_spend")["covariate"]
+        self.assertAlmostEqual(cov["covariate_mean"], 25 * mean, delta=1e-2)
+        # a segment map with a value above 100 is not a % map either
+        for r in rows:
+            r["segment"] = "big" if r["past_orders"] > 20 else "small"
+        cov = ab.analyze(rows, control="A", covariate={"big": 180.0, "small": 40.0})["covariate"]
+        self.assertFalse(cov["percent_to_share"])
+        self.assertGreater(cov["covariate_mean"], 40)
+        cov = ab.analyze(rows, control="A", covariate={"big": 30.0, "small": 10.0})["covariate"]
+        self.assertTrue(cov["percent_to_share"])
+        self.assertLess(cov["covariate_mean"], 0.31)
+
     def test_needs_per_user_rows_and_a_real_column(self):
         res = ab.analyze(agg(("A", 1000, 200), ("B", 1000, 240)), covariate="pred_rate")
         self.assertFalse(res["covariate"]["applied"])
@@ -706,6 +732,30 @@ class GroupSequential(unittest.TestCase):
             ab.analyze(rows, look=2, looks=4, sequential=True)
         with self.assertRaises(ValueError):
             ab.analyze(rows, look=5, looks=4)
+
+
+class GroupSequentialSpeed(unittest.TestCase):
+    def test_ten_looks_finish_quickly_on_a_cache_miss(self):
+        # uneven fractions and an unusual alpha miss the boundary cache, as a fresh API request would
+        fr = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0)
+        for spending in ("obf", "pocock", "ld-obf"):
+            t0 = time.perf_counter()
+            d = ab.gs_boundaries(10, 0.0493, spending, fr)
+            self.assertLess(time.perf_counter() - t0, 2.0, spending)
+            self.assertAlmostEqual(d["boundaries"][-1]["alpha_spent"], 0.0493, places=5)
+        t0 = time.perf_counter()
+        ab.plan(0.03, mde_rel=0.1, looks=10, spending="pocock", fractions=fr, alpha=0.0487)
+        self.assertLess(time.perf_counter() - t0, 2.0)
+
+    def test_more_than_ten_looks_are_refused_on_every_path(self):
+        self.assertEqual(ab.MAX_LOOKS, 10)
+        rows = agg(("A", 20000, 800), ("B", 20000, 880))
+        for call in (lambda: ab.gs_boundaries(11), lambda: ab.sequential_plan(11),
+                     lambda: ab.plan(0.03, mde_rel=0.1, looks=11), lambda: ab.analyze(rows, look=1, looks=11)):
+            with self.assertRaises(ValueError) as e:
+                call()
+            self.assertIn("at most 10", str(e.exception))
+        self.assertEqual(ab.check_looks(10), 10)
 
 
 class NonInferiorityGuardrails(unittest.TestCase):
@@ -942,7 +992,15 @@ class McpTool(unittest.TestCase):
             self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate_run": "../outside"})
         with self.assertRaises(ValueError):
             self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate": self.d})
+        for rel in ("../../x.json", "rates.json", "sub/rates", "rates.CSV", "..\\x"):   # path-like: absolute files only
+            with self.assertRaises(ValueError, msg=rel):
+                self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate": rel})
         self.assertEqual(len(self.calls), n)
+        cov = os.path.join(self.d, "rates.json")
+        with open(cov, "w", encoding="utf-8") as f:
+            json.dump({"high": 0.6}, f)
+        self.mcp.call("ab_test", {"action": "analyze", "data": data, "covariate": cov})
+        self.assertEqual(self.calls[-1][self.calls[-1].index("--covariate") + 1], os.path.realpath(cov))
 
     def test_reads_must_be_regular_files(self):
         n = len(self.calls)

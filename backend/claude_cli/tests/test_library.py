@@ -94,6 +94,20 @@ class Library(unittest.TestCase):
         self.assertEqual(ledger["ledger_kind"], "abtest_score")
         self.assertFalse(ledger["winner_hit"])            # simulated #1 led, the real test shipped #2: a miss, kept
 
+    def test_bass_rows_are_labelled(self):
+        ledger = os.path.join(self.d, "bass_ledger", "forecast_ledger.jsonl")
+        os.makedirs(os.path.dirname(ledger))
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"kind": "bass_lock", "id": "abc", "run": "x", "locked_at": "2026-11-20T10:00:00",
+                                "prediction": {"p": 0.03, "q": 0.38, "unit": "people in the market"}}) + "\n")
+            f.write(json.dumps({"kind": "bass_score", "id": "abc", "run": "x", "scored_at": "2026-12-01T10:00:00",
+                                "result": {"periods": 3, "mape_cumulative": 12.5}}) + "\n")
+        rows = library.ledger_entries(ledger, self.d, [])
+        self.assertEqual([(r["ledger_kind"], r["evidence"]) for r in rows],
+                         [("bass_lock", "simulated"), ("bass_score", "real")])
+        self.assertEqual(rows[1]["what"], "launch curve scored against real sales")
+        self.assertEqual(rows[0]["what"], "launch curve locked")
+
     def test_search_is_offline_and_ranked(self):
         hits = library.search(self.lib, "fitloop parents")
         self.assertEqual(hits[0]["name"], "fitloop_launch")              # both words, in name, brand and audience

@@ -33,29 +33,30 @@ def persona(i):
     return {"agent_id": i, "kind": "persona", "name": f"P{i}", "segment": "S", "country": "India"}
 
 
-def make_run(runs, name="launch"):
+def make_run(runs, name="launch", shift=0):
     """Brand is agent 0. Adopters: 1 posts positively in round 1; 2 and 3 comment positively in round 2 (3 also in
     round 4); 4 likes a brand post in round 2; 5 reposts it in round 3; 6 posts negatively (not an adopter); 7 likes
-    a persona's post (not an adopter). The timeline has rounds 0 to 6."""
+    a persona's post (not an adopter). The timeline has rounds 0 to 6. shift moves every round by that much."""
     d = os.path.join(runs, name)
+    r0, r1, r2, r3, r4 = (r + shift for r in range(5))
     brand = {"agent_id": 0, "kind": "graph", "name": "Fitloop"}
     posts = [
-        {"author": brand, "is_brand": True, "round": 0, "sentiment": "neu", "comments": [
-            {"author": persona(2), "round": 2, "sentiment": "pos"},
-            {"author": persona(3), "round": 4, "sentiment": "pos"}]},
-        {"author": persona(1), "round": 1, "sentiment": "pos", "comments": [
-            {"author": persona(3), "round": 2, "sentiment": "pos"}]},
-        {"author": persona(6), "round": 1, "sentiment": "neg", "comments": []}]
+        {"author": brand, "is_brand": True, "round": r0, "sentiment": "neu", "comments": [
+            {"author": persona(2), "round": r2, "sentiment": "pos"},
+            {"author": persona(3), "round": r4, "sentiment": "pos"}]},
+        {"author": persona(1), "round": r1, "sentiment": "pos", "comments": [
+            {"author": persona(3), "round": r2, "sentiment": "pos"}]},
+        {"author": persona(6), "round": r1, "sentiment": "neg", "comments": []}]
     people = {str(i): persona(i) for i in range(1, 9)}
     people["0"] = brand
     write(os.path.join(d, "feed_story.json"), {"platforms": {"reddit": {"posts": posts}}, "people": people,
                                                "brand_posts": [posts[0]]})
     write(os.path.join(d, "actions.json"), [
-        {"agent_id": 4, "action_type": "LIKE_POST", "round_num": 2, "action_args": {"post_author_name": "Fitloop"}},
-        {"agent_id": 5, "action_type": "REPOST", "round_num": 3, "action_args": {"original_author_name": "Fitloop"}},
-        {"agent_id": 7, "action_type": "LIKE_POST", "round_num": 3, "action_args": {"post_author_name": "P1"}},
-        {"agent_id": 0, "action_type": "LIKE_POST", "round_num": 3, "action_args": {"post_author_name": "Fitloop"}}])
-    write(os.path.join(d, "timeline.json"), [{"round_num": r} for r in range(7)])
+        {"agent_id": 4, "action_type": "LIKE_POST", "round_num": r2, "action_args": {"post_author_name": "Fitloop"}},
+        {"agent_id": 5, "action_type": "REPOST", "round_num": r3, "action_args": {"original_author_name": "Fitloop"}},
+        {"agent_id": 7, "action_type": "LIKE_POST", "round_num": r3, "action_args": {"post_author_name": "P1"}},
+        {"agent_id": 0, "action_type": "LIKE_POST", "round_num": r3, "action_args": {"post_author_name": "Fitloop"}}])
+    write(os.path.join(d, "timeline.json"), [{"round_num": r + shift} for r in range(7)])
     write(os.path.join(d, "summary.json"), {"agents": 8})
     return d
 
@@ -124,6 +125,19 @@ class FromARun(unittest.TestCase):
         self.assertEqual(a["panel"], 8)
         self.assertEqual(a["how"], {"positive post": 1, "positive comment": 2, "liked or reposted a brand post": 2})
 
+    def test_rounds_that_start_at_1_add_no_phantom_period(self):
+        # the same run with every round moved up by 1 (rounds 1 to 7) or by 5: same series, same fit
+        base = bass.adoption(self.run)
+        fit0 = bass.analyze(self.run, periods=8, reps=40)["fit"]
+        for shift in (1, 5):
+            run = make_run(self.runs, f"shift_{shift}", shift=shift)
+            a = bass.adoption(run)
+            self.assertEqual(a["rounds"], [r + shift for r in base["rounds"]])
+            self.assertEqual(a["series"], base["series"])
+            fit = bass.analyze(run, periods=8, reps=40)["fit"]
+            for k in ("p", "q", "m", "r2", "p_95", "q_95"):
+                self.assertEqual(fit[k], fit0[k], (shift, k))
+
     def test_analysis_is_labelled_simulated_and_scaled(self):
         res = bass.analyze(self.run, market_size=10000, periods=12, reps=60)
         self.assertEqual(res["evidence"], "simulated")
@@ -178,6 +192,48 @@ class FromARun(unittest.TestCase):
         with self.assertRaises(ValueError):
             bass.score(self.run, {"per_period": [1, 2]}, ledger)
 
+    def test_lock_stores_the_unit_and_a_simulated_people_lock_is_not_scored(self):
+        ledger = os.path.join(self.runs, "forecast_ledger.jsonl")
+        res = bass.analyze(series=bass.new_adopters(0.03, 0.38, 100, 12), panel=200, periods=10, reps=40)
+        self.assertEqual(res["projection"]["unit"], "simulated people")
+        entry = bass.lock(res, self.run, ledger)
+        self.assertEqual(entry["prediction"]["unit"], "simulated people")
+        with open(os.path.join(self.run, "bass_lock.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["prediction"]["unit"], "simulated people")
+        with self.assertRaises(ValueError) as e:
+            bass.score(self.run, {"per_period": [100, 200, 300]}, ledger, "Shopify orders")
+        self.assertIn("simulated people", str(e.exception))
+        self.assertEqual([r["kind"] for r in forecast_ledger.read_ledger(ledger)], ["bass_lock"])   # nothing scored
+        # an older lock with no unit and no market size is read as simulated people too
+        with open(os.path.join(self.run, "bass_lock.json"), encoding="utf-8") as f:
+            old = json.load(f)
+        old.pop("sha256")
+        old["prediction"].pop("unit")
+        write(os.path.join(self.run, "bass_lock.json"), {**old, "sha256": forecast_ledger.sha(old)})
+        with self.assertRaises(ValueError):
+            bass.score(self.run, {"per_period": [100, 200, 300]}, ledger)
+
+    def test_cli_locks_only_with_a_market_size_or_lock(self):
+        def run(*args):
+            p = subprocess.run([sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "bass", "--run-dir", self.run,
+                                "--bootstrap", "40", "--periods", "8", *args], capture_output=True, text=True,
+                               timeout=180)
+            return p.returncode, (json.loads(p.stdout) if p.stdout.strip() else None), p.stderr
+        lock_file = os.path.join(self.run, "bass_lock.json")
+        code, out, _ = run()
+        self.assertEqual(code, 0)
+        self.assertIsNone(out["lock"])
+        self.assertIn("not locked", out["lock_note"])
+        self.assertFalse(os.path.exists(lock_file))
+        code, out, _ = run("--lock")
+        self.assertEqual(code, 0)
+        self.assertEqual(out["lock"]["prediction"]["unit"], "simulated people")
+        real = os.path.join(self.d, "real.json")
+        write(real, {"per_period": [10, 20, 30]})
+        code, out, err = run("--score", real)
+        self.assertEqual(code, 1)
+        self.assertIn("simulated people", err)
+
     def test_cli(self):
         def run(*args):
             p = subprocess.run([sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "bass", "--run-dir", self.run,
@@ -226,6 +282,7 @@ class Tools(unittest.TestCase):
         self.assertIn("--no-lock", self.calls[-1])
         self.mcp.call("bass", {"run": "a_run", "lock": True})
         self.assertNotIn("--no-lock", self.calls[-1])
+        self.assertIn("--lock", self.calls[-1])
         n = len(self.calls)
         self.assertIn("error", self.mcp.call("bass", {"run": "../x"}))
         self.assertIn("error", self.mcp.call("bass", {"run": "a_run", "score": self.d}))

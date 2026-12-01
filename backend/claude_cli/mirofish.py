@@ -2431,11 +2431,18 @@ def cmd_bass(c: Optional[Client], a) -> Any:
         series = _split_arg(a.series) if a.series else None
         res = bs.analyze(a.run_dir, series=series, market_size=a.market_size, periods=a.periods, reps=a.bootstrap,
                          seed=a.seed)
-        if not a.no_lock:
-            if os.path.exists(os.path.join(a.run_dir, "bass_lock.json")):
-                res["lock_note"] = "already locked: bass_lock.json exists, so this fit was not locked again"
-            else:
-                res["lock"] = bs.lock(res, a.run_dir, ledger, a.note or "", a.due or "")
+        if a.no_lock:
+            pass
+        elif os.path.exists(os.path.join(a.run_dir, "bass_lock.json")):
+            res["lock_note"] = "already locked: bass_lock.json exists, so this fit was not locked again"
+        elif res["projection"]["unit"] == bs.SIM_UNIT and not a.lock:
+            # a lock is once per run, so by default it is kept for a curve that real sales can score
+            res["lock_note"] = ("not locked: the curve is in simulated people"
+                                + (" (the panel size is unknown, so --market-size could not scale it)" if a.market_size
+                                   else "") + ". Give --market-size to lock a curve that can be scored against real "
+                                "sales, or --lock to lock it anyway (it cannot be scored)")
+        else:
+            res["lock"] = bs.lock(res, a.run_dir, ledger, a.note or "", a.due or "")
     except ValueError as e:
         raise CLIError(f"bass: {e}")
     paths = bs.write(res, a.run_dir, a.out)
@@ -3696,14 +3703,17 @@ def build_parser() -> argparse.ArgumentParser:
                                                    "abtest.json (repeatable)")
 
     s = sub.add_parser("bass", help="Bass diffusion launch curve from the simulated adoption over the social rounds "
-                                    "(simulated), with a bootstrap band, locked into the forecast ledger (offline)")
+                                    "(simulated), with a bootstrap band, locked into the forecast ledger when "
+                                    "--market-size or --lock is given (offline)")
     s.add_argument("--run-dir", required=True)
     s.add_argument("--market-size", type=float, help="people in the real market; scales the simulated adoption share")
     s.add_argument("--periods", type=int, default=52, help="periods to project (one round = one period; default 52)")
     s.add_argument("--series", help="new adopters per round instead of reading the run, e.g. 2,5,9,6,3")
     s.add_argument("--bootstrap", type=int, default=200, help="bootstrap refits for the intervals (default 200)")
     s.add_argument("--seed", type=int, default=7)
-    s.add_argument("--no-lock", action="store_true", help="do not lock the curve into the forecast ledger")
+    s.add_argument("--lock", action="store_true", help="lock even without --market-size (the lock stays in simulated "
+                                                        "people and cannot be scored against real sales)")
+    s.add_argument("--no-lock", action="store_true", help="do not lock the curve (default when --market-size is not set)")
     s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
     s.add_argument("--note", help="lock: a note stored with the locked curve")
     s.add_argument("--due", help="lock: when real sales are expected (e.g. 2027-03-01)")

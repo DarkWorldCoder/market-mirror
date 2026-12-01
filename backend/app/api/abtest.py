@@ -91,6 +91,13 @@ def _fractions(data):
     return [float(x) for x in f]
 
 
+def _looks(data):
+    """looks for a group sequential design, refused above abtest.MAX_LOOKS before any work: the boundaries are
+    integrated inside this synchronous request."""
+    looks = _int(data, "looks", None)
+    return None if looks is None else abtest.check_looks(looks)
+
+
 def _covariate(data):
     """A column name or an inline {segment: rate} map. A string that names a file is refused: routes read no files."""
     cov = data.get("covariate")
@@ -127,7 +134,7 @@ def analyze():
                              exposure=data.get("exposure"), guardrails=[str(g) for g in guards],
                              sequential=_bool(data, "sequential"), seed=_int(data, "seed", 7),
                              per_user=_bool(data, "per_user"), covariate=_covariate(data),
-                             look=_int(data, "look", None), looks=_int(data, "looks", None),
+                             look=_int(data, "look", None), looks=_looks(data),
                              spending=str(data.get("spending") or "obf"), fractions=_fractions(data),
                              alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
                              tau=_float(data, "tau", None, 0.0, 1e6), min_lift=_float(data, "min_lift", abtest.MIN_LIFT, 0.0, 10.0),
@@ -153,7 +160,7 @@ def plan():
         out = abtest.plan(float(data["baseline"]), mde_abs=_float(data, "mde_abs"), mde_rel=_float(data, "mde_rel"),
                           alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
                           arms=_int(data, "arms", 2), daily_traffic=_float(data, "daily_traffic", None, 0.0),
-                          n=_float(data, "n", None, 0.0), looks=_int(data, "looks", None),
+                          n=_float(data, "n", None, 0.0), looks=_looks(data),
                           spending=str(data.get("spending") or "obf"), fractions=_fractions(data))
         out["markdown"] = abtest.render_plan_markdown(out)
         return jsonify({"success": True, "data": out})

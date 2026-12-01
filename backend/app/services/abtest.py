@@ -51,6 +51,7 @@ Everything real is labelled real and everything simulated is labelled simulated.
 
 from __future__ import annotations
 
+import bisect
 import functools
 import importlib.util
 import json
@@ -610,8 +611,12 @@ def _covariate_values(parsed: Dict[str, Any], rows: List[Dict[str, Any]], covari
         mapping, how = run_segment_rates(covariate_run), "simulated would-convert share per segment"
     else:
         raise ValueError("give a covariate column, a segment map or a covariate run")
-    seg_key = None
+    seg_key, scaled = None, False
     if mapping is not None:
+        # a per-segment rate map written in % (34.5): read as 0-1 shares. Only a map whose values all sit in 0-100
+        # with one above 1 counts; per-user columns (counts, revenue) keep their own units.
+        if any(x > 1 for x in mapping.values()) and all(0 <= x <= 100 for x in mapping.values()):
+            mapping, scaled = {k: x / 100.0 for k, x in mapping.items()}, True
         seg_key = km.get(_norm(segment_field or "segment"))
         if seg_key is None:
             raise ValueError(f"a per-segment covariate needs a '{segment_field or 'segment'}' column to join on")
@@ -627,10 +632,8 @@ def _covariate_values(parsed: Dict[str, Any], rows: List[Dict[str, Any]], covari
             missing += x is None
             out.append(x)
         vals[nm] = out
-    present = [x for v in vals.values() for x in v if x is not None]
-    if present and max(present) > 1:                     # shares written in % (34.5): use 0-1 shares
-        vals = {nm: [None if x is None else x / 100.0 for x in v] for nm, v in vals.items()}
     meta = {"source": how, "join": f"by {seg_key}" if seg_key else "per user", "missing": missing,
+            "percent_to_share": scaled,
             "run": run_name, "evidence": "simulated" if (run_name or mapping is not None and covariate_run) else "supplied",
             "label": (f"Covariate from simulation run {run_name} (simulated). It was fixed before the test, so it cannot "
                       "bias the estimate; it only narrows the interval as far as it predicts conversion."
@@ -692,6 +695,9 @@ def cupac(parsed: Dict[str, Any], rows: List[Dict[str, Any]], control: str, vari
 
 SPENDINGS = ("obf", "pocock", "ld-obf", "ld-pocock")
 GS_GRID = 401             # grid points per look for the recursive integration (Simpson's rule)
+GS_SEARCH_GRID = 101      # coarser grid for the root searches; the answer gets one final pass at GS_GRID
+GS_TAIL = 9.0             # the normal increment kernel is cut at 9 SD (density below 3e-18 of the peak)
+MAX_LOOKS = 10            # the integration is O(looks x grid^2) per pass; it runs inside synchronous API requests
 _SQRT2PI = math.sqrt(2 * math.pi)
 MSPRT_VS_GS = ("Pick group sequential when the number of looks and the end date are fixed before the test: it keeps "
                "more power. Pick mSPRT (--sequential) when you may look at any time or stop for reasons outside the "
@@ -717,10 +723,19 @@ def alpha_spent(t: float, alpha: float = 0.05, spending: str = "ld-obf") -> floa
     return alpha * math.log(1 + (math.e - 1) * t)
 
 
-def _fractions(looks: int, fractions: Optional[Sequence[float]] = None) -> List[float]:
+def check_looks(looks: Any, lowest: int = 2) -> int:
+    """looks as an int within [lowest, MAX_LOOKS], or a ValueError that says why the cap exists."""
     looks = int(looks)
-    if not 1 <= looks <= 20:
-        raise ValueError("looks must be between 1 and 20")
+    if looks > MAX_LOOKS:
+        raise ValueError(f"looks must be at most {MAX_LOOKS}: the boundaries are integrated look by look and more "
+                         f"looks would take too long (use mSPRT, sequential, to look at any time)")
+    if looks < lowest:
+        raise ValueError(f"looks must be between {lowest} and {MAX_LOOKS}")
+    return looks
+
+
+def _fractions(looks: int, fractions: Optional[Sequence[float]] = None) -> List[float]:
+    looks = check_looks(looks, 1)
     if not fractions:
         return [k / looks for k in range(1, looks + 1)]
     ts = [float(x) for x in fractions]
@@ -771,7 +786,12 @@ class _Paths:
             f = [_dens((x - mu) / st) / st for x in nxs]
         else:
             sd, mu = math.sqrt(t - self.t), self.drift * (t - self.t)
-            f = [sum(m * _dens((s - u - mu) / sd) for u, m in zip(self.xs, self.mass)) / sd for s in nxs]
+            k, norm, reach = -0.5 / (sd * sd), 1 / (sd * _SQRT2PI), GS_TAIL * sd
+            xs, mass, exp, f = self.xs, self.mass, math.exp, []
+            for s in nxs:                                 # inner loop kept flat: it is the hot path
+                v = s - mu
+                lo, hi = bisect.bisect_left(xs, v - reach), bisect.bisect_right(xs, v + reach)
+                f.append(norm * sum([m * exp(k * (v - u) * (v - u)) for u, m in zip(xs[lo:hi], mass[lo:hi])]))
         self.xs, self.mass, self.t = nxs, [w * v for w, v in zip(nws, f)], t
 
 
@@ -790,11 +810,13 @@ def _shape(spending: str, ts: Sequence[float]) -> List[float]:
 
 
 def _solve_constant(spending: str, ts: Sequence[float], alpha: float, grid: int) -> float:
-    """c with P(|Z_k| >= c * shape_k at some look) = alpha under the null; regula falsi (Illinois) on a bracket."""
+    """c with P(|Z_k| >= c * shape_k at some look) = alpha under the null; regula falsi (Illinois) on a bracket at
+    the coarse GS_SEARCH_GRID, then one Newton step at the full grid (slope from the coarse grid)."""
     shape = _shape(spending, ts)
+    coarse = min(grid, GS_SEARCH_GRID)
 
-    def total(c: float) -> float:
-        return sum(u + l for u, l in _crossing([c * s for s in shape], ts, 0.0, grid)) - alpha
+    def total(c: float, g: int = coarse) -> float:
+        return sum(u + l for u, l in _crossing([c * s for s in shape], ts, 0.0, g)) - alpha
 
     lo, hi = _z(1 - alpha / 2) * 0.8, _z(1 - alpha / 2) * 2.0
     flo, fhi = total(lo), total(hi)
@@ -815,6 +837,11 @@ def _solve_constant(spending: str, ts: Sequence[float], alpha: float, grid: int)
             if side == -1:
                 flo /= 2
             side = -1
+    if grid > coarse:                                   # one final pass at full resolution
+        h = 1e-4 * c
+        slope = (total(c + h) - total(c - h)) / (2 * h)
+        if slope < 0:
+            c -= total(c, grid) / slope
     return c
 
 
@@ -886,9 +913,9 @@ def gs_inflation(design: Dict[str, Any], power: float = 0.8) -> float:
     ts = [b["fraction"] for b in design["boundaries"]]
     fixed = _z(1 - design["alpha"] / 2) + _z(power)
     lo, hi = fixed * 0.9, fixed * 1.6
-    for _ in range(30):
+    for _ in range(24):                                 # bracket width 0.7 * fixed / 2^24: far below the rounding
         mid = (lo + hi) / 2
-        if gs_reject_prob(bounds, ts, mid) < power:
+        if gs_reject_prob(bounds, ts, mid, GS_SEARCH_GRID) < power:
             lo = mid
         else:
             hi = mid
@@ -1368,8 +1395,7 @@ def sequential_plan(looks: int, alpha: float = 0.05, power: float = 0.8, spendin
                     daily_traffic: Optional[float] = None) -> Dict[str, Any]:
     """Boundaries per look and the maximum sample size: the fixed-horizon n times the inflation factor that keeps the
     same power with the planned looks."""
-    if not 2 <= int(looks) <= 20:
-        raise ValueError("looks must be between 2 and 20")
+    looks = check_looks(looks)
     design = gs_boundaries(looks, alpha, spending, fractions)
     infl = gs_inflation(design, power)
     out: Dict[str, Any] = {**design, "inflation": _r(infl, 4), "power": power, "when_to_use": MSPRT_VS_GS}
@@ -1444,9 +1470,9 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
     if looks is not None or look is not None:
         if looks is None or look is None:
             raise ValueError("a group sequential read needs both look and looks (e.g. look 2 of 4)")
-        looks, look = int(looks), int(look)
-        if not 2 <= looks <= 20 or not 1 <= look <= looks:
-            raise ValueError("look must be between 1 and looks, and looks between 2 and 20")
+        looks, look = check_looks(looks), int(look)
+        if not 1 <= look <= looks:
+            raise ValueError("look must be between 1 and looks")
         if sequential:
             raise ValueError("choose one: group sequential boundaries (look of looks) or always-valid mSPRT (sequential)")
         if spending not in SPENDINGS:
