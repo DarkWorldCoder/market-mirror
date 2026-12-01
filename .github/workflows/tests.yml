@@ -80,3 +80,25 @@ jobs:
           head -3 plugin/skills/market-mirror/SKILL.md | grep -q '^name: market-mirror'
       - name: Manifest versions stay on the release version
         run: python3 tests/test_manifest_versions.py -v
+  pypi-package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ['3.9', '3.10', '3.11', '3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          enable-cache: true
+      - name: Build the wheel from the canonical server sources
+        run: |
+          bash packaging/pypi/sync.sh
+          uv build --project packaging/pypi
+      - name: Install and exercise the stdio MCP server
+        run: |
+          uv python install ${{ matrix.python-version }}
+          uv venv .venv-package-smoke --python ${{ matrix.python-version }}
+          uv pip install --python .venv-package-smoke/bin/python packaging/pypi/dist/*.whl
+          .venv-package-smoke/bin/python packaging/pypi/tests/smoke_stdio.py
