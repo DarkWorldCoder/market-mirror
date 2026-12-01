@@ -30,6 +30,15 @@ logger = get_logger('mirofish.api.report')
 
 # ============== 报告生成接口 ==============
 
+
+@report_bp.before_request
+def _check_report_id():
+    """Every /<report_id>/... route answers 404 for an id that is not a report id, before any path is built."""
+    report_id = (request.view_args or {}).get("report_id")
+    if report_id is not None and not ReportManager.valid_report_id(report_id):
+        return jsonify({"success": False, "error": t('api.reportNotFound', id="")}), 404
+    return None
+
 @report_bp.route('/generate', methods=['POST'])
 def generate_report():
     """

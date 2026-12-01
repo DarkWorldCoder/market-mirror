@@ -13,6 +13,7 @@ from app.db import get_db, repo
 ORIGIN = "http://localhost"
 REMOTE = {"REMOTE_ADDR": "203.0.113.7"}
 TOKEN = "accounts-test-token"
+BOOTSTRAP = "bootstrap-" + secrets.token_urlsafe(24)
 
 
 def fresh_password():
@@ -22,6 +23,7 @@ def fresh_password():
 @pytest.fixture
 def team_app(monkeypatch, tmp_path):
     monkeypatch.setenv("MM_ACCOUNTS", "on")
+    monkeypatch.setenv("MM_BOOTSTRAP_TOKEN", BOOTSTRAP)
     monkeypatch.setattr(setup, "SETUP_TOKEN", TOKEN)
     monkeypatch.setenv("MIROFISH_RUNS_DIR", str(tmp_path / "runs"))
     app = create_app()
@@ -35,7 +37,8 @@ def person(app, email=None, password=None, **extra):
     email = email or f"person-{secrets.token_hex(4)}@example.test"
     password = password or fresh_password()
     response = client.post("/api/auth/signup", headers={"Origin": ORIGIN},
-                           json={"email": email, "password": password, "name": "Test person", **extra})
+                           json={"email": email, "password": password, "name": "Test person",
+                                 "bootstrap_token": BOOTSTRAP, **extra})
     return client, response, email, password
 
 

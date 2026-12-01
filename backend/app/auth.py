@@ -223,6 +223,80 @@ def require(role: str = "viewer", write: Optional[bool] = None, local_only: bool
     return None
 
 
+# ---------------------------------------------------------------------------------------------- first owner
+
+def bootstrap_file() -> str:
+    """Where the one-time code for the first account is kept (owner-only), next to the setup token by default."""
+    configured = os.environ.get("MM_BOOTSTRAP_TOKEN_FILE", "").strip()
+    if configured:
+        return os.path.expanduser(configured)
+    from .api.setup import LOGS
+    return str(LOGS / "bootstrap.token")
+
+
+def bootstrap_token(create: bool = False) -> str:
+    """MM_BOOTSTRAP_TOKEN, else the code in bootstrap_file() (made on first use when create is set)."""
+    configured = os.environ.get("MM_BOOTSTRAP_TOKEN", "").strip()
+    if configured:
+        return configured
+    path = bootstrap_file()
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = f.read().strip()
+        if len(value) >= 32:
+            return value
+    except OSError:
+        pass
+    if not create:
+        return ""
+    import secrets
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    value = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(value)
+    return value
+
+
+def prepare_bootstrap() -> None:
+    """At start in team mode on an empty database: make sure a first-owner code exists and say where it is."""
+    if signup_policy() == "open":
+        return
+    with get_db().transaction() as conn:
+        if repo.count_people(conn):
+            return
+    from .utils.logger import get_logger
+    if os.environ.get("MM_BOOTSTRAP_TOKEN", "").strip():
+        get_logger("mirofish.auth").warning("No accounts yet: the first sign-up needs the code in MM_BOOTSTRAP_TOKEN.")
+        return
+    bootstrap_token(create=True)
+    get_logger("mirofish.auth").warning(
+        "No accounts yet: the first sign-up needs the one-time code in %s (owner-only). It is removed once the "
+        "first account exists.", bootstrap_file())
+
+
+def bootstrap_needed() -> bool:
+    """The first account becomes owner, so it needs the bootstrap code, unless sign-up is open on purpose
+    (MM_SIGNUPS=open) or the request comes from this computer outside production."""
+    from .config import Config
+    from .utils.production import is_local_request
+    if signup_policy() == "open":
+        return False
+    return Config.is_production() or not is_local_request()
+
+
+def bootstrap_matches(given: Any) -> bool:
+    expected = bootstrap_token(create=True)
+    return isinstance(given, str) and bool(given.strip()) and hmac.compare_digest(given.strip().encode(), expected.encode())
+
+
+def consume_bootstrap() -> None:
+    try:
+        os.unlink(bootstrap_file())
+    except OSError:
+        pass
+
+
 # ---------------------------------------------------------------------------------------------- rate limits
 
 def client_key() -> str:

@@ -7,11 +7,14 @@ Features:
    - Failed attempts are rate limited per client (`MM_AUTH_FAIL_LIMIT`, default 10 per minute).
    - Zero-friction in local development when unset. In production (`MM_ENV=production`) a
      non-loopback bind refuses to start without it (see `Config.production_errors`).
+   - When unset, `open_api_refusal` checks the Host (loopback names or `MM_ALLOWED_HOSTS`), the Origin of
+     state-changing requests and their content type (JSON or a multipart upload).
 2. Sliding-Window Rate Limiter (`MM_RATE_LIMIT_RPM`):
    - Per-client rate limiting on `/api/*` with `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `Retry-After`.
    - The client is `request.remote_addr`. `X-Forwarded-For` is honoured only with
-     `TRUST_PROXY_HEADERS=1`, where Werkzeug's `ProxyFix` rewrites `remote_addr` from the
-     last proxy hop; a spoofed header is ignored otherwise.
+     `MM_TRUST_PROXY=1` (or `TRUST_PROXY_HEADERS=1`), where Werkzeug's `ProxyFix` rewrites `remote_addr`
+     from the last proxy hop; a spoofed header is ignored otherwise, a forwarded request never counts as
+     this computer, and a warning is logged once (every client then shares the proxy's address).
    - Memory is bounded: idle clients are evicted and at most `MM_RATE_LIMIT_MAX_CLIENTS` are tracked.
 3. Request Correlation IDs (`X-Request-ID`, validated: <= 64 chars of [A-Za-z0-9._:-]),
    Latency Timing (`X-Response-Time-Ms`), and Security Headers.
@@ -99,8 +102,153 @@ def _auth_fail_limit(app: Flask) -> int:
 
 
 def _client_ip() -> str:
-    """The peer address. With TRUST_PROXY_HEADERS=1, ProxyFix has already set it from X-Forwarded-For."""
+    """The peer address. With a trusted proxy (MM_TRUST_PROXY=1), ProxyFix has already set it from X-Forwarded-For."""
+    warn_untrusted_proxy()
     return request.remote_addr or "unknown"
+
+
+# --------------------------------------------------------------------------
+# Reverse proxies and "this computer"
+# --------------------------------------------------------------------------
+
+_TRUTHY = ("1", "true", "yes", "on")
+_FORWARD_HEADERS = ("X-Forwarded-For", "Forwarded", "X-Real-IP")
+_proxy_warned = False
+
+
+def proxy_trusted() -> bool:
+    """MM_TRUST_PROXY=1 (or the older TRUST_PROXY_HEADERS=1): a reverse proxy in front sets X-Forwarded-For, and
+    ProxyFix takes the client address from it. Without it, forwarding headers are never trusted."""
+    return any(os.environ.get(name, "").strip().lower() in _TRUTHY for name in ("MM_TRUST_PROXY", "TRUST_PROXY_HEADERS"))
+
+
+def forwarded_by_untrusted_proxy() -> bool:
+    """The request names a forwarded client, but no proxy is trusted. The peer address is then the proxy's, so it
+    says nothing about the real client (behind a proxy on this host every request would look local)."""
+    return not proxy_trusted() and any(request.headers.get(h) for h in _FORWARD_HEADERS)
+
+
+def warn_untrusted_proxy() -> None:
+    """Log once per process when requests arrive through a proxy that is not trusted: every client then shares the
+    proxy's address, so per-client rate limits and sign-in limits count them together."""
+    global _proxy_warned
+    if _proxy_warned or not forwarded_by_untrusted_proxy():
+        return
+    _proxy_warned = True
+    logger.warning("Requests carry X-Forwarded-For/Forwarded but MM_TRUST_PROXY is not set: rate limits key on the "
+                   "proxy's address and such requests never count as this computer. Set MM_TRUST_PROXY=1 (and "
+                   "TRUST_PROXY_HOPS) when a reverse proxy you run sits in front of the backend.")
+
+
+def is_local_request() -> bool:
+    """The request comes from this computer: a loopback peer and no forwarded client behind an untrusted proxy."""
+    import ipaddress
+    if forwarded_by_untrusted_proxy():
+        warn_untrusted_proxy()
+        return False
+    try:
+        return ipaddress.ip_address(request.remote_addr or "").is_loopback
+    except ValueError:
+        return False
+
+
+# --------------------------------------------------------------------------
+# The open local API (no API token): Host, Origin and content-type checks
+# --------------------------------------------------------------------------
+
+_SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
+_LOOPBACK_NAMES = ("localhost", "127.0.0.1", "::1")
+
+
+def _hostname(netloc: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return (urlsplit("//" + (netloc or "")).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _origin_of(url: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit((url or "").strip())
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return ""
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+def _list_env(name: str) -> List[str]:
+    return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
+
+
+def allowed_hosts() -> set:
+    """Host names the open local API answers to: loopback names, *.localhost (checked separately), MM_ALLOWED_HOSTS
+    and the host of MM_PUBLIC_ORIGIN."""
+    hosts = set(_LOOPBACK_NAMES)
+    hosts.update(_hostname(h) or h.lower() for h in _list_env("MM_ALLOWED_HOSTS"))
+    public = _origin_of(os.environ.get("MM_PUBLIC_ORIGIN", ""))
+    if public:
+        hosts.add(_hostname(public.split("://", 1)[1]))
+    return hosts
+
+
+def _host_allowed(host_header: str) -> bool:
+    name = _hostname(host_header)
+    return bool(name) and (name in allowed_hosts() or name.endswith(".localhost"))
+
+
+def _origin_allowed(origin: str) -> bool:
+    """A loopback page (any port), the request's own origin, MM_PUBLIC_ORIGIN or a listed CORS origin."""
+    normalized = _origin_of(origin)
+    if not normalized:
+        return False                      # "null", opaque or malformed origins
+    name = _hostname(normalized.split("://", 1)[1])
+    if name in _LOOPBACK_NAMES or name.endswith(".localhost"):
+        return True
+    if normalized == _origin_of(request.host_url):
+        return True
+    allowed = {_origin_of(o) for o in _list_env("CORS_ORIGINS") if o != "*"}
+    allowed.add(_origin_of(os.environ.get("MM_PUBLIC_ORIGIN", "")))
+    return normalized in (allowed - {""})
+
+
+def open_api_refusal() -> Optional[Tuple[Response, int]]:
+    """Checks for /api/* when no API token is set (the local default), so a web page the user visits cannot drive
+    the backend: a loopback peer must use a loopback Host name (or one listed in MM_ALLOWED_HOSTS / MM_PUBLIC_ORIGIN),
+    a browser's state-changing request must come from an allowed Origin and never cross-site, and state-changing
+    bodies must be JSON or a multipart upload (form and text bodies are what a cross-site page can send without
+    asking first). The CLI, SDK and MCP server send JSON or multipart without an Origin and are unaffected."""
+    import ipaddress
+    try:
+        loopback_peer = ipaddress.ip_address(request.remote_addr or "").is_loopback
+    except ValueError:
+        loopback_peer = False
+    if loopback_peer and not _host_allowed(request.host):
+        return jsonify({"success": False, "error": "Host not allowed. Open the app on localhost or 127.0.0.1, "
+                        "or list this host name in MM_ALLOWED_HOSTS.", "request_id": g.get("request_id")}), 403
+    if request.method in _SAFE_METHODS:
+        return None
+    origin = request.headers.get("Origin")
+    fetch_site = (request.headers.get("Sec-Fetch-Site") or "").lower()
+    if origin is not None and not _origin_allowed(origin):
+        return jsonify({"success": False, "error": "Cross-site request refused.",
+                        "request_id": g.get("request_id")}), 403
+    if fetch_site == "cross-site" and origin is None:
+        return jsonify({"success": False, "error": "Cross-site request refused.",
+                        "request_id": g.get("request_id")}), 403
+    mimetype = (request.mimetype or "").lower()
+    has_body = bool(request.content_length) or bool(request.headers.get("Transfer-Encoding"))
+    if mimetype == "application/json" or mimetype.endswith("+json"):
+        return None
+    if mimetype == "multipart/form-data" or (not mimetype and not has_body):
+        if fetch_site and origin is None:            # a browser that hides where the request came from
+            return jsonify({"success": False, "error": "Cross-site request refused.",
+                            "request_id": g.get("request_id")}), 403
+        return None
+    return jsonify({"success": False, "error": "Send the request body as JSON (Content-Type: application/json).",
+                    "request_id": g.get("request_id")}), 415
 
 
 def _request_id() -> str:
@@ -412,7 +560,7 @@ def _account_request() -> bool:
 
 def install_production_middleware(app: Flask) -> None:
     """Attach production auth, rate-limiting, request IDs, security headers, error handlers, and probes."""
-    if os.environ.get("TRUST_PROXY_HEADERS", "").lower() in ("1", "true", "yes"):
+    if proxy_trusted():
         from werkzeug.middleware.proxy_fix import ProxyFix
         hops = _env_int("TRUST_PROXY_HOPS", 1, minimum=1)
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops, x_prefix=hops)  # type: ignore[assignment]
@@ -461,6 +609,11 @@ def install_production_middleware(app: Flask) -> None:
                     "error": "Unauthorized: valid API key or Bearer token required",
                     "request_id": g.request_id,
                 }), 401
+        # 3. No API token: the open local API only answers this computer's own tools and pages
+        if not expected and request.path.startswith("/api/"):
+            refused = open_api_refusal()
+            if refused:
+                return refused
         return None
 
     @app.after_request

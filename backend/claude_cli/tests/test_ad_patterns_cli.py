@@ -105,8 +105,11 @@ class AdPatternsMCP(unittest.TestCase):
         self.assertIn("NOT performance", tool["description"])
         with self.assertRaises(ValueError):
             srv.call("ad_patterns", {})
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
+        top = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, top, True)
+        srv.home = lambda: top                       # results reads only run folders under <home>/mirofish_runs
+        d = os.path.join(top, "mirofish_runs", "ad_patterns_run")
+        os.makedirs(d)
         json.dump({"decision": {"decision": "iterate"}}, open(os.path.join(d, "summary.json"), "w"))
         market_cli.ad_patterns(None, lambda m: None, ads_path=SAMPLE, run_dir=d, engine="supplied", now="2026-10-27")
         res = srv.results(d)

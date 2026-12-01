@@ -48,8 +48,13 @@ def request_payload() -> Optional[Dict[str, Any]]:
     if not has_request_context():
         return None
     headers = {h: request.headers[h] for h in REPLAY_HEADERS if request.headers.get(h)}
+    try:
+        from ..utils.production import is_local_request
+        local = is_local_request()
+    except Exception:  # noqa: BLE001 - outside the app: never local
+        local = False
     return {"method": request.method, "path": request.path, "query": request.query_string.decode("utf-8", "replace"),
-            "json": request.get_json(silent=True), "headers": headers}
+            "json": request.get_json(silent=True), "headers": headers, "local": local}
 
 
 def run_replay(job: Dict[str, Any], ctx: jctx.JobContext) -> Any:
@@ -60,8 +65,10 @@ def run_replay(job: Dict[str, Any], ctx: jctx.JobContext) -> Any:
     ctx.replay = True
     path = payload["path"] + (("?" + payload["query"]) if payload.get("query") else "")
     client = _app().test_client()
+    # the re-run keeps whether the caller was on this computer (endpoints that allow more to local callers check it)
+    remote = "127.0.0.1" if payload.get("local") is True else "192.0.2.1"
     resp = client.open(path, method=payload.get("method") or "POST", json=payload.get("json"),
-                       headers=payload.get("headers") or {})
+                       headers=payload.get("headers") or {}, environ_overrides={"REMOTE_ADDR": remote})
     if ctx.replay_error is not None:
         raise ctx.replay_error
     data = resp.get_json(silent=True) or {}

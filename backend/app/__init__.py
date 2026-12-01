@@ -135,6 +135,7 @@ def create_app(config_class=Config):
         auth._hasher()
         from .db import get_db
         get_db()
+        auth.prepare_bootstrap()      # the first owner needs a one-time code (see docs/ACCOUNTS.md)
     
     # 健康检查
     @app.route('/health')
