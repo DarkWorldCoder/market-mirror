@@ -26,6 +26,7 @@ import secrets
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
@@ -486,8 +487,16 @@ def start_live(run: Optional[str]) -> Dict[str, Any]:
         except ValueError as e:
             return {"error": str(e)}
     args = ["live"] + (["--run-dir", run_dir] if run else [])
-    LIVE["proc"] = subprocess.Popen(["bash", MM, *args], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    errlog = tempfile.TemporaryFile()
+    LIVE["proc"] = subprocess.Popen(["bash", MM, *args], stdout=subprocess.DEVNULL, stderr=errlog)
     time.sleep(1.5)
+    if LIVE["proc"].poll() is not None:
+        errlog.seek(0)
+        detail = errlog.read().decode("utf-8", "replace").strip()[-800:]
+        errlog.close()
+        return {"error": f"live server exited with code {LIVE['proc'].returncode}" + (f": {detail}" if detail else ""),
+                "hint": "Check that port 5050 is free, or stop the process using it, then try again."}
+    errlog.close()
     return {"url": "http://127.0.0.1:5050/", "status": "started",
             "hint": "Open the URL in a browser (in the Claude desktop app, the browser pane)."}
 
