@@ -9,12 +9,12 @@ from. The API key is read from the environment and is never logged or saved.
 
 Endpoints (read-only GETs; no write call is ever made to either platform):
 
-* GrowthBook: `GET {base}/v1/experiments/{id}/results` (base default https://api.growthbook.io/api; self-hosted
-  instances use their own API host). Auth: `Authorization: Bearer <secret key>`. The body is `{experiment, result}`;
-  `result.results[]` holds one entry per dimension value (`dimension`, `totalUsers`, `checks.srm`, `metrics[]`), each
-  metric has `metricId` and `variations[]` with `variationId`, `users` and `analyses[]` (`numerator`, `denominator`,
-  `mean`, `ciLow`, `ciHigh`, `chanceToBeatControl` / `pValue`). Exposures are `users`, conversions the analysis
-  `numerator`. Source: https://docs.growthbook.io/api/experiments/operation/getExperimentResults.md and
+* GrowthBook: `GET {base}/v1/experiments/{id}/results` (base default https://api.growthbook.io/api; a self-hosted
+  instance's API host comes from GROWTHBOOK_API_URL in the environment). Auth: `Authorization: Bearer <secret key>`.
+  The body is `{experiment, result}`; `result.results[]` holds one entry per dimension value (`dimension`,
+  `totalUsers`, `checks.srm`, `metrics[]`), each metric has `metricId` and `variations[]` with `variationId`, `users`
+  and `analyses[]` (`numerator`, `denominator`, `mean`, `ciLow`, `ciHigh`, `chanceToBeatControl` / `pValue`).
+  Exposures are `users`, conversions the analysis `numerator`. Source: https://docs.growthbook.io/api/experiments/operation/getExperimentResults.md and
   https://docs.growthbook.io/api (base URL and auth).
 * PostHog: `GET {base}/api/projects/{project}/experiments/{id}/metrics_recalculation/latest/` (base default
   https://us.posthog.com), plus `GET .../experiments/{id}/` for the experiment's name and metric order. Auth:
@@ -29,6 +29,11 @@ Endpoints (read-only GETs; no write call is ever made to either platform):
   ExperimentStatsBaseValidated). PostHog has no plain results route on current versions; this is the one its own
   MCP server documents as "Get experiment results" (a pure read that never starts a calculation).
 
+Where the key may go: the bearer key is sent only to the platform's own API hosts (api.growthbook.io; us.posthog.com,
+eu.posthog.com, app.posthog.com), or to a self-hosted host the owner configured on the server (GROWTHBOOK_API_URL,
+POSTHOG_HOST). Any other `--api-url` is refused unless a person at a terminal adds `--allow-custom-host`; the MCP
+tool and the chat can set neither. Plain http only on this computer, and redirects are refused.
+
 Everything fetched is real and labelled real. Stdlib only, no model calls.
 """
 
@@ -39,6 +44,7 @@ import ipaddress
 import json
 import math
 import os
+import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -49,6 +55,12 @@ VERSION = 1
 PLATFORMS = ("growthbook", "posthog")
 DEFAULT_BASE = {"growthbook": "https://api.growthbook.io/api", "posthog": "https://us.posthog.com"}
 KEY_ENV = {"growthbook": "GROWTHBOOK_API_KEY", "posthog": "POSTHOG_API_KEY"}
+# the only hosts a key is sent to without server-side config (https, default port)
+OWN_HOSTS = {"growthbook": ("api.growthbook.io",), "posthog": ("us.posthog.com", "eu.posthog.com", "app.posthog.com")}
+# a self-hosted instance: set by the owner in the server's environment, never by a tool argument
+BASE_ENV = {"growthbook": "GROWTHBOOK_API_URL", "posthog": "POSTHOG_HOST"}
+# POSTHOG_HOST often names the ingestion host the SDKs send events to; the API lives on the app host
+_POSTHOG_INGEST = {"us.i.posthog.com": "us.posthog.com", "eu.i.posthog.com": "eu.posthog.com"}
 PROJECT_ENV = "POSTHOG_PROJECT_ID"
 MAX_BYTES = 20 * 1024 * 1024
 TIMEOUT = 30
@@ -83,17 +95,58 @@ def _local(host: str) -> bool:
         return False
 
 
-def check_base(url: str) -> str:
-    """The API base URL without a trailing slash. https only, except on this computer (a key never travels in the
-    clear over a network); no user name, password, query or fragment."""
+def _shape(url: Any, what: str) -> Tuple[str, urllib.parse.SplitResult]:
+    """An http(s) URL without a trailing slash, user name, password, query or fragment; https unless on this computer
+    (a key never travels in the clear over a network)."""
     u = urllib.parse.urlsplit(str(url or "").strip())
     if u.scheme not in ("https", "http") or not u.hostname:
-        raise ValueError("--api-url must be an http(s) URL such as https://api.growthbook.io/api")
+        raise ValueError(f"{what} must be an http(s) URL such as https://api.growthbook.io/api")
     if u.scheme == "http" and not _local(u.hostname):
-        raise ValueError("--api-url must use https (plain http is allowed for localhost only)")
+        raise ValueError(f"{what} must use https (plain http is allowed for localhost only)")
     if u.username or u.password or u.query or u.fragment:
-        raise ValueError("--api-url must not carry a user name, password, query or fragment")
-    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path.rstrip("/"), "", ""))
+        raise ValueError(f"{what} must not carry a user name, password, query or fragment")
+    return urllib.parse.urlunsplit((u.scheme, u.netloc, u.path.rstrip("/"), "", "")), u
+
+
+def _origin(u: urllib.parse.SplitResult) -> Tuple[str, str, int]:
+    return u.scheme, (u.hostname or "").lower(), u.port or (443 if u.scheme == "https" else 80)
+
+
+def configured_base(platform: str, env: Optional[Dict[str, str]] = None) -> Optional[str]:
+    """The self-hosted API base the owner set on the server (GROWTHBOOK_API_URL / POSTHOG_HOST), or None."""
+    env = os.environ if env is None else env
+    raw = str(env.get(BASE_ENV[platform]) or "").strip()
+    if not raw:
+        return None
+    base, u = _shape(raw, BASE_ENV[platform])
+    host = (u.hostname or "").lower()
+    if platform == "posthog" and host in _POSTHOG_INGEST and u.scheme == "https":
+        return "https://" + _POSTHOG_INGEST[host]
+    return base
+
+
+def check_base(url: str, platform: Optional[str] = None, env: Optional[Dict[str, str]] = None,
+               allow_custom_host: bool = False) -> str:
+    """The API base URL the key may be sent to, without a trailing slash. Allowed: the platform's own hosts over
+    https, the self-hosted host the owner configured in the server's environment (GROWTHBOOK_API_URL /
+    POSTHOG_HOST), or, only with allow_custom_host (a person at a terminal), any other host. https only, except on
+    this computer; no user name, password, query or fragment."""
+    base, u = _shape(url, "--api-url")
+    platforms = (platform,) if platform in PLATFORMS else PLATFORMS
+    host = (u.hostname or "").lower()
+    if _origin(u) == ("https", host, 443) and any(host in OWN_HOSTS[p] for p in platforms):
+        return base
+    for p in platforms:
+        conf = configured_base(p, env)
+        if conf and _origin(urllib.parse.urlsplit(conf)) == _origin(u):
+            return base
+    if allow_custom_host:
+        return base
+    own = ", ".join(h for p in platforms for h in OWN_HOSTS[p])
+    envs = " or ".join(BASE_ENV[p] for p in platforms)
+    raise ValueError(f"refusing to send the API key to {u.netloc}: it is not the platform's own API host ({own}). "
+                     f"For a self-hosted instance set {envs} in the server's environment (or, at a terminal, "
+                     "add --allow-custom-host)")
 
 
 def _seg(v: Any, what: str) -> str:
@@ -300,13 +353,14 @@ def _key(platform: str, key: Optional[str], env: Dict[str, str]) -> str:
 
 def fetch(platform: str, experiment: str, base_url: Optional[str] = None, project: Optional[str] = None,
           metric: Optional[str] = None, guardrails: Sequence[str] = (), key: Optional[str] = None,
-          env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
-    """Rows and provenance for one experiment. GETs only."""
+          env: Optional[Dict[str, str]] = None, allow_custom_host: bool = False) -> Dict[str, Any]:
+    """Rows and provenance for one experiment. GETs only. The host is checked before the key is read."""
     if platform not in PLATFORMS:
         raise ValueError(f"--platform must be one of {', '.join(PLATFORMS)}")
     env = dict(os.environ) if env is None else env
+    base = check_base(base_url or configured_base(platform, env) or DEFAULT_BASE[platform], platform, env,
+                      allow_custom_host)
     secret = _key(platform, key, env)
-    base = check_base(base_url or DEFAULT_BASE[platform])
     exp_id = _seg(experiment, "--experiment")
     calls = []
     if platform == "growthbook":
@@ -332,30 +386,72 @@ def fetch(platform: str, experiment: str, base_url: Optional[str] = None, projec
             "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
 
+_SAME_SOURCE = ("platform", "experiment", "host", "project", "metric")
+
+
+def _describe(src: Any) -> str:
+    if not isinstance(src, dict) or not src.get("platform"):
+        return "another source (abtest analyze or an earlier import)"
+    return (f"{src.get('platform')} experiment {src.get('experiment')} at {src.get('host')}"
+            + (f", metric {src['metric']}" if src.get("metric") else ""))
+
+
+def _keep_previous(dest: str, backup: str, source: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """When the run's abtest.json came from another source, copy it (and its .md) to abtest.prev.* first and say so.
+    A refresh of the same experiment and metric replaces it in place."""
+    if not os.path.exists(dest):
+        return None
+    try:
+        with open(dest, encoding="utf-8") as f:
+            prev = json.load(f)
+    except (OSError, ValueError):
+        prev = None
+    old = prev.get("source") if isinstance(prev, dict) else None
+    if isinstance(old, dict) and all(old.get(k) == source.get(k) for k in _SAME_SOURCE):
+        return None
+    shutil.copyfile(dest, backup)
+    md, prev_md = os.path.splitext(dest)[0] + ".md", os.path.splitext(backup)[0] + ".md"
+    if os.path.isfile(md) and not os.path.islink(prev_md):
+        shutil.copyfile(md, prev_md)
+    return {"previous_source": _describe(old), "backup": backup,
+            "note": f"Replaced the run's abtest.json from {_describe(old)}; the old one is kept as abtest.prev.json."}
+
+
 def pull(platform: str, experiment: str, run_dir: str, base_url: Optional[str] = None, project: Optional[str] = None,
          metric: Optional[str] = None, mapping: Optional[Dict[str, str]] = None, control: Optional[str] = None,
          guardrails: Sequence[str] = (), ledger: Optional[str] = None, key: Optional[str] = None,
-         env: Optional[Dict[str, str]] = None, seed: int = 7) -> Dict[str, Any]:
-    """Fetch, analyse (abtest.json in the run), save the sync record and, with an explicit map, score the run."""
+         env: Optional[Dict[str, str]] = None, seed: int = 7, allow_custom_host: bool = False) -> Dict[str, Any]:
+    """Fetch, analyse (abtest.json in the run), save the sync record and, with an explicit map, score the run.
+    The map is checked before anything is saved; an abtest.json from another source is kept as abtest.prev.json."""
     run_dir = os.path.abspath(run_dir)
     if not os.path.isdir(run_dir):
         raise ValueError(f"run folder not found: {run_dir}")
-    got = fetch(platform, experiment, base_url, project, metric, guardrails, key, env)
+    dest = os.path.join(run_dir, "abtest.json")
+    backup = os.path.join(run_dir, "abtest.prev.json")
+    for p in (dest, backup, os.path.join(run_dir, "experiment_sync.json")):
+        if os.path.islink(p):
+            raise ValueError(f"refusing to write through a link: {p}")
+    got = fetch(platform, experiment, base_url, project, metric, guardrails, key, env, allow_custom_host)
     ab = _abtest()
     res = ab.analyze(got["rows"], control=control, guardrails=list(guardrails), seed=seed)
     res["source"] = {"platform": platform, "experiment": got["experiment"], "host": got["host"],
                      "project": got["project"], "metric": got["info"].get("metric"), "fetched_at": got["fetched_at"],
                      "read_only": True}
     res["note"] = REAL_NOTE.format(platform="GrowthBook" if platform == "growthbook" else "PostHog")
-    paths = ab.save(res, os.path.join(run_dir, "abtest.json"))
     names = [r["variant"] for r in got["rows"]]
-    score = None
-    score_note = ""
-    if mapping:
+    if mapping:                                   # check the map before anything in the run is replaced
         unknown = [k for k in mapping if k not in names]
         if unknown:
             raise ValueError(f"--map names variants the experiment does not have: {', '.join(unknown)} "
                              f"(it has {', '.join(names)})")
+        arm_names = [a["variant"] for a in res.get("arms") or []] or names
+        # the same pairing score_simulation makes below: every real variant to exactly one simulated arm
+        ab._match(ab.sim_arms(run_dir), arm_names, res.get("control") or arm_names[0], None, dict(mapping))
+    replaced = _keep_previous(dest, backup, res["source"])
+    paths = ab.save(res, dest)
+    score = None
+    score_note = ""
+    if mapping:
         src = f"{platform} experiment {got['experiment']} at {got['host']}" + (
             f" (project {got['project']})" if got["project"] else "") + f", metric {got['info'].get('metric')}"
         score = ab.score_simulation(run_dir, res, ledger=ledger, source=src, mapping=mapping)
@@ -366,7 +462,8 @@ def pull(platform: str, experiment: str, run_dir: str, base_url: Optional[str] =
               "note": res["note"], "platform": platform, "experiment": got["experiment"], "host": got["host"],
               "project": got["project"], "calls": got["calls"], "fetched_at": got["fetched_at"], "info": got["info"],
               "rows": got["rows"], "mapping": mapping or None, "control": res["control"],
-              "abtest": paths, "verdict": res["verdict"]["headline"], "decision": res["verdict"]["decision"],
+              "abtest": paths, "replaced": replaced, "verdict": res["verdict"]["headline"],
+              "decision": res["verdict"]["decision"],
               "score": ({"ledger": score["ledger"], "hits": score["result"]["hits"], "total": score["result"]["total"],
                          "reading": score["reading"]} if score else None), "score_note": score_note or None}
     out = os.path.join(run_dir, "experiment_sync.json")

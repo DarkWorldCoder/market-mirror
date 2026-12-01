@@ -125,6 +125,33 @@ def test_compact_material_collects_every_source():
     assert m["budget"]["total_benchmark_budget"] == 300.0
 
 
+def _held_abtest():
+    from app.services import abtest
+    rows = [{"variant": "A", "visitors": 20000, "conversions": 800, "refunds": 100},
+            {"variant": "B", "visitors": 20000, "conversions": 950, "refunds": 135}]
+    res = abtest.analyze(rows, guardrails=["refunds:0.1pp:lower"])
+    assert res["verdict"]["decision"] == "hold"
+    return res
+
+
+def test_compact_material_applies_the_guardrail_rule_without_an_export():
+    # summary.json says go and carries no guardrail_hold (the dashboard was not exported after `abtest analyze`)
+    go = {**BUNDLE["summary"]["decision"], "decision": "go"}
+    bundle = {**BUNDLE, "summary": {**BUNDLE["summary"], "decision": go}, "abtest": _held_abtest()}
+    m = mr.compact_material(bundle)
+    assert m["decision"]["decision"] == "iterate"
+    assert "refunds" in m["decision"]["guardrail_hold"]["line"]
+    assert m["decision"]["fixes"][0] == "Guardrail: refunds"
+    assert go["decision"] == "go"                                   # the bundle is not changed
+    sections = {"executive_summary": {"decision": "go", "bullets": ["a"]}}
+    mr.cap_report(sections, m)
+    assert sections["executive_summary"]["decision"] == "iterate"
+    # no abtest, or one that is not real: the decision is left alone
+    assert mr.compact_material({**bundle, "abtest": None})["decision"]["decision"] == "go"
+    simulated = {**_held_abtest(), "evidence": "simulated"}
+    assert mr.compact_material({**bundle, "abtest": simulated})["decision"]["decision"] == "go"
+
+
 def test_generate_renders_markdown_with_all_sections():
     client = FakeClient(GOOD)
     out = mr.generate(client, "m", mr.compact_material(BUNDLE))

@@ -94,6 +94,9 @@ class Rule(unittest.TestCase):
         self.assertIn("from .guardrail_rule import cap_report", src)
         self.assertIn("cap_report(sections, material)", src)
         self.assertIn('"guardrail_hold")', src)
+        # the fact sheet applies the rule itself, so a report made before the dashboard export still holds
+        self.assertIn("from .guardrail_rule import apply as apply_guardrail_rule", src)
+        self.assertIn('apply_guardrail_rule(summary.get("decision") or {}, bundle.get("abtest"))', src)
 
 
 class Export(unittest.TestCase):
@@ -115,6 +118,23 @@ class Export(unittest.TestCase):
         self.assertIn("refunds", d["guardrail_hold"]["line"])
         with open(os.path.join(self.run, "dashboard.html"), encoding="utf-8") as f:
             self.assertIn("Real A/B test guardrail", f.read())
+
+    def test_report_request_carries_the_abtest_before_any_export(self):
+        # summary.json still says go (no export since `abtest analyze`): the report request must carry abtest.json
+        # so the backend's fact sheet can apply the rule
+        import exporter
+        import market_cli
+        with open(os.path.join(self.run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"decision": GO}, f)
+        bundle = exporter.load_run_dir(self.run)
+        bundle["_run_dir"] = self.run
+        keep = market_cli.compact_material(bundle)
+        self.assertEqual(keep["summary"]["decision"]["decision"], "go")
+        self.assertEqual(keep["abtest"]["verdict"]["decision"], "hold")
+        # what market_report.compact_material does with it (the pytest test runs the real function in CI)
+        capped = RULE.apply(keep["summary"]["decision"], keep["abtest"])
+        self.assertEqual(capped["decision"], "iterate")
+        self.assertIn("refunds", capped["guardrail_hold"]["line"])
 
     def test_cli_guardrail_check(self):
         with open(os.path.join(self.run, "summary.json"), "w", encoding="utf-8") as f:

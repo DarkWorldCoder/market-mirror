@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from ..utils.logger import get_logger
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
+from .guardrail_rule import apply as apply_guardrail_rule
 from .guardrail_rule import cap_report
 from .persona_planner import parse_json_block
 
@@ -82,7 +83,8 @@ def compact_material(bundle: Dict[str, Any]) -> Dict[str, Any]:
     """A fact sheet small enough for one call (~8-10k tokens)."""
     summary = bundle.get("summary") or {}
     mk = summary.get("marketing") or {}
-    decision = summary.get("decision") or {}
+    # a real A/B test held by a guardrail is never a go, whether or not the dashboard was exported after it
+    decision = apply_guardrail_rule(summary.get("decision") or {}, bundle.get("abtest")) or {}
     project = bundle.get("project") or {}
     cfg = bundle.get("config") or {}
     index = [r for r in cfg.get("persona_index") or [] if r.get("kind") == "persona"]

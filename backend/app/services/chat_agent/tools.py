@@ -306,7 +306,27 @@ def refusal(name: str, args: Dict[str, Any]) -> Optional[str]:
         argv = args.get("args") if isinstance(args.get("args"), list) else []
         if argv and str(argv[0]) in ("setup", "configure", "provider") or any("key" in str(a).lower() for a in argv[:2]):
             return "That command changes the installation or keys; use Settings instead."
+        if _host_flag(argv):
+            return EXPERIMENT_HOST_REFUSAL
+    if name == "experiment_sync" and any(args.get(k) for k in ("base_url", "api_url", "allow_custom_host")):
+        return EXPERIMENT_HOST_REFUSAL
     return None
+
+
+EXPERIMENT_HOST_REFUSAL = ("The chat does not choose where an experiment platform's key is sent: it goes to "
+                           "GrowthBook's or PostHog's own host, or to a self-hosted one set on the server "
+                           "(GROWTHBOOK_API_URL, POSTHOG_HOST).")
+
+
+def _host_flag(argv: List[Any]) -> bool:
+    """An experiment-sync call that sets where the key goes (--api-url / --allow-custom-host, or a prefix argparse
+    would accept for them)."""
+    toks = [str(a) for a in argv]
+    if "experiment-sync" not in toks:
+        return False
+    opts = [t.split("=", 1)[0] for t in toks]
+    return any(o.startswith("--") and len(o) > 2 and any(f.startswith(o) for f in ("--api-url", "--allow-custom-host"))
+               for o in opts)
 
 
 # ---------------------------------------------------------------------------

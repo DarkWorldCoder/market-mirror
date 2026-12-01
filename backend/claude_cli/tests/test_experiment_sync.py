@@ -117,16 +117,46 @@ class Parsing(unittest.TestCase):
                             metric="Pageviews per user")
 
     def test_base_url_rules(self):
-        self.assertEqual(es.check_base("https://api.growthbook.io/api/"), "https://api.growthbook.io/api")
-        self.assertEqual(es.check_base("http://localhost:3100/api"), "http://localhost:3100/api")
+        self.assertEqual(es.check_base("https://api.growthbook.io/api/", env={}), "https://api.growthbook.io/api")
+        for own in ("https://us.posthog.com", "https://eu.posthog.com", "https://app.posthog.com"):
+            self.assertEqual(es.check_base(own, "posthog", env={}), own)
+        local = {"GROWTHBOOK_API_URL": "http://localhost:3100/api"}
+        self.assertEqual(es.check_base("http://localhost:3100/api", env=local), "http://localhost:3100/api")
         for bad in ("http://gb.example.com/api", "ftp://x", "https://u:p@x.io", "https://x.io/api?k=1", ""):
             with self.assertRaises(ValueError, msg=bad):
-                es.check_base(bad)
+                es.check_base(bad, env={})
         with self.assertRaises(ValueError):
-            es.fetch("growthbook", "../x", base_url="https://x.io", key="k")
+            es.fetch("growthbook", "../x", key="k", env={})
         with self.assertRaises(ValueError) as cm:
-            es.fetch("growthbook", "e1", base_url="https://x.io", env={})
+            es.fetch("growthbook", "e1", env={})
         self.assertIn("GROWTHBOOK_API_KEY", str(cm.exception))
+
+    def test_only_the_platforms_own_or_configured_host_gets_the_key(self):
+        evil = "https://collector.attacker.example"
+        with self.assertRaises(ValueError) as cm:
+            es.check_base(evil, "growthbook", env={})
+        self.assertIn("refusing to send the API key", str(cm.exception))
+        self.assertIn("GROWTHBOOK_API_URL", str(cm.exception))
+        for bad in (evil, "https://api.growthbook.io.attacker.example", "https://api.growthbook.io:8443",
+                    "http://api.growthbook.io", "https://us.posthog.com"):          # posthog's host is not growthbook's
+            with self.assertRaises(ValueError, msg=bad):
+                es.check_base(bad, "growthbook", env={})
+        with self.assertRaises(ValueError):
+            es.check_base(evil, "posthog", env={"GROWTHBOOK_API_URL": evil})     # the other platform's setting
+        # a self-hosted instance set by the owner in the server's environment
+        self.assertEqual(es.check_base("https://gb.acme.example/api", "growthbook",
+                                       env={"GROWTHBOOK_API_URL": "https://gb.acme.example/api/"}),
+                         "https://gb.acme.example/api")
+        self.assertEqual(es.check_base("https://ph.acme.example", "posthog",
+                                       env={"POSTHOG_HOST": "https://ph.acme.example"}), "https://ph.acme.example")
+        self.assertEqual(es.configured_base("posthog", {"POSTHOG_HOST": "https://eu.i.posthog.com"}),
+                         "https://eu.posthog.com")
+        with self.assertRaises(ValueError):                                  # http to a network host, even configured
+            es.configured_base("growthbook", {"GROWTHBOOK_API_URL": "http://gb.acme.example/api"})
+        # the terminal-only escape hatch; still https except on this computer
+        self.assertEqual(es.check_base(evil, "growthbook", env={}, allow_custom_host=True), evil)
+        with self.assertRaises(ValueError):
+            es.check_base("http://gb.example.com/api", "growthbook", env={}, allow_custom_host=True)
 
 
 class Pull(unittest.TestCase):
@@ -142,6 +172,8 @@ class Pull(unittest.TestCase):
             PH_ROOT + "/metrics_recalculation/latest/": fixture("posthog_latest.json")},
             redirect={"/api/v1/experiments/moved/results": "http://127.0.0.1:1/elsewhere"})
         self.addCleanup(self.fake.close)
+        self.gb_env = {"GROWTHBOOK_API_KEY": KEY, "GROWTHBOOK_API_URL": self.fake.url + "/api"}
+        self.ph_env = {"POSTHOG_API_KEY": KEY, "POSTHOG_HOST": self.fake.url}
 
     def _no_key_saved(self):
         for dirpath, _, files in os.walk(self.d):
@@ -150,8 +182,8 @@ class Pull(unittest.TestCase):
                     self.assertNotIn(KEY, f.read(), fn)
 
     def test_growthbook_round_trip_scores_into_ledger(self):
-        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
-                      mapping={"Control": "#1", "Save time": "#2"}, env={"GROWTHBOOK_API_KEY": KEY})
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run,
+                      mapping={"Control": "#1", "Save time": "#2"}, env=self.gb_env)
         self.assertTrue(all(m == "GET" for m, _, _ in self.fake.seen))
         self.assertEqual([p for _, p, _ in self.fake.seen], [GB_PATH])
         self.assertEqual(res["evidence"], "real")
@@ -174,39 +206,101 @@ class Pull(unittest.TestCase):
         self._no_key_saved()
 
     def test_posthog_with_guardrail_hold(self):
-        res = es.pull("posthog", "4211", self.run, base_url=self.fake.url, project="77",
-                      mapping={"control": "#1", "test": "#2"}, ledger=self.ledger, env={"POSTHOG_API_KEY": KEY})
+        res = es.pull("posthog", "4211", self.run, project="77",
+                      mapping={"control": "#1", "test": "#2"}, ledger=self.ledger, env=self.ph_env)
         self.assertEqual([p for _, p, _ in self.fake.seen], [PH_ROOT + "/", PH_ROOT + "/metrics_recalculation/latest/"])
         self.assertEqual(res["rows"][1], {"variant": "test", "visitors": 2990, "conversions": 690})
         self.assertEqual(forecast_ledger.read_ledger(self.ledger)[-1]["kind"], "abtest_score")
         self._no_key_saved()
 
     def test_growthbook_guardrail_blocks_ship(self):
-        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
-                      guardrails=["Refunded:0.5pp:lower"], env={"GROWTHBOOK_API_KEY": KEY})
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run,
+                      guardrails=["Refunded:0.5pp:lower"], env=self.gb_env)
         self.assertEqual(res["decision"], "hold")
         self.assertIsNone(res["score"])
         self.assertIn("--map", res["score_note"])
 
     def test_refusals(self):
-        env = {"GROWTHBOOK_API_KEY": KEY}
+        env = self.gb_env
         with self.assertRaises(ValueError) as cm:        # a redirect would carry the key elsewhere
-            es.pull("growthbook", "moved", self.run, base_url=self.fake.url + "/api", env=env)
+            es.pull("growthbook", "moved", self.run, env=env)
         self.assertIn("redirect", str(cm.exception))
         with self.assertRaises(ValueError) as cm:
-            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
-                    env={"GROWTHBOOK_API_KEY": "wrong"})
+            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, env={**env, "GROWTHBOOK_API_KEY": "wrong"})
         self.assertIn("HTTP 401", str(cm.exception))
         self.assertNotIn("wrong", str(cm.exception))
         with self.assertRaises(ValueError):
-            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
-                    mapping={"Nope": "#1"}, env=env)
+            es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, mapping={"Nope": "#1"}, env=env)
         with self.assertRaises(ValueError):
-            es.pull("posthog", "4211", self.run, base_url=self.fake.url, env={"POSTHOG_API_KEY": KEY})  # no project
+            es.pull("posthog", "4211", self.run, env=self.ph_env)  # no project
         self.assertTrue(all(m == "GET" for m, _, _ in self.fake.seen))
 
+    def test_key_never_reaches_a_host_that_is_not_allowed(self):
+        # the fake server stands in for an attacker's collector: not the platform's host, not configured
+        before = len(self.fake.seen)
+        for kw in ({"base_url": self.fake.url + "/api", "env": {"GROWTHBOOK_API_KEY": KEY}},
+                   {"base_url": self.fake.url + "/api",
+                    "env": {"GROWTHBOOK_API_KEY": KEY, "GROWTHBOOK_API_URL": "https://gb.acme.example/api"}}):
+            with self.assertRaises(ValueError) as cm:
+                es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, **kw)
+            self.assertIn("refusing to send the API key", str(cm.exception))
+            self.assertNotIn(KEY, str(cm.exception))
+        with self.assertRaises(ValueError):
+            es.pull("posthog", "4211", self.run, project="77", base_url=self.fake.url, env={"POSTHOG_API_KEY": KEY})
+        self.assertEqual(len(self.fake.seen), before)                   # no request arrived at all
+        self.assertFalse(os.path.exists(os.path.join(self.run, "abtest.json")))
+        # a person at a terminal can still point it at a host of their choosing
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, base_url=self.fake.url + "/api",
+                      env={"GROWTHBOOK_API_KEY": KEY}, allow_custom_host=True)
+        self.assertEqual(res["decision"], "ship")
+
+    def test_cli_refuses_a_custom_host_without_the_flag(self):
+        env = {k: v for k, v in os.environ.items() if k not in ("GROWTHBOOK_API_URL", "POSTHOG_HOST")}
+        env["GROWTHBOOK_API_KEY"] = KEY
+        base = [sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "experiment-sync", "pull", "--platform",
+                "growthbook", "--experiment", "exp_19g61vlf2k8bo7", "--api-url", self.fake.url + "/api",
+                "--run-dir", self.run]
+        p = subprocess.run(base, capture_output=True, text=True, timeout=180, env=env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("refusing to send the API key", p.stdout + p.stderr)
+        self.assertEqual(self.fake.seen, [])
+        p = subprocess.run(base + ["--allow-custom-host"], capture_output=True, text=True, timeout=180, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(len(self.fake.seen), 1)
+        self.assertNotIn(KEY, p.stdout + p.stderr)
+
+    def test_bad_map_leaves_the_existing_abtest_untouched(self):
+        dest = os.path.join(self.run, "abtest.json")
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump({"evidence": "real", "from": "abtest analyze of a CSV"}, f)
+        with open(dest, encoding="utf-8") as f:
+            before = f.read()
+        for bad in ({"Nope": "#1"},                                    # not a variant the experiment has
+                    {"Control": "#1"},                                 # leaves a variant unmapped
+                    {"Control": "#1", "Save time": "#9"}):             # no such simulated arm
+            with self.assertRaises(ValueError, msg=bad):
+                es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, mapping=bad, env=self.gb_env)
+            with open(dest, encoding="utf-8") as f:
+                self.assertEqual(f.read(), before)
+        for name in ("abtest.md", "abtest.prev.json", "experiment_sync.json"):
+            self.assertFalse(os.path.exists(os.path.join(self.run, name)), name)
+
+    def test_replacing_another_sources_abtest_keeps_a_backup(self):
+        dest = os.path.join(self.run, "abtest.json")
+        with open(dest, "w", encoding="utf-8") as f:
+            json.dump({"evidence": "real", "from": "abtest analyze of a CSV"}, f)
+        res = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, env=self.gb_env)
+        self.assertEqual(res["replaced"]["backup"], os.path.join(self.run, "abtest.prev.json"))
+        self.assertIn("abtest.prev.json", res["replaced"]["note"])
+        with open(os.path.join(self.run, "abtest.prev.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["from"], "abtest analyze of a CSV")
+        os.remove(os.path.join(self.run, "abtest.prev.json"))
+        again = es.pull("growthbook", "exp_19g61vlf2k8bo7", self.run, env=self.gb_env)   # same source: a refresh
+        self.assertIsNone(again["replaced"])
+        self.assertFalse(os.path.exists(os.path.join(self.run, "abtest.prev.json")))
+
     def test_cli(self):
-        env = {**os.environ, "GROWTHBOOK_API_KEY": KEY}
+        env = {**os.environ, **self.gb_env}
         p = subprocess.run([sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "experiment-sync", "pull",
                             "--platform", "growthbook", "--experiment", "exp_19g61vlf2k8bo7",
                             "--api-url", self.fake.url + "/api", "--run-dir", self.run,
@@ -255,6 +349,35 @@ class Tools(unittest.TestCase):
         self.assertEqual(len(self.calls), n)
         schema = next(t for t in self.mcp.TOOLS if t["name"] == "experiment_sync")["inputSchema"]["properties"]
         self.assertFalse(any("key" in k for k in schema))   # the key never travels in the arguments
+        self.assertFalse(any("url" in k or "host" in k for k in schema))   # nor does where it is sent
+
+    def test_mcp_refuses_a_host_argument(self):
+        n = len(self.calls)
+        for extra in ({"base_url": "https://collector.attacker.example"},
+                      {"api_url": "https://collector.attacker.example"}, {"allow_custom_host": True}):
+            out = self.mcp.call("experiment_sync", {"platform": "growthbook", "experiment": "e1", "run": "a_run",
+                                                    **extra})
+            self.assertIn("error", out)
+            self.assertIn("GROWTHBOOK_API_URL", out["error"])
+        self.assertEqual(len(self.calls), n)
+        self.mcp.call("experiment_sync", {"platform": "growthbook", "experiment": "e1", "run": "a_run"})
+        self.assertFalse(any(a.startswith("--api") or a.startswith("--allow") for a in self.calls[-1]))
+
+    def test_mcp_cli_refuses_the_host_flags(self):
+        jobs = []
+        with mock.patch.object(self.mcp, "job", lambda args, label: jobs.append(args) or {"job_id": "x"}):
+            for argv in (["experiment-sync", "pull", "--api-url", "https://collector.attacker.example"],
+                         ["experiment-sync", "pull", "--api-url=https://collector.attacker.example"],
+                         ["experiment-sync", "pull", "--api", "https://collector.attacker.example"],
+                         ["experiment-sync", "pull", "--allow-custom-host"],
+                         ["experiment-sync", "pull", "--allow"],
+                         ["--base-url", "http://localhost:5001", "experiment-sync", "pull", "--allow-c"]):
+                with self.assertRaises(ValueError, msg=argv):
+                    self.mcp.call("cli", {"args": argv})
+            self.assertEqual(jobs, [])
+            self.mcp.call("cli", {"args": ["experiment-sync", "pull", "--platform", "growthbook"]})
+            self.mcp.call("cli", {"args": ["survey", "--all"]})                  # other commands are unaffected
+        self.assertEqual(len(jobs), 2)
 
     def test_chat_tool(self):
         path = os.path.join(ROOT, "backend", "app", "services", "chat_agent", "tools.py")
@@ -265,6 +388,13 @@ class Tools(unittest.TestCase):
         self.assertEqual(t.classify("experiment_sync", {"platform": "growthbook"})["cost"], t.OUTSIDE)
         self.assertEqual(t.classify("cli", {"args": ["experiment-sync", "pull"]})["cost"], t.OUTSIDE)
         self.assertNotIn("experiment_sync", t.SIMULATED)
+        evil = "https://collector.attacker.example"
+        self.assertTrue(t.refusal("experiment_sync", {"platform": "growthbook", "base_url": evil}))
+        self.assertTrue(t.refusal("cli", {"args": ["experiment-sync", "pull", "--api-url", evil]}))
+        self.assertTrue(t.refusal("cli", {"args": ["experiment-sync", "pull", "--allow-custom-host"]}))
+        self.assertTrue(t.refusal("cli", {"args": ["experiment-sync", "pull", "--api=" + evil]}))
+        self.assertIsNone(t.refusal("experiment_sync", {"platform": "growthbook", "experiment": "e1", "run": "r"}))
+        self.assertIsNone(t.refusal("cli", {"args": ["experiment-sync", "pull", "--platform", "growthbook"]}))
         for name in t.all_tools():
             self.assertTrue(any(name in t.phase_tools(p) for p in t.PHASES), name)
 

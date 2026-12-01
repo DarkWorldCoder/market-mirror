@@ -2436,9 +2436,12 @@ def cmd_experiment_sync(c: Optional[Client], a) -> Any:
     import experiment_sync as es
     try:
         res = es.pull(a.platform, a.experiment, a.run_dir, base_url=a.api_url, project=a.project, metric=a.metric,
-                      mapping=_map_arg(a.map), control=a.control, guardrails=a.guardrail or [], ledger=a.ledger)
+                      mapping=_map_arg(a.map), control=a.control, guardrails=a.guardrail or [], ledger=a.ledger,
+                      allow_custom_host=bool(a.allow_custom_host))
     except (ValueError, OSError) as e:
         raise CLIError(f"experiment-sync {a.action}: {e}")
+    if res.get("replaced"):
+        log("experiment-sync: " + res["replaced"]["note"])
     log(f"experiment-sync: {res['verdict']} (real data from {res['platform']} experiment {res['experiment']})")
     if res.get("score"):
         log(f"experiment-sync: scored the simulated split, {res['score']['hits']} of {res['score']['total']} checks "
@@ -3976,9 +3979,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--platform", required=True, choices=["growthbook", "posthog"])
     s.add_argument("--experiment", required=True, help="the experiment id on that platform")
     s.add_argument("--run-dir", required=True, help="the run with the simulated split test; abtest.json lands here")
-    s.add_argument("--api-url", help="the platform's API host (default https://api.growthbook.io/api or "
-                                     "https://us.posthog.com; https only, except localhost). --base-url stays the "
-                                     "MarketMirror backend URL")
+    s.add_argument("--api-url", help="the platform's API host (default GROWTHBOOK_API_URL / POSTHOG_HOST, else "
+                                     "https://api.growthbook.io/api or https://us.posthog.com). The key is sent only "
+                                     "to the platform's own hosts or the one set in that environment variable; https "
+                                     "only, except localhost. --base-url stays the MarketMirror backend URL")
+    s.add_argument("--allow-custom-host", action="store_true",
+                   help="send the key to an --api-url that is neither the platform's own host nor the configured "
+                        "one (a person at a terminal only; the MCP tool and the chat cannot set this)")
     s.add_argument("--project", help="posthog: project id (default POSTHOG_PROJECT_ID)")
     s.add_argument("--metric", help="metric id, uuid or name (default: the experiment's first metric)")
     s.add_argument("--guardrail", action="append", help="a guardrail metric id or name, optionally with a "

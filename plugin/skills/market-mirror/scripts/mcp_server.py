@@ -85,6 +85,23 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
             "hint": "Poll job_status with this job_id. Progress lines appear in the log tail."}
 
 
+_HOST_FLAGS = ("--api-url", "--allow-custom-host")
+
+
+def custom_host_flag(argv: Any) -> Optional[str]:
+    """The experiment-sync host flag in a `cli` call, or None. Those flags decide where a platform key is sent, so
+    only a person at a terminal sets them. argparse also accepts any unique prefix (--api, --allow), so prefixes
+    count."""
+    toks = [str(x) for x in argv] if isinstance(argv, list) else []
+    if "experiment-sync" not in toks:
+        return None
+    for t in toks:
+        opt = t.split("=", 1)[0]
+        if opt.startswith("--") and len(opt) > 2 and any(f.startswith(opt) for f in _HOST_FLAGS):
+            return opt
+    return None
+
+
 JOB_ID = re.compile(r"^[a-f0-9]{10}$")
 
 
@@ -883,13 +900,13 @@ TOOLS = [
         "control=#1,test=#2) scores the run's simulated split test and appends the score to the forecast ledger, "
         "naming the platform and experiment. Writes experiment_sync.json (map, rows, where they came from) into the "
         "run. The key comes from GROWTHBOOK_API_KEY or POSTHOG_API_KEY in the server's environment, never from the "
-        "arguments, and is never saved. No write call is made to either platform. Report the numbers as real and the "
-        "split it is scored against as simulated."),
+        "arguments, and is never saved. It is sent only to the platform's own API host, or to a self-hosted host the "
+        "owner set on the server (GROWTHBOOK_API_URL, POSTHOG_HOST); the host is not a tool argument. No write call "
+        "is made to either platform. Report the numbers as real and the split it is scored against as simulated."),
      "inputSchema": {"type": "object", "properties": {
          "platform": {"type": "string", "enum": ["growthbook", "posthog"]},
          "experiment": {"type": "string", "description": "the experiment id on that platform"},
          "run": {"type": "string", "description": "run name under mirofish_runs (or its absolute path)"},
-         "base_url": {"type": "string", "description": "API host, https (default the platform's cloud host)"},
          "project": {"type": "string", "description": "posthog: project id (default POSTHOG_PROJECT_ID)"},
          "metric": {"type": "string", "description": "metric id, uuid or name (default the first metric)"},
          "guardrails": {"type": "array", "items": {"type": "string"},
@@ -1652,6 +1669,9 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         return _cli_result(sh(args, timeout=300))
     if name == "experiment_sync":
         try:
+            if any(a.get(k) for k in ("base_url", "api_url", "allow_custom_host")):
+                raise ValueError("the API host is not a tool argument (the key would go wherever it points); a "
+                                 "self-hosted instance is set on the server with GROWTHBOOK_API_URL or POSTHOG_HOST")
             run_dir = _contained_run(a.get("run"))
             platform = a.get("platform")
             if platform not in ("growthbook", "posthog"):
@@ -1659,15 +1679,14 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             exp = str(a.get("experiment") or "").strip()
             if not exp or len(exp) > 200 or any(ch in exp for ch in "/?#\\"):
                 raise ValueError("experiment must be a plain id")
-            if os.path.islink(os.path.join(run_dir, "abtest.json")) or \
-                    os.path.islink(os.path.join(run_dir, "experiment_sync.json")):
+            if any(os.path.islink(os.path.join(run_dir, f)) for f in
+                   ("abtest.json", "abtest.prev.json", "experiment_sync.json")):
                 raise ValueError("refusing to write through a link in the run folder")
             _contained_write(os.path.join(run_dir, "abtest.json"))
         except ValueError as e:
             return {"error": str(e)}
         args = ["cli", "experiment-sync", "pull", "--platform", platform, "--experiment", exp, "--run-dir", run_dir]
-        for k, flag in (("base_url", "--api-url"), ("project", "--project"), ("metric", "--metric"),
-                        ("control", "--control"), ("map", "--map")):
+        for k, flag in (("project", "--project"), ("metric", "--metric"), ("control", "--control"), ("map", "--map")):
             if a.get(k):
                 args += [flag, str(a[k])[:300]]
         for g in a.get("guardrails") or []:
@@ -1890,6 +1909,10 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += ["--" + k, str(a[k])]
         return _cli_result(sh(args, timeout=300))
     if name == "cli":
+        bad = custom_host_flag(a.get("args"))
+        if bad:
+            raise ValueError(f"{bad} is not available here: the experiment platform's key goes only to its own host "
+                             "or the one set on the server (GROWTHBOOK_API_URL, POSTHOG_HOST)")
         return job(["cli", *[str(x) for x in a["args"]]], "cli " + " ".join(map(str, a["args"][:2])))
     raise ValueError(f"unknown tool {name}")
 
