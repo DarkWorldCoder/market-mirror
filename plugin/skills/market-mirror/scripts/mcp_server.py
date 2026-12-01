@@ -706,6 +706,23 @@ TOOLS = [
         "creatives with image/video are seen by the buyers too ('vision': describe|direct|off). Background job."),
      "inputSchema": {"type": "object", "properties": {"creatives": {"type": "array", "items": {"type": "object"}},
                                                       "out": {"type": "string"}}, "required": ["creatives"]}},
+    {"name": "attention_map", "description": (
+        "Optional add-on, off unless the owner set MM_SALIENCY_URL (their own saliency sidecar running UNISAL, Apache-2.0, "
+        "or TranSalNet, MIT; backend/saliency_sidecar/README.md). Sends each ad image to that sidecar and saves a "
+        "predicted attention heatmap PNG per ad, the share of predicted attention inside the logo, product and CTA boxes "
+        "(from each creative's aoi {logo: [x, y, w, h], ...} as fractions of the image, or from an earlier "
+        "creative_check.json's vision boxes), each box's area and lift, and a 3x3 grid with the peak. Writes "
+        "attention_map.json (model and license named) inside mirofish_runs. It predicts where eyes land in the first "
+        "seconds: never report it as attention over time, liking or buying. creative_check adds the same block "
+        "automatically when the sidecar is set. No model-provider calls; images leave this computer only when the "
+        "sidecar URL is not local."),
+     "inputSchema": {"type": "object", "properties": {
+         "creatives": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object"},
+                       "description": "[{id, image (absolute path), aoi?}]"},
+         "check": {"type": "string", "description": "absolute path of an earlier creative_check.json (vision boxes)"},
+         "run": {"type": "string", "description": "run under mirofish_runs to write into"},
+         "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["creatives"]}},
     {"name": "brain_response", "description": (
         "Opt-in research view, off unless the owner set MM_BRAIN_RESPONSE_URL (their own TRIBE v2 sidecar: free Colab "
         "T4, local GPU or private Hugging Face Space; docs/brain-response.md). Sends each ad's video, audio or caption "
@@ -1498,6 +1515,34 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         json.dump({"creatives": a["creatives"]}, open(cp, "w", encoding="utf-8"), ensure_ascii=False)
         return job(["cli", "creative-check", "--creatives", "@" + cp,
                     "--out", a.get("out") or os.path.join(d, f"creative_check_{tag}.json")], "creative_check")
+    if name == "attention_map":
+        items = a.get("creatives")
+        if not isinstance(items, list) or not items or len(items) > 20:
+            return {"error": "creatives must list 1 to 20 ads with an image"}
+        try:
+            clean = []
+            for i, cr in enumerate(items):
+                if not isinstance(cr, dict):
+                    raise ValueError("each creative must be an object with an image")
+                clean.append({"id": str(cr.get("id") or f"ad{i + 1}")[:60], "image": _regular_file(cr.get("image"), "image"),
+                              **({"aoi": cr["aoi"]} if isinstance(cr.get("aoi"), dict) else {})})
+            check = _regular_file(a["check"], "check") if a.get("check") else None
+            tag = uuid.uuid4().hex[:6]
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif a.get("run"):
+                out = _contained_write(os.path.join(_contained_run(a["run"]), "attention_map.json"))
+            else:
+                os.makedirs(os.path.join(_runs_root(), "attention_maps"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "attention_maps")),
+                                                    f"attention_map_{tag}.json"))
+            cp = _contained_write(os.path.join(os.path.dirname(out), f"attention_creatives_{tag}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        with open(cp, "w", encoding="utf-8") as f:
+            json.dump({"creatives": clean}, f, ensure_ascii=False)
+        args = ["cli", "attention-map", "--creatives", "@" + cp, "--out", out] + (["--check", check] if check else [])
+        return _cli_result(sh(args, timeout=900))
     if name == "brain_response":
         run_dir = a["run"] if os.path.isabs(a["run"]) else os.path.join(home(), "mirofish_runs", a["run"])
         args = ["cli", "brain-response", "--run-dir", run_dir]

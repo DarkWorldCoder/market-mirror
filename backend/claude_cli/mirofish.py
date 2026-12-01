@@ -1482,6 +1482,14 @@ def cmd_creative_check(c: Client, a) -> Any:
         raise CLIError(str(e))
 
 
+def cmd_attention_map(c: Optional[Client], a) -> Any:
+    """Predicted attention heatmaps and logo / product / CTA shares from the owner's saliency sidecar (offline)."""
+    try:
+        return market_cli.attention_map(log, a.creatives, a.check, a.out)
+    except (ValueError, RuntimeError, OSError) as e:
+        raise CLIError(str(e))
+
+
 def brain_module():
     """app/services/brain_response.py loaded by path: stdlib only, so this works without the Flask app."""
     import importlib.util
@@ -4148,6 +4156,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--creatives", help="@creatives.json with local video / audio paths (default: the run's feed test)")
     s.add_argument("--no-export", action="store_true", help="do not re-render dashboard.html")
 
+    s = sub.add_parser("attention-map", help="predicted attention heatmap per ad image from your own saliency sidecar "
+                                             "(UNISAL or TranSalNet, off unless MM_SALIENCY_URL is set) and the share of "
+                                             "attention on the logo, product and CTA boxes; predicts gaze, not buying")
+    s.add_argument("--creatives", required=True, help="@creatives.json: [{id, image (path), aoi?: {logo: [x, y, w, h], ...}}]")
+    s.add_argument("--check", help="an earlier creative_check.json whose vision boxes to use when a creative has no aoi")
+    s.add_argument("--out", help="attention_map.json path (default ./attention_map.json; heatmaps next to it)")
+
     s = sub.add_parser("creative-check", help="pre-flight look at real ad images / videos: what they show, words on "
                                               "them, brand and CTA visibility, platform checks, measured aspect ratio")
     s.add_argument("--creatives", required=True, help="@creatives.json (each with image, video or frames, plus platform)")
@@ -4623,7 +4638,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4640,7 +4655,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

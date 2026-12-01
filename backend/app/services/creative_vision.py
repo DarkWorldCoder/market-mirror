@@ -31,7 +31,7 @@ import re
 import struct
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-VERSION = 1
+VERSION = 2                     # 2: the describe pass also returns logo / product / CTA boxes
 MAX_FRAMES = 4
 MAX_IMAGE_BYTES = 4_000_000
 
@@ -58,6 +58,8 @@ CHECKS: Dict[str, str] = {
     "captions": "For video: the key message works with the sound off (captions or on-screen text)",
 }
 VIDEO_ONLY = {"captions"}
+
+BOX_NAMES = ("logo", "product", "cta")
 
 SYSTEM = ("You check ad creatives before launch. You describe only what is visible; you do not guess the brief. "
           "Reply with JSON only.")
@@ -176,9 +178,12 @@ def describe_prompt(creative: Dict[str, Any]) -> Tuple[str, List[Dict[str, Any]]
               "on_image_text": "the words printed on the image or frames, verbatim, or empty",
               "brand_visible": True, "brand_where": "where the brand or logo appears, or empty",
               "first_glance": "what a person scrolling past in one second takes away, one sentence",
+              "boxes": {k: [0.0, 0.0, 0.0, 0.0] for k in BOX_NAMES},
               "checks": {k: {"pass": True, "note": "short reason"} for k in checks}}
     text = (f"{frames_note}This ad runs on {creative.get('platform')}. The ad copy around it:\n{copy}\n\n"
-            "Describe the creative and run the pre-flight checks. Use pass=null when you cannot tell.\nChecks:\n"
+            "Describe the creative and run the pre-flight checks. Use pass=null when you cannot tell. In boxes, give "
+            "where the logo, the product and the call to action sit in the first image as [x, y, width, height], "
+            "fractions of the image width and height from the top-left corner, or null when it is not visible.\nChecks:\n"
             + "\n".join(f"- {k}: {v}" for k, v in checks.items())
             + "\n\nReply with only this JSON:\n" + json.dumps(schema))
     return SYSTEM, [{"type": "text", "text": text}] + image_parts(creative)
@@ -215,6 +220,16 @@ def parse(text: str, creative: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     measured = aspect_check(creative)
     if measured:
         checks.append(measured)
+    boxes = {}
+    raw_boxes = d.get("boxes") if isinstance(d.get("boxes"), dict) else {}
+    for k in BOX_NAMES:
+        b = raw_boxes.get(k)
+        try:
+            x, y, w, h = (float(v) for v in b) if isinstance(b, (list, tuple)) and len(b) == 4 else (0, 0, 0, 0)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1:
+            boxes[k] = [round(x, 4), round(y, 4), round(min(w, 1 - x), 4), round(min(h, 1 - y), 4)]
     return {"version": VERSION, "description": str(d["description"]).strip()[:600],
             "on_image_text": str(d.get("on_image_text") or "").strip()[:400],
             "brand_visible": d.get("brand_visible") if isinstance(d.get("brand_visible"), bool) else None,
@@ -222,7 +237,8 @@ def parse(text: str, creative: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             "first_glance": str(d.get("first_glance") or "").strip()[:240],
             "frames": len(sources(creative)), "checks": checks,
             "passed": sum(1 for c in checks if c["pass"] is True),
-            "failed": [c["check"] for c in checks if c["pass"] is False]}
+            "failed": [c["check"] for c in checks if c["pass"] is False],
+            **({"boxes": boxes} if boxes else {})}
 
 
 def describe(creative: Dict[str, Any], complete: CompleteVision, cache_dir: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:

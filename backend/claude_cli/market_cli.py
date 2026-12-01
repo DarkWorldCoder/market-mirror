@@ -157,17 +157,77 @@ def creative_check(c, log, spec_arg: str, out: Optional[str] = None) -> Dict[str
     if not thumbs:
         raise ValueError("creative-check: no creative has an image, video or frames")
     data = c.data("POST", "/api/simulation/creative-check", json={"creatives": creatives}, timeout=900)
+    path = out or "creative_check.json"
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    sal = load_service("saliency")
+    if sal.enabled():                         # optional attention heatmaps from the owner's saliency sidecar
+        visuals = {cr.get("id"): cr.get("visual") for cr in data.get("creatives") or []}
+        data["saliency"] = attention_maps(sal, [{**cr, "visual": visuals.get(cr["id"])} for cr in creatives],
+                                          os.path.splitext(os.path.abspath(path))[0] + "_heatmaps", log)
+        by_id = {r["id"]: r for r in data["saliency"].pop("creatives", [])}
+        for cr in data.get("creatives") or []:
+            r = by_id.get(cr.get("id"))
+            if r:
+                cr["saliency"] = r.get("saliency") or {"skipped": r.get("skipped")}
     for cr in data.get("creatives") or []:
         if cr.get("id") in thumbs:
             cr["image"] = thumbs[cr["id"]]
-    path = out or "creative_check.json"
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     summary = {cr.get("id"): {"first_glance": (cr.get("visual") or {}).get("first_glance"),
-                              "failed_checks": (cr.get("visual") or {}).get("failed")} for cr in data.get("creatives") or []}
+                              "failed_checks": (cr.get("visual") or {}).get("failed"),
+                              **({"attention": {k: v.get("share") for k, v in (cr["saliency"].get("aoi") or {}).items()
+                                                if not k.startswith("_")}} if (cr.get("saliency") or {}).get("aoi") else {})}
+               for cr in data.get("creatives") or []}
     log(f"creative-check: {data.get('described')} creatives described -> {path}")
-    return {"creative_check": os.path.abspath(path), "creatives": summary, "usage": data.get("usage"), "note": data.get("note")}
+    return {"creative_check": os.path.abspath(path), "creatives": summary, "usage": data.get("usage"), "note": data.get("note"),
+            **({"saliency": data["saliency"]} if data.get("saliency") else {})}
+
+
+def attention_maps(sal, creatives: List[Dict[str, Any]], heat_dir: str, log) -> Dict[str, Any]:
+    """Predicted attention for each creative with a local image (the saliency service's run, never raising)."""
+    cv = load_service("creative_vision")
+    try:
+        res = sal.run(creatives, heat_dir, log=log, dims_of=cv.dimensions)
+    except sal.SidecarError as e:
+        log(f"attention maps skipped: {e}")
+        return {"skipped": str(e), "label": sal.LABEL}
+    log(f"attention maps: {res['checked']} images checked by {res.get('model') or 'the sidecar'} "
+        f"({res.get('license') or 'license unknown'}); {res['skipped']} skipped")
+    return res
+
+
+def attention_map(log, spec_arg: str, check: Optional[str] = None, out: Optional[str] = None) -> Dict[str, Any]:
+    """Standalone attention maps (no model provider, no backend): images from creatives.json, boxes from each
+    creative's aoi or from an earlier creative_check.json -> attention_map.json and heatmap PNGs."""
+    sal = load_service("saliency")
+    if not sal.enabled():
+        raise ValueError("attention maps are off: set MM_SALIENCY_URL (see backend/saliency_sidecar/README.md)")
+    spec = _load_json_arg(spec_arg)
+    base_dir = os.path.dirname(os.path.abspath(spec_arg[1:])) if spec_arg.startswith("@") else os.getcwd()
+    creatives = [dict(cr) for cr in ((spec.get("creatives") if isinstance(spec, dict) else spec) or []) if isinstance(cr, dict)]
+    if not creatives:
+        raise ValueError("--creatives must be a JSON list of ads or {creatives: [...]}")
+    for cr in creatives:
+        cr.pop("video", None)                 # stills only: a video is not read here
+    load_visuals(creatives, base_dir, log)
+    if check:
+        with open(check, encoding="utf-8") as f:
+            prev = json.load(f)
+        visuals = {cr.get("id"): cr.get("visual") for cr in prev.get("creatives") or [] if isinstance(cr, dict)}
+        for cr in creatives:
+            cr.setdefault("visual", visuals.get(cr["id"]))
+    path = out or sal.FILE
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    res = sal.run(creatives, os.path.splitext(os.path.abspath(path))[0] + "_heatmaps", log=log,
+                  dims_of=load_service("creative_vision").dimensions)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    log(f"attention-map: {res['checked']} images checked, {res['skipped']} skipped -> {path}")
+    return {"attention_map": os.path.abspath(path), "checked": res["checked"], "skipped": res["skipped"],
+            "model": res.get("model"), "license": res.get("license"), "label": res["label"],
+            "creatives": {r["id"]: ({k: v.get("share") for k, v in (r["saliency"].get("aoi") or {}).items() if not k.startswith("_")}
+                                    if r.get("saliency") else {"skipped": r.get("skipped")}) for r in res["creatives"]}}
 
 
 def wait_task(c, task_id: str, label: str, log: Callable[[str], None], interval: float = 5,

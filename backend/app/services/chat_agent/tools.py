@@ -15,7 +15,9 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
 FREE, OUTSIDE, SPEND = "free", "outside", "spend"
@@ -28,7 +30,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "attention_map", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -178,9 +180,9 @@ PHASE_TOOLS: Dict[str, tuple] = {
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
-             "bass", "mmm", "geo_holdout", "creative_metrics", "page_test", "cli"),
+             "bass", "mmm", "geo_holdout", "creative_metrics", "page_test", "attention_map", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "twins", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "twins", "attention_map", "cli"),
 }
 
 LABELS = {
@@ -205,6 +207,7 @@ LABELS = {
     "creative_metrics": "Reading real creative metrics",
     "page_test": "Running the page test (simulated)",
     "twins": "Building one twin per real customer",
+    "attention_map": "Predicting where eyes land (saliency)",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -216,7 +219,7 @@ SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website
              "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass", "page_test"}
 
 FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass",
-            "mmm", "geo", "calibrate-regression", "creative-metrics"}
+            "mmm", "geo", "calibrate-regression", "creative-metrics", "attention-map"}
 OUTSIDE_NOTES = {
     "research": "contacts public websites (Hacker News, the App Store, Reddit and any page you gave)",
     "browse_page": "opens the public page you gave in a read-only browser",
@@ -228,7 +231,17 @@ OUTSIDE_NOTES = {
     "website_test": "sends simulated visitors to the live website",
     "brain_response": "sends the ads to your own TRIBE v2 brain-response server (MM_BRAIN_RESPONSE_URL)",
     "experiment_sync": "reads the experiment's results from GrowthBook or PostHog with your read-only key (no writes)",
+    "attention_map": "sends the ad images to your saliency sidecar (MM_SALIENCY_URL), which is not on this computer",
 }
+
+
+def saliency_outside(env: Optional[Dict[str, str]] = None) -> bool:
+    """True when the saliency sidecar is set and not on this computer: its images then leave the machine."""
+    url = str((env if env is not None else os.environ).get("MM_SALIENCY_URL") or "").strip()
+    if not url:
+        return False
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return not (host in ("localhost", "::1") or host.endswith(".localhost") or host.startswith("127."))
 
 
 def all_tools() -> List[str]:
@@ -285,6 +298,10 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         media = [c.get(k) for c in args.get("creatives") or [] if isinstance(c, dict) for k in ("image", "video")]
         if _https(media):
             bump(OUTSIDE, OUTSIDE_NOTES["creative_check"])
+        if saliency_outside():
+            bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
+    if name == "attention_map" and saliency_outside():
+        bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
     if name == "website_test":
         bump(SPEND)
         bump(OUTSIDE, OUTSIDE_NOTES["website_test"])
@@ -300,6 +317,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         argv = args.get("args") if isinstance(args.get("args"), list) else []
         if argv and str(argv[0]) == "experiment-sync":
             bump(OUTSIDE, OUTSIDE_NOTES["experiment_sync"])
+        elif argv and str(argv[0]) == "attention-map" and saliency_outside():
+            bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
         elif argv and str(argv[0]) == "panel" and len(argv) > 1 and str(argv[1]) in ("export", "import"):
             pass                                  # human panel export / import: files only, no model call
         elif not argv or str(argv[0]) not in FREE_CLI:
