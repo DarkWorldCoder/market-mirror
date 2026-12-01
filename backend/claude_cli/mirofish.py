@@ -1926,6 +1926,14 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         state["fit_check"] = {}
     for line in fit_check.lines(state["fit_check"]) if state["fit_check"] else []:
         log(line)
+    if isinstance(persona_spec, dict) and persona_spec.get("traits"):
+        try:    # psychometric targets (#924): do the written people carry the asked distribution?
+            pt = market_cli.load_service("persona_traits")
+            state["trait_check"] = pt.check([r.get("psych_traits") or {} for r in audience],
+                                            pt.parse_targets(persona_spec["traits"]))
+            log(f"trait check ({state['trait_check']['verdict']}): {state['trait_check']['reading']}")
+        except Exception as e:  # noqa: BLE001 - advisory, like the fit check
+            log(f"trait check skipped: {e}")
     checkpoint()
     if not cfg.get("approve_spend"):
         people = [{"name": p.get("name"), "age": p.get("age"), "country": p.get("country"), "bio": str(p.get("bio") or "")[:120]}
@@ -1936,6 +1944,7 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
             checkpoint()
         return {"stage": "personas_ready", "simulation_id": sid, "out_dir": state["out_dir"], "people": people,
                 "spend_cap": state.get("spend_cap"), "fit_check": state.get("fit_check"),
+                **({"trait_check": state["trait_check"]} if state.get("trait_check") else {}),
                 "next": f'Review the people, then add "simulation_id": "{sid}" and "approve_spend": true to {path} and run again.'}
 
     steps = []

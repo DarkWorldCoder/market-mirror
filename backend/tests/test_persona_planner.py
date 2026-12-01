@@ -535,3 +535,51 @@ def test_persona_calls_in_flight_never_exceed_parallel(monkeypatch):
 def test_json_with_trailing_text_or_a_second_object_is_read():
     assert pp.parse_json_block('{"a": 1}\n{"b": 2}') == {"a": 1}
     assert pp.parse_json_block('Here you go: {"people": [1, 2]} hope this helps}') == {"people": [1, 2]}
+
+
+TRAITS = {"openness": {"mean": 3.4, "sd": 0.8}, "neuroticism": {"mean": 2.6, "sd": 1.0},
+          "risk_taking": {"shares": {"low": 0.25, "medium": 0.5, "high": 0.25}}}
+
+
+def test_trait_targets_reach_the_prompt_the_persona_and_the_index():
+    """#924: seeded trait values per person, in the persona request, the persona text and persona_index."""
+    spec = pp.PersonaSpec.from_dict({"segments": [seg(count=12), seg("Nepal parents", count=8, age_min=40, age_max=55,
+                                                                       entity_type="Parent")],
+                                     "interview": False, "traits": TRAITS})
+    client = FakeClient()
+    ents = pp.generate_personas(client, "m", spec, "How do Nepali families react?", "context")
+    persona_prompts = [p for p in client.prompts if re.search(r"^\d+\. age \d+", p, re.M)]
+    assert persona_prompts and all("personality on a 1-5 scale" in p and "openness" in p for p in persona_prompts)
+    people = [e for e in ents if pp.PERSONA_LABEL in e.labels]
+    assert len(people) == 20
+    assert all("Personality (1-5 scale)" in e.attributes[pp.SYNTHETIC_PROFILE_KEY]["persona"] for e in people)
+    index = pp.persona_index(ents)
+    vals = [r["psych_traits"] for r in index if r["kind"] == "persona"]
+    assert all(1.0 <= v["openness"] <= 5.0 and v["risk_taking"] in ("low", "medium", "high") for v in vals)
+    from app.services import persona_traits as pt
+    chk = pt.check(vals, spec.traits)
+    assert chk["verdict"] == "matches", chk
+
+
+def test_trait_sampling_is_seeded_and_leaves_demographics_alone():
+    base = {"segments": [seg(count=10)], "interview": False}
+    a = pp.PersonaSpec.from_dict({**base, "traits": TRAITS})
+    b = pp.PersonaSpec.from_dict({**base, "traits": TRAITS})
+    off = pp.PersonaSpec.from_dict(base)
+    slots_a = pp.demographic_slots(a.segments[0], random.Random(a.seed), a.diversity)
+    slots_b = pp.demographic_slots(b.segments[0], random.Random(b.seed), b.diversity)
+    slots_off = pp.demographic_slots(off.segments[0], random.Random(off.seed), off.diversity)
+    pp.attach_traits(a, slots_a)
+    pp.attach_traits(b, slots_b)
+    assert pp.attach_traits(off, slots_off) is None and "psych" not in slots_off[0]
+    assert [s["psych"] for s in slots_a] == [s["psych"] for s in slots_b]
+    assert [{k: v for k, v in s.items() if k != "psych"} for s in slots_a] == slots_off
+
+
+def test_trait_spec_validation():
+    with pytest.raises(ValueError):
+        pp.PersonaSpec.from_dict({"segments": [seg()], "traits": {"openness": {"mean": 7, "sd": 1}}})
+    with pytest.raises(ValueError):
+        pp.PersonaSpec.from_dict({"segments": [seg()], "traits": TRAITS,
+                                  "trait_correlations": {"openness~risk_taking": 0.3}})
+    assert pp.PersonaSpec.from_dict({"segments": [seg()]}).traits == {}
