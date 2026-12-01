@@ -270,6 +270,99 @@ class RevenueAndRatio(unittest.TestCase):
         self.assertGreater((a["hi"] - a["lo"]) / 2, naive_half)
 
 
+
+class ReviewFixes(unittest.TestCase):
+    def test_value_only_rows_get_a_value_verdict(self):
+        # per-user rows with a value column and no converted column: conversions are not measured, so the verdict
+        # must come from the value test (B earns clearly more per user), never "No real difference"
+        rng = random.Random(3)
+        rows = [{"variant": v, "value": round(rng.gauss(10 if v == "A" else 13, 2), 2)}
+                for i in range(400) for v in ("A" if i % 2 else "B",)]
+        res = ab.analyze(rows, control="A")
+        self.assertTrue(res["revenue"]["comparisons"]["B"]["significant"])
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        self.assertIn("per user", res["verdict"]["headline"])
+        self.assertNotEqual(res["verdict"]["headline"], "No real difference")
+        self.assertIsNone(res["input"]["conversion_column"])
+        flat = [{"variant": v, "value": 10.0 + (i % 3)} for i in range(60) for v in ("A", "B")]
+        res = ab.analyze(flat, control="A")
+        self.assertEqual(res["verdict"]["decision"], "keep_running")
+        self.assertIn("no conversion verdict", " ".join(res["verdict"]["reasons"]))
+
+    def test_google_ads_customer_id_is_not_a_user_id(self):
+        # a Google Ads export: one account id on every row, campaign arms, impressions and clicks per row
+        rows = [{"Customer ID": "123-456-7890", "Campaign": "x", "Variant": v, "Date": f"2026-11-{d:02d}",
+                 "Impressions": 5000, "Clicks": c} for d in range(1, 8) for v, c in (("A", 100), ("B", 125))]
+        res = ab.analyze(rows)
+        self.assertEqual(res["input"]["kind"], "aggregate")
+        self.assertEqual(res["arms"][0]["n"], 35000)
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        # ids that vary inside an arm are real per-user rows
+        users = [{"variant": v, "user_id": f"{v}{i}", "clicks": i % 3, "impressions": 3 + i % 4}
+                 for i in range(50) for v in ("A", "B")]
+        self.assertEqual(ab.analyze(users)["input"]["kind"], "ratio")
+        # the caller can ask for per-user mode
+        one = [{"variant": "A", "user_id": "u1", "clicks": 3, "impressions": 10},
+               {"variant": "B", "user_id": "u2", "clicks": 4, "impressions": 10},
+               {"variant": "A", "user_id": "u1", "clicks": 2, "impressions": 10},
+               {"variant": "B", "user_id": "u2", "clicks": 1, "impressions": 10}]
+        self.assertEqual(ab.analyze(one)["input"]["kind"], "aggregate")
+        with self.assertRaises(ValueError):          # one user per arm has no spread for a clustered variance
+            ab.analyze(one, per_user=True)
+
+    def test_plan_says_not_detectable(self):
+        p = ab.plan(0.5, n=3, daily_traffic=1)
+        self.assertIsNone(p["at_n"]["mde_abs"])
+        md = ab.render_plan_markdown(p)
+        self.assertIn("no lift is detectable", md)
+        self.assertNotIn(" 0 points", md)
+
+    def test_msprt_does_not_overflow_at_huge_n(self):
+        # 1M per arm, 10% vs 11.6%: z is about 37, which overflowed math.exp
+        res = ab.analyze(agg(("A", 1000000, 100000), ("B", 1000000, 116000)), sequential=True)
+        c = res["comparisons"][0]
+        self.assertGreater(abs(c["z"]), 36)
+        self.assertEqual(c["sequential_p"], 0.0)
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        self.assertEqual(ab.msprt_lambda(0.016, 1e-7, 1e-4), float("inf"))
+        self.assertGreater(ab.msprt_log_lambda(0.016, 1e-7, 1e-4), 1000)
+
+    def test_guardrail_amounts_are_skipped(self):
+        rows = [{"variant": "A", "visitors": 1000, "conversions": 200, "revenue_refunded": 5400.0},
+                {"variant": "B", "visitors": 1000, "conversions": 240, "revenue_refunded": 6100.0}]
+        res = ab.analyze(rows, guardrails=["revenue_refunded:lower"])
+        g = res["guardrails"][0]
+        self.assertTrue(g["skipped"])
+        self.assertFalse(g["harmed"])
+        self.assertIn("per-user rows", g["note"])
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        self.assertIn("per-user rows", ab.render_markdown(res))
+
+    def test_ship_does_not_claim_matching_arms_after_an_srm_warning(self):
+        res = ab.analyze(agg(("A", 5000, 400), ("B", 5300, 600)))
+        self.assertEqual(res["srm"]["status"], "warning")
+        self.assertEqual(res["verdict"]["decision"], "ship")
+        text = " ".join(res["verdict"]["reasons"])
+        self.assertNotIn("match the planned split", text)
+        ok = ab.analyze(agg(("A", 5000, 400), ("B", 5000, 600)))
+        self.assertIn("match the planned split", " ".join(ok["verdict"]["reasons"]))
+
+    def test_explicit_ledger_is_created_where_asked(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        run = os.path.join(d, "runs", "sim_run")
+        os.makedirs(run)
+        with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"marketing": {"split_test": True, "messages_ranked": [
+                {"key": "A", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 38.0},
+                {"key": "B", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 43.5}]}}, f)
+        real = ab.analyze(agg(("A", 1000, 200), ("B", 1000, 240)))
+        ledger = os.path.join(d, "elsewhere", "my_ledger.jsonl")
+        out = ab.score_simulation(run, real, ledger=ledger)
+        self.assertEqual(out["ledger"], os.path.abspath(ledger))
+        self.assertTrue(os.path.isfile(ledger))
+        self.assertFalse(os.path.exists(os.path.join(d, "elsewhere", "abtest_scores.jsonl")))
+
 class FromSimulation(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -367,18 +460,58 @@ class McpTool(unittest.TestCase):
 
     def test_calls(self):
         data = os.path.join(self.d, "r.csv")
+        with open(data, "w", encoding="utf-8") as f:
+            f.write("variant,visitors,conversions\nA,10,1\nB,10,2\n")
         self.mcp.call("ab_test", {"action": "analyze", "data": data, "guardrails": ["refunds"], "correction": "bh",
                                   "sequential": True})
         args = self.calls[-1]
         self.assertEqual(args[:3], ["cli", "abtest", "analyze"])
         self.assertIn("--sequential", args)
-        self.assertEqual(args[args.index("--out") + 1], os.path.join(self.d, "abtest.json"))
+        root = os.path.realpath(os.path.join(self.d, "mirofish_runs"))
+        # data outside mirofish_runs: the result is written inside it, never next to the data
+        self.assertEqual(args[args.index("--out") + 1], os.path.join(root, "abtests", "abtest_r.json"))
+        self.mcp.call("ab_test", {"action": "analyze", "data": data, "run": "sim_run"})
+        self.assertEqual(self.calls[-1][self.calls[-1].index("--out") + 1], os.path.join(root, "sim_run", "abtest.json"))
+        out = os.path.join(root, "sim_run", "mine.json")
+        self.mcp.call("ab_test", {"action": "analyze", "data": data, "out": out})
+        self.assertEqual(self.calls[-1][self.calls[-1].index("--out") + 1], out)
         self.assertEqual(args[args.index("--correction") + 1], "bh")
         self.mcp.call("ab_test", {"action": "plan", "run": "sim_run"})
         self.assertEqual(self.calls[-1][self.calls[-1].index("--run-dir") + 1],
                          os.path.realpath(os.path.join(self.d, "mirofish_runs", "sim_run")))
         self.mcp.call("ab_test", {"action": "plan", "baseline": 0.03, "mde_rel": 0.1})
         self.assertIn("--mde-rel", self.calls[-1])
+
+    def test_writes_stay_inside_mirofish_runs(self):
+        data = os.path.join(self.d, "r.csv")
+        with open(data, "w", encoding="utf-8") as f:
+            f.write("variant,visitors,conversions\nA,10,1\nB,10,2\n")
+        project = os.path.join(self.d, "project")
+        os.makedirs(project)
+        n = len(self.calls)
+        for out in (os.path.join(project, "package.json"), os.path.join(self.d, "mirofish_runs", "..", "x.json"),
+                    "/etc/abtest.json", os.path.join(self.d, "mirofish_runs", "sim_run", "abtest.txt")):
+            with self.assertRaises(ValueError, msg=out):
+                self.mcp.call("ab_test", {"action": "analyze", "data": data, "out": out})
+        link = os.path.join(self.d, "mirofish_runs", "escape")
+        os.symlink(project, link)
+        with self.assertRaises(ValueError):
+            self.mcp.call("ab_test", {"action": "analyze", "data": data, "out": os.path.join(link, "abtest.json")})
+        target = os.path.join(project, "victim.json")
+        open(target, "w").close()
+        os.symlink(target, os.path.join(self.d, "mirofish_runs", "sim_run", "abtest.json"))
+        with self.assertRaises(ValueError):
+            self.mcp.call("ab_test", {"action": "analyze", "data": data, "run": "sim_run"})
+        self.assertEqual(len(self.calls), n)
+
+    def test_reads_must_be_regular_files(self):
+        n = len(self.calls)
+        for bad in (self.d, "/dev/null", os.path.join(self.d, "missing.csv")):
+            with self.assertRaises(ValueError, msg=bad):
+                self.mcp.call("ab_test", {"action": "analyze", "data": bad})
+            with self.assertRaises(ValueError, msg=bad):
+                self.mcp.call("ab_test", {"action": "score", "run": "sim_run", "real": bad})
+        self.assertEqual(len(self.calls), n)
 
     def test_refusals(self):
         with self.assertRaises(ValueError):

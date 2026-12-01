@@ -194,6 +194,88 @@ class CLI(unittest.TestCase):
         self.assertIn("Track record</h2>", page)
         self.assertIn("too few to judge", page)
 
+    def test_dashboard_reads_the_runs_folder_scorecard(self):
+        # `scorecard` writes <runs>/scorecard.json, the parent of each run folder; the dashboard must find it there
+        runs = os.path.join(self.d, "runs")
+        run = os.path.join(runs, "run")
+        shutil.copytree(SAMPLE_RUN, run)
+        p = self.run_cli("scorecard", "--runs", runs, "--ledger", os.path.join(RUNS, "forecast_ledger.jsonl"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(runs, "scorecard.json")))
+        self.assertFalse(os.path.exists(os.path.join(run, "scorecard.json")))
+        import exporter
+        self.assertIn("scorecard", exporter.load_run_dir(run))
+        p = self.run_cli("export", "--run-dir", run, "--out", os.path.join(run, "dashboard.html"))
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(run, "dashboard.html"), encoding="utf-8") as f:
+            self.assertIn("Track record</h2>", f.read())
+
+    def test_a_non_scorecard_file_in_the_runs_folder_is_ignored(self):
+        runs = os.path.join(self.d, "runs")
+        run = os.path.join(runs, "run")
+        shutil.copytree(SAMPLE_RUN, run)
+        with open(os.path.join(runs, "scorecard.json"), "w", encoding="utf-8") as f:
+            json.dump({"not": "a scorecard"}, f)
+        import exporter
+        self.assertNotIn("scorecard", exporter.load_run_dir(run))
+
+
+class McpPaths(unittest.TestCase):
+    """The MCP scorecard tool writes only inside mirofish_runs and reads a ledger only from a regular file."""
+
+    def setUp(self):
+        import importlib.util
+        from unittest import mock
+        path = os.path.abspath(os.path.join(HERE, "..", "..", "..", "plugin", "skills", "market-mirror", "scripts",
+                                            "mcp_server.py"))
+        spec = importlib.util.spec_from_file_location("mcp_server_scorecard", path)
+        self.mcp = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mcp)
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.root = os.path.join(self.d, "mirofish_runs")
+        os.makedirs(os.path.join(self.root, "a_run"))
+        self.calls = []
+
+        def fake_sh(args, timeout=120):
+            if args == ["home"]:
+                return {"ok": True, "stdout": self.d + "\n", "stderr": ""}
+            self.calls.append(args)
+            return {"ok": True, "stdout": json.dumps({"ok": True}), "stderr": ""}
+        p = mock.patch.object(self.mcp, "sh", fake_sh)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_default_and_inside_runs_folder(self):
+        self.mcp.call("scorecard", {})
+        args = self.calls[-1]
+        self.assertEqual(args[args.index("--out") + 1], os.path.join(os.path.realpath(self.root), "scorecard.json"))
+        self.mcp.call("scorecard", {"runs": os.path.join(self.root, "a_run")})
+        self.assertEqual(self.calls[-1][self.calls[-1].index("--runs") + 1],
+                         os.path.realpath(os.path.join(self.root, "a_run")))
+
+    def test_writes_outside_are_refused(self):
+        outside = os.path.join(self.d, "project")
+        os.makedirs(outside)
+        n = len(self.calls)
+        self.assertIn("error", self.mcp.call("scorecard", {"runs": outside}))
+        link = os.path.join(self.root, "escape")
+        os.symlink(outside, link)
+        self.assertIn("error", self.mcp.call("scorecard", {"runs": link}))
+        self.assertIn("error", self.mcp.call("scorecard", {"runs": "relative/runs"}))
+        self.assertEqual(len(self.calls), n)
+
+    def test_ledger_must_be_a_regular_file(self):
+        ledger = os.path.join(self.d, "ledger.jsonl")
+        with open(ledger, "w", encoding="utf-8") as f:
+            f.write("")
+        self.mcp.call("scorecard", {"ledger": ledger})
+        self.assertEqual(self.calls[-1][self.calls[-1].index("--ledger") + 1], os.path.realpath(ledger))
+        n = len(self.calls)
+        for bad in (self.d, "/dev/null", os.path.join(self.d, "missing.jsonl")):
+            self.assertIn("error", self.mcp.call("scorecard", {"ledger": bad}), bad)
+        self.assertEqual(len(self.calls), n)
+
 
 if __name__ == "__main__":
     unittest.main()

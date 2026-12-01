@@ -2285,7 +2285,7 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
             res = ab.analyze(data, control=a.control, split=_split_arg(a.split), metric=a.metric, exposure=a.exposure,
                              guardrails=a.guardrail or [], sequential=a.sequential, seed=a.seed, alpha=a.alpha,
                              power=a.power, tau=a.tau, min_lift=a.min_lift, correction=a.correction,
-                             segment_field=a.segment_field)
+                             segment_field=a.segment_field, per_user=a.per_user)
             paths = ab.save(res, a.out or "abtest.json")
             v = res["verdict"]
             log(f"abtest: {v['headline']} (real data, {len(res['arms'])} variants, control {res['control']})")
@@ -3520,6 +3520,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--guardrail", action="append", help="analyze: a guardrail column; a significant move the wrong way "
                                                        "blocks shipping (refunds:lower / retention:higher; repeatable)")
     s.add_argument("--sequential", action="store_true", help="analyze: always-valid p-values (mSPRT) for peeking")
+    s.add_argument("--per-user", action="store_true", help="analyze: read rows with a user id next to exposure and "
+                                                          "metric columns as per-user ratio rows (default: only when "
+                                                          "the ids vary within an arm)")
     s.add_argument("--tau", type=float, help="analyze: mSPRT mixing SD on the difference (default 10%% of the pooled rate)")
     s.add_argument("--correction", choices=["holm", "bh"], default="holm",
                    help="analyze: multiple-comparison correction across arms and segments (default holm)")
@@ -3537,8 +3540,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--n", type=float, help="plan: fixed people per arm, gives the smallest detectable lift")
     s.add_argument("--run-dir", help="plan / score: a run with a simulated split test")
     s.add_argument("--real", help="score: abtest.json from abtest analyze")
-    s.add_argument("--ledger", help="score: forecast ledger (default mirofish_runs/forecast_ledger.jsonl; "
-                                    "abtest_scores.jsonl next to it when it does not exist)")
+    s.add_argument("--ledger", help="score: ledger to append to, created when missing (default: the runs folder's "
+                                    "forecast_ledger.jsonl, or abtest_scores.jsonl there when it does not exist)")
     s.add_argument("--source", help="score: where the real result comes from")
     s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
     s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "

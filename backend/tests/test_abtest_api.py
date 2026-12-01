@@ -45,3 +45,16 @@ def test_routes_are_in_the_registry(client):
     documented = {(e["method"], e["path"]) for e in ENDPOINTS}
     assert ("POST", "/api/abtest/analyze") in documented
     assert ("POST", "/api/abtest/plan") in documented
+
+
+def test_seed_zero_and_string_booleans(client):
+    rows = [{"variant": "A", "visitors": 1000, "conversions": 200}, {"variant": "B", "visitors": 1000, "conversions": 240}]
+    r = client.post("/api/abtest/analyze", json={"rows": rows, "seed": 0, "sequential": "false"})
+    assert r.status_code == 200, r.get_json()
+    data = r.get_json()["data"]
+    assert data["input"]["seed"] == 0
+    assert data["input"]["sequential"] is False
+    r = client.post("/api/abtest/analyze", json={"rows": rows, "sequential": "true"})
+    assert r.get_json()["data"]["input"]["sequential"] is True
+    assert client.post("/api/abtest/analyze", json={"rows": rows, "sequential": "maybe"}).status_code == 400
+    assert client.post("/api/abtest/analyze", json={"rows": rows, "seed": 1.5}).status_code == 400

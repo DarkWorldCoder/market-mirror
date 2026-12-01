@@ -411,9 +411,15 @@ def srm(counts: Dict[str, float], split: Optional[Sequence[float]] = None) -> Di
 def msprt_lambda(theta: float, v: float, tau2: float) -> float:
     """Mixture likelihood ratio for a difference theta_hat ~ N(theta, V) under a N(0, tau2) mixing prior
     (Johari et al. 2017): sqrt(V / (V + tau2)) * exp(tau2 theta^2 / (2 V (V + tau2)))."""
+    ll = msprt_log_lambda(theta, v, tau2)
+    return math.exp(ll) if ll < 700 else math.inf
+
+
+def msprt_log_lambda(theta: float, v: float, tau2: float) -> float:
+    """log of msprt_lambda, so a huge test (z around 40 or more) does not overflow."""
     if v is None or v <= 0:
-        return 1.0
-    return math.sqrt(v / (v + tau2)) * math.exp(tau2 * theta * theta / (2 * v * (v + tau2)))
+        return 0.0
+    return 0.5 * math.log(v / (v + tau2)) + tau2 * theta * theta / (2 * v * (v + tau2))
 
 
 def prop_look(k1: float, n1: float, k2: float, n2: float) -> Tuple[float, float]:
@@ -439,8 +445,8 @@ def msprt(looks: List[Tuple[float, float]], tau: Optional[float] = None, scale: 
     tau2 = tau * tau
     p, seq = 1.0, []
     for theta, v in looks:
-        lam = msprt_lambda(theta, v, tau2)
-        p = min(p, 1.0 / lam if lam > 0 else 1.0)
+        ll = msprt_log_lambda(theta, v, tau2)
+        p = min(p, 1.0 if ll <= 0 else math.exp(-ll))     # 1 / Lambda in log space: no overflow at huge n
         seq.append(_r(p, 6))
     return {"looks": len(looks), "tau": _r(tau, 6), "p_values": seq, "p_value": seq[-1],
             "method": "mSPRT, normal approximation, N(0, tau^2) mixture (Johari et al. 2017)"}
@@ -566,8 +572,23 @@ def _gkey(km: Dict[str, str], g: str) -> str:
     return gk
 
 
+def _ids_vary(rows: List[Dict[str, Any]], vkey: str, ukey: str) -> bool:
+    """True when some arm holds more than one distinct id: real per-user rows. An account id that is the same on
+    every row of an arm (Google Ads 'Customer ID') is not a user id."""
+    seen: Dict[str, set] = {}
+    for r in rows:
+        arm = str(r.get(vkey) if r.get(vkey) is not None else "").strip()
+        uid = r.get(ukey)
+        if arm and uid not in (None, ""):
+            ids = seen.setdefault(arm, set())
+            ids.add(str(uid).strip())
+            if len(ids) > 1:
+                return True
+    return False
+
+
 def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional[str],
-           guardrails: Sequence[str]) -> Dict[str, Any]:
+           guardrails: Sequence[str], per_user: bool = False) -> Dict[str, Any]:
     if not rows:
         raise ValueError("no rows")
     km = _keymap(rows)
@@ -586,7 +607,8 @@ def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional
     # ratio metric per user: numerator / denominator, or a user id next to exposure + metric columns
     if ("numerator" in km and "denominator" in km) or (ukey and "converted" not in km and
                                                        _pick(km, exposure, EXPOSURE_FIELDS, "exposure") and
-                                                       _pick(km, metric, METRIC_FIELDS, "metric")):
+                                                       _pick(km, metric, METRIC_FIELDS, "metric") and
+                                                       (per_user or _ids_vary(rows, vkey, ukey))):
         nkey = km.get("numerator") if "numerator" in km and not metric else _pick(km, metric, METRIC_FIELDS, "metric")
         ekey = km.get("denominator") if "denominator" in km and not exposure else _pick(km, exposure, EXPOSURE_FIELDS, "exposure")
         val, pre = km.get("value") or km.get("revenue"), km.get("pre_value")
@@ -626,9 +648,9 @@ def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional
                 "numerator": nkey, "denominator": ekey, "has_value": bool(val), "has_pre": bool(pre),
                 "value_field": val, "gspecs": gspecs, "dated": bool(dkey), "clustered_by": ukey or "row"}
 
-    per_user = "converted" in km or (metric is None and exposure is None and "value" in km and
-                                      not any(c in km for c in EXPOSURE_FIELDS))
-    if per_user:
+    user_rows = "converted" in km or (metric is None and exposure is None and "value" in km and
+                                       not any(c in km for c in EXPOSURE_FIELDS))
+    if user_rows:
         ckey = _pick(km, metric if metric and _norm(metric) != "conversions" else None, ("converted",), "conversion")
         val, pre = km.get("value") or km.get("revenue"), km.get("pre_value")
         arms = {}
@@ -652,7 +674,7 @@ def _parse(rows: List[Dict[str, Any]], metric: Optional[str], exposure: Optional
             for g, _ in gspecs:
                 a["g"][g].append(_num(r.get(gkeys[g])) or 0.0)
         return {"kind": "per_user", "order": order, "arms": arms, "metric": ckey or "converted", "exposure": "users",
-                "has_value": bool(val), "has_pre": bool(pre), "value_field": val, "gspecs": gspecs, "dated": bool(dkey)}
+                "has_conversion": ckey is not None, "has_value": bool(val), "has_pre": bool(pre), "value_field": val, "gspecs": gspecs, "dated": bool(dkey)}
 
     ekey = _pick(km, exposure, EXPOSURE_FIELDS, "exposure")
     mkey = _pick(km, metric, METRIC_FIELDS, "metric")
@@ -931,12 +953,13 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
             metric: Optional[str] = None, exposure: Optional[str] = None, guardrails: Sequence[str] = (),
             sequential: bool = False, seed: int = 7, alpha: float = 0.05, power: float = 0.8,
             tau: Optional[float] = None, min_lift: float = MIN_LIFT, correction: str = "holm",
-            segment_field: Optional[str] = None, draws: int = DRAWS) -> Dict[str, Any]:
-    """Analyse a real A/B test. See the module docstring for what each part means."""
+            segment_field: Optional[str] = None, draws: int = DRAWS, per_user: bool = False) -> Dict[str, Any]:
+    """Analyse a real A/B test. See the module docstring for what each part means. per_user=True reads rows with a
+    user id next to exposure and metric columns as per-user ratio rows even when each arm has one id."""
     if correction not in CORRECTIONS:
         raise ValueError(f"correction must be one of {', '.join(CORRECTIONS)}")
     rows = load_rows(data)
-    parsed = _parse(rows, metric, exposure, guardrails)
+    parsed = _parse(rows, metric, exposure, guardrails, per_user)
     order, arms = parsed["order"], parsed["arms"]
     if len(order) < 2:
         raise ValueError(f"need at least two variants, found {len(order)}: {', '.join(order) or 'none'}")
@@ -999,14 +1022,19 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
         "srm": srm_res, "sequential": seq, "revenue": _revenue(parsed, control, variants, alpha),
         "guardrails": _guardrails(parsed, control, variants, alpha)}
     seg = segment_field if segment_field is not None else ("segment" if "segment" in _keymap(rows) else None)
-    out["segments"] = _segments(rows, seg, metric, exposure, control, correction, alpha) if seg else None
+    out["segments"] = (_segments(rows, seg, metric, exposure, control, correction, alpha,
+                                 per_user or parsed["kind"] == "ratio") if seg else None)
+    if parsed["kind"] == "per_user" and not parsed.get("has_conversion"):
+        out["input"]["conversion_column"] = None
+        out["note"] += (" The rows have no conversion column, so the conversion rates shown are not measured; the "
+                        "verdict reads the value per user instead.")
     out["verdict"] = _verdict(out, parsed, alpha, power, min_lift)
     out["does_not_show"] = _does_not_show(out)
     return out
 
 
 def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exposure: Optional[str], control: str,
-              correction: str, alpha: float) -> Dict[str, Any]:
+              correction: str, alpha: float, per_user: bool = False) -> Dict[str, Any]:
     """The main comparison inside each segment, corrected across every segment and arm. Exploratory only."""
     km = _keymap(rows)
     key = km.get(_norm(field))
@@ -1018,7 +1046,7 @@ def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exp
     found, skipped = [], []
     for name, sub in groups.items():
         try:
-            parsed = _parse(sub, metric, exposure, ())
+            parsed = _parse(sub, metric, exposure, (), per_user)
             if control not in parsed["order"] or len(parsed["order"]) < 2:
                 raise ValueError("the control or every variant is missing in this segment")
             arm_rows = {a["variant"]: a for a in _arm_rows(parsed)}
@@ -1081,6 +1109,14 @@ def _guardrails(parsed: Dict[str, Any], control: str, variants: List[str], alpha
             row: Dict[str, Any] = {"metric": g, "variant": nm, "lower_is_better": lower_better}
             if parsed["kind"] == "aggregate":
                 kc, kv = c["g"][g], v["g"][g]
+                if kc > c["n"] or kv > v["n"]:
+                    row.update({"control": None, "variant_value": None, "unit": "% of exposure", "p_value": None,
+                                "skipped": True, "harmed": False,
+                                "note": f"Skipped {g}: its total is larger than the {parsed['exposure']} in an arm, so it is "
+                                        "an amount, not a count of people. Amounts need per-user rows (variant, "
+                                        f"converted, {g}) to be tested."})
+                    out.append(row)
+                    continue
                 _, p = two_prop_z(kc, c["n"], kv, v["n"])
                 pc, pv = kc / c["n"], kv / v["n"]
                 row.update({"control": _r(100 * pc, 4), "variant_value": _r(100 * pv, 4), "unit": "% of exposure",
@@ -1119,6 +1155,8 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
                 "reasons": [res["srm"]["note"]], "ship": None}
     if res["srm"]["status"] == "warning":
         reasons.append(res["srm"]["note"])
+    if parsed["kind"] == "per_user" and not parsed.get("has_conversion"):
+        return _value_verdict(res, reasons, harmed)
     winners = [c for c in comps if c["significant"] and c["direction"] == "better"]
     losers = [c for c in comps if c["significant"] and c["direction"] == "worse"]
     if winners:
@@ -1135,8 +1173,9 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
                        + (f": a lift of {lp['value']:.3g}% ({lp['lo']:.3g}% to {lp['hi']:.3g}%)" if lp["value"] is not None else "")
                        + f", {'always-valid ' if seq else ''}p = {best[p_key]:.4g}"
                        + (" after correction." if len(comps) > 1 else "."))
-        reasons.append("The arm sizes match the planned split" + (" and no guardrail got worse." if res["guardrails"] else "."))
-        return {"decision": "ship", "headline": f"Ship {best['variant']}", "reasons": reasons, "ship": best["variant"]}
+        reasons.append(_clean_line(res))
+        return {"decision": "ship", "headline": f"Ship {best['variant']}", "reasons": [r for r in reasons if r],
+                "ship": best["variant"]}
     if losers and len(losers) == len(comps):
         return {"decision": "keep_control", "headline": f"Keep {control}: the other variant{'s' if len(comps) > 1 else ''} did worse",
                 "reasons": reasons + [f"{c['variant']} came in {abs(c['diff_points']['value']):.3g} points lower "
@@ -1175,6 +1214,53 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
             "reasons": reasons + [f"No variant is significant yet. Detecting {what} with {int(power * 100)}% power needs "
                                   f"about {more:,} more people in each arm (power calculation)."],
             "ship": None, "need_more_per_arm": more}
+
+
+def _clean_line(res: Dict[str, Any]) -> str:
+    """The closing reason of a ship verdict. It says the arm sizes match only when the sample ratio check passed."""
+    if res["srm"]["status"] == "ok":
+        return "The arm sizes match the planned split" + (" and no guardrail got worse." if res["guardrails"] else ".")
+    return "No guardrail got worse." if res["guardrails"] else ""
+
+
+def _value_verdict(res: Dict[str, Any], reasons: List[str], harmed: set) -> Dict[str, Any]:
+    """Verdict for per-user rows with a value column and no conversion column: read the Welch test on value per user
+    (CUPED when a pre-period value exists). Without a value test there is no verdict."""
+    control = res["control"]
+    rev = res.get("revenue") or {}
+    if not rev.get("tested"):
+        return {"decision": "no_verdict", "headline": "No verdict: the rows have no conversion or value column to test",
+                "reasons": reasons + ["Add a converted (0/1) column or a value column per user."], "ship": None}
+    field = rev.get("field") or "value"
+    rows = []
+    for nm, row in rev["comparisons"].items():
+        main = row.get("cuped") or row["raw"]
+        rows.append((nm, main, bool(row.get("significant"))))
+    winners = [(nm, m) for nm, m, sig in rows if sig and (m.get("diff") or 0) > 0]
+    losers = [(nm, m) for nm, m, sig in rows if sig and (m.get("diff") or 0) < 0]
+    how = "Welch t test on " + field + " per user" + (" after CUPED" if (rev.get("cuped") or {}).get("applied") else "")
+    if winners:
+        nm, m = max(winners, key=lambda w: w[1].get("diff") or 0)
+        if nm in harmed:
+            bad = ", ".join(g["metric"] for g in res["guardrails"] if g["harmed"] and g["variant"] == nm)
+            return {"decision": "hold", "headline": f"Don't ship {nm} yet: it wins on {field} per user but hurts {bad}",
+                    "reasons": reasons + [f"{nm} beat {control} on {field} per user (p = {m['p_value']:.4g}), but a "
+                                          "guardrail got significantly worse."], "ship": None}
+        reasons.append(f"{nm} averaged {m['mean_variant']:.4g} {field} per user against {m['mean_control']:.4g} for "
+                       f"{control}: a difference of {m['diff']:.4g} ({m['lo']:.4g} to {m['hi']:.4g}), p = "
+                       f"{m['p_value']:.4g} ({how}). There is no conversion column, so this verdict reads {field} only.")
+        reasons.append(_clean_line(res))
+        return {"decision": "ship", "headline": f"Ship {nm} (on {field} per user)", "reasons": [r for r in reasons if r],
+                "ship": nm}
+    if losers and len(losers) == len(rows):
+        return {"decision": "keep_control", "headline": f"Keep {control}: {field} per user was lower under the other "
+                                                        f"variant{'s' if len(rows) > 1 else ''}",
+                "reasons": reasons + [f"{nm} averaged {abs(m['diff']):.4g} less {field} per user (p = {m['p_value']:.4g})."
+                                      for nm, m in losers], "ship": None}
+    return {"decision": "keep_running", "headline": f"Keep running: no significant difference in {field} per user yet",
+            "reasons": reasons + [f"No variant differs significantly on {field} per user ({how}). There is no "
+                                  "conversion column, so no conversion verdict is given."],
+            "ship": None, "need_more_per_arm": None}
 
 
 def _arm(res: Dict[str, Any], name: str) -> Dict[str, Any]:
@@ -1440,9 +1526,12 @@ def _append_score(run_dir: str, out: Dict[str, Any], real_result: Dict[str, Any]
                   source: str) -> str:
     fl = _cli("forecast_ledger")
     root = os.path.dirname(os.path.abspath(run_dir))
-    path = ledger or os.path.join(root, "forecast_ledger.jsonl")
-    if not os.path.exists(path):
-        path = os.path.join(os.path.dirname(os.path.abspath(path)), "abtest_scores.jsonl")
+    if ledger:                       # an explicit ledger is used as given, created when it does not exist yet
+        path = ledger
+    else:
+        path = os.path.join(root, "forecast_ledger.jsonl")
+        if not os.path.exists(path):
+            path = os.path.join(root, "abtest_scores.jsonl")
     lock_sha = None
     lp = os.path.join(run_dir, "forecast_lock.json")
     if os.path.isfile(lp):
@@ -1519,6 +1608,9 @@ def render_markdown(res: Dict[str, Any]) -> str:
         else:
             L.append(f"- Revenue: {rev['note']}")
     for g in res["guardrails"]:
+        if g.get("skipped"):
+            L.append(f"- Guardrail {g['metric']} ({g['variant']}): {g['note']}")
+            continue
         L.append(f"- Guardrail {g['metric']} ({g['variant']}): {_f(g['control'], 4)} vs {_f(g['variant_value'], 4)} "
                  f"{g['unit']}, p = {_f(g['p_value'], 4)}. {g['note']}")
     seg = res.get("segments")
@@ -1557,11 +1649,17 @@ def render_plan_markdown(p: Dict[str, Any]) -> str:
         L.append(f"To detect {_f(100 * p['mde_abs'])} points ({_f(100 * p['mde_rel'])}% relative): {p['n_per_arm']:,} "
                  f"per arm, {p['total']:,} in total" + (f", about {p['days']} days." if "days" in p else "."))
     if p.get("at_n"):
-        L.append(f"With {p['at_n']['n_per_arm']:,} per arm the smallest detectable lift is "
-                 f"{_f(100 * (p['at_n']['mde_abs'] or 0))} points.")
+        m = p["at_n"]["mde_abs"]
+        L.append(f"With {p['at_n']['n_per_arm']:,} per arm the smallest detectable lift is {_f(100 * m)} points."
+                 if m else f"With {p['at_n']['n_per_arm']:,} per arm no lift is detectable at this power: there is "
+                           "not enough traffic.")
     for d in p.get("mde_by_duration") or []:
-        L.append(f"After {d['days']} days ({d['n_per_arm']:,} per arm): smallest detectable lift "
-                 f"{_f(100 * (d['mde_abs'] or 0))} points ({_f(100 * (d['mde_rel'] or 0))}% relative).")
+        if d["mde_abs"]:
+            L.append(f"After {d['days']} days ({d['n_per_arm']:,} per arm): smallest detectable lift "
+                     f"{_f(100 * d['mde_abs'])} points ({_f(100 * (d['mde_rel'] or 0))}% relative).")
+        else:
+            L.append(f"After {d['days']} days ({d['n_per_arm']:,} per arm): no lift is detectable at this power "
+                     "with this traffic.")
     return "\n".join(L) + "\n"
 
 

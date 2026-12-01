@@ -172,6 +172,19 @@ def behavior_states(bundle: Dict[str, Any], scope: str = "default") -> Dict[str,
     return {str(k): v for k, v in chosen.items() if isinstance(v, dict)}
 
 
+def _runs_scorecard(run_dir: str) -> Optional[Dict[str, Any]]:
+    """<runs>/scorecard.json next to the run folder, when it is a scorecard (has per-type results)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(run_dir)), "scorecard.json")
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            sc = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    return sc if isinstance(sc, dict) and isinstance(sc.get("types"), dict) else None
+
+
 def load_run_dir(run_dir: str) -> Dict[str, Any]:
     bundle: Dict[str, Any] = {}
     copy_behavior_state(run_dir)
@@ -184,6 +197,10 @@ def load_run_dir(run_dir: str) -> Dict[str, Any]:
                 bundle[name] = json.load(f)
         except (OSError, json.JSONDecodeError):
             continue
+    if "scorecard" not in bundle:          # `scorecard` writes to the runs folder, the parent of the run
+        sc = _runs_scorecard(run_dir)
+        if sc is not None:
+            bundle["scorecard"] = sc
     # Normalise shapes
     for key, inner in [
         ("profiles_twitter", "profiles"), ("profiles_reddit", "profiles"),

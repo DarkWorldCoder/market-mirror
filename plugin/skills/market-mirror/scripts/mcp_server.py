@@ -158,6 +158,57 @@ def _contained_run(run: Any) -> str:
     return path
 
 
+def _inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _contained_write(path: Any, suffix: str = ".json") -> str:
+    """A file the server may write: an absolute path that resolves (links followed) to a place inside mirofish_runs,
+    with the given suffix, and not itself a link. Its .md sibling must not be a link either."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError("an output path must be absolute")
+    path = path.strip()
+    if not path.endswith(suffix):
+        raise ValueError(f"an output path must end in {suffix}")
+    root = os.path.realpath(_runs_root())
+    parent = os.path.realpath(os.path.dirname(path))
+    if not _inside(parent, root):
+        raise ValueError(f"outputs are written inside {root} only: {path!r}")
+    target = os.path.join(parent, os.path.basename(path))
+    for p in (target, os.path.splitext(target)[0] + ".md"):
+        if os.path.islink(p):
+            raise ValueError(f"refusing to write through a link: {p!r}")
+    return target
+
+
+def _contained_dir(path: Any) -> str:
+    """A folder the server may write into: mirofish_runs itself or a folder inside it (links resolved)."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError("a folder path must be absolute")
+    root = os.path.realpath(_runs_root())
+    real = os.path.realpath(path.strip())
+    if not _inside(real, root):
+        raise ValueError(f"only mirofish_runs ({root}) or a folder inside it: {path!r}")
+    if not os.path.isdir(real):
+        raise ValueError(f"no folder at {path!r}")
+    return real
+
+
+def _regular_file(path: Any, what: str) -> str:
+    """An absolute path to an existing regular file (links followed); folders, devices and pipes are refused."""
+    if not isinstance(path, str) or not path.strip() or not os.path.isabs(path.strip()):
+        raise ValueError(f"{what} must be an absolute path")
+    real = os.path.realpath(path.strip())
+    try:
+        st = os.stat(real)
+    except OSError:
+        raise ValueError(f"{what} not found: {path!r}")
+    import stat as _stat
+    if not _stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{what} must be a regular file: {path!r}")
+    return real
+
+
 def results(run: str) -> Dict[str, Any]:
     try:
         run_dir = _contained_run(run)
@@ -1374,8 +1425,18 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if action == "analyze":
             if not a.get("data"):
                 raise ValueError("analyze needs data: the absolute path of the results CSV or JSON")
-            out = a.get("out") or os.path.join(run_dir or os.path.dirname(str(a["data"])), "abtest.json")
-            args += ["--data", str(a["data"]), "--out", str(out)]
+            data = _regular_file(a["data"], "data")              # reads may sit outside mirofish_runs
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif run_dir:
+                out = _contained_write(os.path.join(run_dir, "abtest.json"))
+            elif _inside(os.path.dirname(data), os.path.realpath(_runs_root())):
+                out = _contained_write(os.path.join(os.path.dirname(data), "abtest.json"))
+            else:                                                 # data outside: the result lands in mirofish_runs
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(data))[0])[:60] or "data"
+                os.makedirs(os.path.join(_runs_root(), "abtests"), exist_ok=True)
+                out = _contained_write(os.path.join(_runs_root(), "abtests", f"abtest_{stem}.json"))
+            args += ["--data", data, "--out", out]
             for g in a.get("guardrails") or []:
                 args += ["--guardrail", str(g)]
             if a.get("sequential"):
@@ -1394,17 +1455,24 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         else:
             if not run_dir or not a.get("real"):
                 raise ValueError("score needs run and real (absolute path of abtest.json)")
-            args += ["--run-dir", run_dir, "--real", str(a["real"])]
+            args += ["--run-dir", run_dir, "--real", _regular_file(a["real"], "real")]
             if a.get("control"):
                 args += ["--control", str(a["control"])]
         return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
-        runs = os.path.realpath(str(a.get("runs") or _runs_root()))
-        if not os.path.isdir(runs):
-            return {"error": f"no runs folder at {runs}"}
-        args = ["cli", "scorecard", "--runs", runs]          # scorecard.json/.md land inside the runs folder
-        if a.get("ledger"):
-            args += ["--ledger", str(a["ledger"])]
+        try:
+            if a.get("runs"):
+                runs = _contained_dir(str(a["runs"]))         # scorecard.json/.md are written here
+            else:
+                runs = os.path.realpath(_runs_root())
+                if not os.path.isdir(runs):
+                    return {"error": f"no runs folder at {runs}"}
+            ledger = _regular_file(a["ledger"], "ledger") if a.get("ledger") else None
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
+        if ledger:
+            args += ["--ledger", ledger]
         return _cli_result(sh(args, timeout=300))
     if name == "triage":
         try:

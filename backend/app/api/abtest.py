@@ -1,7 +1,7 @@
 """Real A/B test analysis and planning (app/services/abtest.py). Synchronous, stdlib only, no model calls.
 
     POST /api/abtest/analyze   {rows: [...], control?, split?, metric?, exposure?, guardrails?, sequential?, seed?,
-                                correction?, segment_field?, min_lift?, alpha?, power?, tau?}
+                                correction?, segment_field?, min_lift?, alpha?, power?, tau?, per_user?}
     POST /api/abtest/plan      {baseline, mde_abs? | mde_rel?, alpha?, power?, arms?, daily_traffic?, n?}
 
 Rows come in the request body; these routes never read files. Planning from a run's simulated split test is in the
@@ -32,6 +32,36 @@ def _float(data, key, default=None, lo=None, hi=None):
     return x
 
 
+def _bool(data, key):
+    """JSON true/false, 1/0, or the strings 'true'/'false', 'yes'/'no', '1'/'0'. Anything else is an error."""
+    v = data.get(key)
+    if v in (None, ""):
+        return False
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)) and v in (0, 1):
+        return bool(v)
+    s = str(v).strip().lower()
+    if s in ("true", "yes", "1", "on"):
+        return True
+    if s in ("false", "no", "0", "off"):
+        return False
+    raise ValueError(f"{key} must be true or false")
+
+
+def _int(data, key, default):
+    """An integer; 0 stays 0 (only a missing or empty value takes the default)."""
+    v = data.get(key)
+    if v is None or v == "":
+        return default
+    if isinstance(v, bool):
+        raise ValueError(f"{key} must be an integer")
+    x = float(v)
+    if not x.is_integer():
+        raise ValueError(f"{key} must be an integer")
+    return int(x)
+
+
 @abtest_bp.route("/analyze", methods=["POST"])
 def analyze():
     data = request.get_json(silent=True) or {}
@@ -49,7 +79,8 @@ def analyze():
             guards = [guards]
         out = abtest.analyze(rows, control=data.get("control"), split=split, metric=data.get("metric"),
                              exposure=data.get("exposure"), guardrails=[str(g) for g in guards],
-                             sequential=bool(data.get("sequential")), seed=int(data.get("seed") or 7),
+                             sequential=_bool(data, "sequential"), seed=_int(data, "seed", 7),
+                             per_user=_bool(data, "per_user"),
                              alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
                              tau=_float(data, "tau", None, 0.0, 1e6), min_lift=_float(data, "min_lift", abtest.MIN_LIFT, 0.0, 10.0),
                              correction=str(data.get("correction") or "holm"),
@@ -71,7 +102,7 @@ def plan():
             raise ValueError("baseline is required (0.03 = 3%)")
         out = abtest.plan(float(data["baseline"]), mde_abs=_float(data, "mde_abs"), mde_rel=_float(data, "mde_rel"),
                           alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
-                          arms=int(data.get("arms") or 2), daily_traffic=_float(data, "daily_traffic", None, 0.0),
+                          arms=_int(data, "arms", 2), daily_traffic=_float(data, "daily_traffic", None, 0.0),
                           n=_float(data, "n", None, 0.0))
         out["markdown"] = abtest.render_plan_markdown(out)
         return jsonify({"success": True, "data": out})
