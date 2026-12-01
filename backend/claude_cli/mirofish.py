@@ -1575,6 +1575,10 @@ def cmd_website_test(c: Client, a) -> Any:
 
 
 def cmd_panel(c: Client, a) -> Any:
+    if getattr(a, "action", None):
+        return _panel_bridge(a)
+    if not a.simulation:
+        raise CLIError("panel needs --simulation (the analyst panel), or export / import for a real human panel")
     out_dir = _run_dir_for(a)
     try:
         res = market_cli.panel(c, a.simulation, out_dir, log, a.analysts, read_text_arg(a.brief) or "",
@@ -1582,6 +1586,27 @@ def cmd_panel(c: Client, a) -> Any:
     except (ValueError, RuntimeError, OSError) as e:
         raise CLIError(str(e))
     return _reexport(c, a, out_dir, res)
+
+
+def _panel_bridge(a) -> Any:
+    """Hybrid human panel, export and import only: the run's real-check questions as a Qualtrics TXT or generic CSV
+    survey, and the panel's answers validated into real_answers.csv for calibrate. No connectors, no spend."""
+    import panel_bridge as pb
+    if not a.run_dir or not os.path.isdir(a.run_dir):
+        raise CLIError(f"panel {a.action}: --run-dir must be a run folder")
+    try:
+        if a.action == "export":
+            res = pb.export(a.run_dir, a.format or "qualtrics", a.out)
+            log(f"panel: wrote {res['questions']} real-check questions to {res['survey']}")
+            return res
+        if not a.answers:
+            raise ValueError("panel import needs --answers answers.csv")
+        mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+        res = pb.import_answers(a.run_dir, a.answers, mapping, a.out)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"panel {a.action}: {e}")
+    log(f"panel: kept {res['kept']} of {res['rows_read']} real answers; next: {res['calibrate_command']}")
+    return res
 
 
 def cmd_ads_import(c: Optional[Client], a) -> Any:
@@ -3588,8 +3613,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--loop-limit", type=int, help="stop before this repeated action on equivalent state, 2–10; default 3")
     s.add_argument("--out", help="export folder; default a separate website run")
 
-    s = sub.add_parser("panel", help="independent, anonymized analyst panel over posts, comments, feed test and survey")
-    s.add_argument("--simulation", required=True)
+    s = sub.add_parser("panel", help="independent, anonymized analyst panel over posts, comments, feed test and survey; "
+                                     "`panel export|import` fields the run's real-check questions with a human panel")
+    s.add_argument("action", nargs="?", choices=["export", "import"],
+                   help="human panel: export the real-check questions as a survey file, or import the answers "
+                        "(no connectors, no spend); leave out for the simulated analyst panel")
+    s.add_argument("--simulation", help="analyst panel: the simulation")
+    s.add_argument("--format", choices=["qualtrics", "csv"], help="export: Qualtrics TXT (Advanced format, default) "
+                                                                  "or a generic CSV of questions")
+    s.add_argument("--answers", help="import: the provider's answer CSV (a Qualtrics export or one row per person)")
+    s.add_argument("--map", action="append", help="import: column=answer column when the names differ (y=Q1)")
+    s.add_argument("--out", help="export: survey file (default <run>/panel_survey.txt|csv); import: default "
+                                 "<run>/real_answers.csv")
     s.add_argument("--analysts", type=int, default=5, help="2-9 analysts, each with a different lens")
     s.add_argument("--brief", help="what you want to decide (text or @file)")
     s.add_argument("--run-dir", help="default mirofish_runs/<simulation>")
@@ -4367,7 +4402,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
+        offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

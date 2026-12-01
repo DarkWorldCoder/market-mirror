@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "scorecard", "triage", "library", "norms", "bass", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -180,7 +180,7 @@ PHASE_TOOLS: Dict[str, tuple] = {
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
              "bass", "mmm", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "scorecard", "triage", "library", "norms", "bass", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "cli"),
 }
 
 LABELS = {
@@ -199,6 +199,7 @@ LABELS = {
     "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
     "library": "Searching the experiment library", "norms": "Comparing with category norms",
     "bass": "Fitting a launch curve (simulated)", "mmm": "Working with your MMM (priors, curves, budget)",
+    "human_panel": "Preparing the real-people check",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -287,6 +288,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         argv = args.get("args") if isinstance(args.get("args"), list) else []
         if argv and str(argv[0]) == "experiment-sync":
             bump(OUTSIDE, OUTSIDE_NOTES["experiment_sync"])
+        elif argv and str(argv[0]) == "panel" and len(argv) > 1 and str(argv[1]) in ("export", "import"):
+            pass                                  # human panel export / import: files only, no model call
         elif not argv or str(argv[0]) not in FREE_CLI:
             bump(SPEND)
     return {"cost": cost, "notes": notes}

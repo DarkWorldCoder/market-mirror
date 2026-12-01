@@ -919,6 +919,24 @@ TOOLS = [
          "total": {"type": "number", "description": "budget: total budget per period"},
          "step": {"type": "number"}},
          "required": ["action"]}},
+    {"name": "human_panel", "description": (
+        "Hybrid human panel, export and import only (offline, no connectors, no spend). action=export writes the run's "
+        "real-check questions (the few that decided its verdict, from real_check.md / real_check.csv) as a survey "
+        "file a panel provider can import: Qualtrics TXT in the Advanced format (default) or a generic CSV of "
+        "questions, plus short audience, country, gender and age questions; the simulated answers are never in it. "
+        "Fielding and paying happen in the provider's own tool. action=import reads the provider's answer CSV "
+        "(absolute path; a Qualtrics export or one row per person), drops previews, unfinished and duplicate "
+        "responses, checks answers against the choices, removes contact details from free text, writes "
+        "real_answers.csv, panel_import.json and panel_import.md into the run and returns the exact calibrate "
+        "command. Call the imported answers real."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["export", "import"]},
+         "run": {"type": "string", "description": "run name under mirofish_runs (or its absolute path)"},
+         "format": {"type": "string", "enum": ["qualtrics", "csv"]},
+         "answers": {"type": "string", "description": "import: absolute path of the answer CSV"},
+         "map": {"type": "array", "items": {"type": "string"},
+                 "description": "import: column=answer column when the names differ, e.g. y=Q1"}},
+         "required": ["action", "run"]}},
     {"name": "scorecard", "description": (
         "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
         "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
@@ -1640,6 +1658,34 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             else:
                 raise ValueError("action must be export_priors, import_curves or budget")
         except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+        return _cli_result(sh(args, timeout=300))
+    if name == "human_panel":
+        action = a.get("action")
+        try:
+            if action not in ("export", "import"):
+                raise ValueError("action must be export or import")
+            run_dir = _contained_run(a.get("run"))
+            args = ["cli", "panel", action, "--run-dir", run_dir]
+            if action == "export":
+                fmt = a.get("format") or "qualtrics"
+                if fmt not in ("qualtrics", "csv"):
+                    raise ValueError("format must be qualtrics or csv")
+                out = _contained_write(os.path.join(run_dir, "panel_survey.txt" if fmt == "qualtrics"
+                                                    else "panel_survey.csv"), suffix=".txt" if fmt == "qualtrics"
+                                       else ".csv")
+                _contained_write(os.path.join(run_dir, "panel_export.json"))   # the manifest written beside it
+                args += ["--format", fmt, "--out", out]
+            else:
+                answers = _regular_file(a.get("answers"), "answers")
+                out = _contained_write(os.path.join(run_dir, "real_answers.csv"), suffix=".csv")
+                _contained_write(os.path.join(run_dir, "panel_import.json"))
+                args += ["--answers", answers, "--out", out]
+                for m in a.get("map") or []:
+                    if "=" not in str(m):
+                        raise ValueError("map entries look like y=Q1")
+                    args += ["--map", str(m)[:200]]
+        except ValueError as e:
             return {"error": str(e)}
         return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
