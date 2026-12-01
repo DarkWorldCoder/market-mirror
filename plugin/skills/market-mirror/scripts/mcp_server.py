@@ -756,6 +756,28 @@ TOOLS = [
                                                       "context": {"type": "string"}, "segment_field": {"type": "string"},
                                                       "id_field": {"type": "string"}, "text_field": {"type": "string"},
                                                       "segment": {"type": "string"}, "max_people": {"type": "integer"}}}},
+    {"name": "twins", "description": (
+        "One simulated twin per real customer, with held-out accuracy (twin mode of intake). Give a survey or CRM export "
+        "with one row per person (absolute path: CSV, TSV, JSON or JSONL). Hold back some questions (holdout_questions, "
+        "e.g. ['Q3', 'Q7'], or a random share with holdout, e.g. 0.3): each row becomes one persona grounded only in "
+        "that person's other answers, and the twin answers the held-back questions. The held-back answers never go to "
+        "the model. Reports per person and overall: exact match for choices, mean absolute error for scales, a 95% "
+        "bootstrap interval over people, the n, the real-majority baseline and every miss; with simulation_id, plain "
+        "personas from that run answer the same questions for comparison. Writes twins.json, twins.md, "
+        "twins_split.json and a persona spec with the twins (real_profiles) inside mirofish_runs. Contact details are "
+        "removed first. Model calls: one per twin (and per plain persona). Use customer data only with the owner's "
+        "permission. Background job."),
+     "inputSchema": {"type": "object", "properties": {
+         "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
+         "holdout_questions": {"type": "array", "items": {"type": "string"}},
+         "holdout": {"type": "number", "description": "share of scorable questions to hold out at random (0-1)"},
+         "seed": {"type": "integer"}, "id_field": {"type": "string"}, "segment_field": {"type": "string"},
+         "max_people": {"type": "integer"},
+         "simulation_id": {"type": "string", "description": "a prepared run whose plain personas answer too"},
+         "plain_people": {"type": "integer"}, "segment": {"type": "string"},
+         "base": {"type": "string", "description": "persona spec to start from (absolute path)"},
+         "out": {"type": "string", "description": "persona spec to write (absolute .json inside mirofish_runs)"}},
+         "required": ["files"]}},
     {"name": "ask_buyers", "description": (
         "Talk to the simulated buyers after a run, no live simulation needed. action 'ask': one person (agent_id from "
         "results/profiles) answers a message, with optional history. action 'focus_group': 2-8 saved people (taken in turn "
@@ -1540,6 +1562,44 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if a.get("max_people"):
             args += ["--max-people", str(int(a["max_people"]))]
         return job(args, "intake")
+    if name == "twins":
+        files = a.get("files")
+        if isinstance(files, str):
+            files = [files]
+        if not isinstance(files, list) or not files or len(files) > 5:
+            return {"error": "files must list 1 to 5 absolute export paths"}
+        if not a.get("holdout_questions") and a.get("holdout") is None:
+            return {"error": "give holdout_questions (e.g. ['Q3', 'Q7']) or holdout (a share, e.g. 0.3)"}
+        try:
+            paths = [_regular_file(f, "files") for f in files]          # reads may sit outside mirofish_runs
+            base = _regular_file(a["base"], "base") if a.get("base") else None
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(paths[0]))[0])[:60] or "twins"
+                os.makedirs(os.path.join(_runs_root(), "twins", stem), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "twins", stem)), "personas.json"))
+            for sibling in ("twins.json", "twins_split.json"):
+                _contained_write(os.path.join(os.path.dirname(out), sibling))
+            holdout = float(a["holdout"]) if a.get("holdout") is not None else None
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+        args = ["cli", "intake", "--twins", "--files", *paths, "--out", out]
+        if a.get("holdout_questions"):
+            args += ["--holdout-questions", ",".join(str(q) for q in a["holdout_questions"])]
+        if holdout is not None:
+            args += ["--holdout", str(holdout)]
+        if base:
+            args += ["--base", base]
+        for k in ("id_field", "segment_field", "segment"):
+            if a.get(k):
+                args += ["--" + k.replace("_", "-"), str(a[k])]
+        for k in ("seed", "max_people", "plain_people"):
+            if a.get(k) is not None:
+                args += ["--" + k.replace("_", "-"), str(int(a[k]))]
+        if a.get("simulation_id"):
+            args += ["--simulation", str(a["simulation_id"])]
+        return job(args, "twins")
     if name == "push_context":
         args = ["cli", "context", "--simulation", a["simulation_id"], "--text", a["text"]]
         if a.get("round") is not None:
@@ -2001,7 +2061,7 @@ RELATED_TASK = "io.modelcontextprotocol/related-task"
 # A listed tool may still answer synchronously (ask_buyers action "ask", a declined spend): call_tool returns
 # the plain result when no job_id comes back, so task clients get no task for those calls.
 LONG_TOOLS = {"market_test", "study", "run_test", "pitch", "email_test", "website_test", "ad_patterns", "quickstart",
-              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers", "page_test"}
+              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers", "page_test", "twins"}
 TASK_TTL_MS, TASK_MAX_TTL_MS, POLL_MS = 24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 5000
 ELICIT_TIMEOUT = _env_float("MARKET_MIRROR_ELICIT_TIMEOUT", 600)
 SERVER_INFO = {"name": "market-mirror", "version": "0.5.0"}

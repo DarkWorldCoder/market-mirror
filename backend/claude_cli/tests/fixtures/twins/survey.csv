@@ -1,0 +1,13 @@
+respondent_id,email,name,segment,country,age,Q1 How often do you work out?,Q2 What is your main goal?,Q3 How likely are you to recommend the app? [0-10],Q4 Is the price fair? [1-5],Q5 Anything else?
+R100,person0@example.com,Alex Sample0,Students,Kenya,22,Daily,Lose weight,9,4,"I train daily and my email is person0@example.com, call me on +91 98765 43210"
+R101,person1@example.com,Alex Sample1,Nurses,India,23,Weekly,Lose weight,8,3,"I train weekly and my email is person1@example.com, call me on +91 98765 43210"
+R102,person2@example.com,Alex Sample2,Students,India,24,Rarely,Get stronger,3,2,"I train rarely and my email is person2@example.com, call me on +91 98765 43210"
+R103,person3@example.com,Alex Sample3,Nurses,Kenya,25,Daily,Get stronger,10,4,"I train daily and my email is person3@example.com, call me on +91 98765 43210"
+R104,person4@example.com,Alex Sample4,Students,India,26,Weekly,Feel less stressed,7,3,"I train weekly and my email is person4@example.com, call me on +91 98765 43210"
+R105,person5@example.com,Alex Sample5,Nurses,India,27,Rarely,Feel less stressed,4,2,"I train rarely and my email is person5@example.com, call me on +91 98765 43210"
+R106,person6@example.com,Alex Sample6,Students,Kenya,28,Daily,Lose weight,9,4,"I train daily and my email is person6@example.com, call me on +91 98765 43210"
+R107,person7@example.com,Alex Sample7,Nurses,India,29,Weekly,Lose weight,8,3,"I train weekly and my email is person7@example.com, call me on +91 98765 43210"
+R108,person8@example.com,Alex Sample8,Students,India,30,Rarely,Get stronger,3,2,"I train rarely and my email is person8@example.com, call me on +91 98765 43210"
+R109,person9@example.com,Alex Sample9,Nurses,Kenya,31,Daily,Get stronger,10,4,"I train daily and my email is person9@example.com, call me on +91 98765 43210"
+R110,person10@example.com,Alex Sample10,Students,India,32,Weekly,Feel less stressed,7,3,"I train weekly and my email is person10@example.com, call me on +91 98765 43210"
+R111,person11@example.com,Alex Sample11,Nurses,India,33,Rarely,Feel less stressed,4,2,"I train rarely and my email is person11@example.com, call me on +91 98765 43210"

@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -174,13 +174,13 @@ ALWAYS = ("list_runs", "job_status", "ask_user", "switch_phase", "open_view")
 PHASE_TOOLS: Dict[str, tuple] = {
     "setup": ("doctor", "provider_setup", "understand", "quickstart", "research", "browse_page", "ads_import",
               "actuals_import", "campaign_plan", "library"),
-    "audience": ("design_audience", "analytics_audience", "intake", "real_split", "market_test", "understand",
+    "audience": ("design_audience", "analytics_audience", "intake", "twins", "real_split", "market_test", "understand",
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
              "bass", "mmm", "geo_holdout", "creative_metrics", "page_test", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "twins", "cli"),
 }
 
 LABELS = {
@@ -204,6 +204,7 @@ LABELS = {
     "calibrate_regression": "Calibrating coefficients with real answers",
     "creative_metrics": "Reading real creative metrics",
     "page_test": "Running the page test (simulated)",
+    "twins": "Building one twin per real customer",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -269,6 +270,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         bump(OUTSIDE, OUTSIDE_NOTES["understand"])
     if name == "intake" and (args.get("engine") or "llm") != "supplied":
         bump(SPEND)
+    if name == "twins":
+        bump(SPEND)        # one model call per twin, and per plain persona when a run is given
     if name == "ad_patterns":
         engine = args.get("engine") or "auto"
         if engine == "jev":
@@ -382,6 +385,10 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
     if name == "page_test":
         n = int(a.get("people") or 0) or p
         return {"page_test": n} if n else {}
+    if name == "twins":
+        twins = int(a.get("max_people") or 0) or p
+        plain = int(a.get("plain_people") or 30) if a.get("simulation_id") else 0
+        return {k: v for k, v in (("twins", twins), ("plain_personas", plain)) if v}
     if name == "ad_patterns":
         n = len(a.get("rows") or []) or int(a.get("max_ads") or 0)
         return {"labels": math.ceil(n / 5)} if n else {}

@@ -2806,6 +2806,13 @@ def cmd_intake(c: Optional[Client], a) -> Any:
             rows = rows.get("rows") or rows.get("data") or [rows]
         if rows is not None and not isinstance(rows, list):
             raise ValueError("--rows must be a JSON list of rows (or @file with one)")
+        if a.twins or a.holdout_questions or a.holdout is not None:
+            if a.engine == "supplied":
+                raise ValueError("intake --twins: the twins answer through the model, so --engine supplied does not apply")
+            held = [q for part in (a.holdout_questions or []) for q in str(part).split(",") if q.strip()]
+            return market_cli.intake_twins(c, log, a.files, rows, a.out, a.base, held or None, a.holdout, a.seed,
+                                           a.id_field or "", a.segment_field or "", a.max_people, a.simulation or "",
+                                           a.plain_people if a.simulation else 0, a.segment or "", a.replace)
         context = read_text_arg(a.context) if a.context else ""
         return market_cli.intake(c, log, a.files, rows, a.out, a.base, a.engine, context, a.id_field or "",
                                  a.segment_field or "", a.text_field or "", a.segment or "", a.max_people, a.replace)
@@ -4162,6 +4169,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--segment", help="segment label for rows without one")
     s.add_argument("--max-people", type=int, default=200)
     s.add_argument("--replace", action="store_true", help="replace earlier intake records in the spec instead of adding")
+    s.add_argument("--twins", action="store_true", help="twin mode: one simulated twin per real respondent row, grounded "
+                                                        "only in that row's other answers; scores them on held-out questions "
+                                                        "(writes twins.json, twins.md, twins_split.json)")
+    s.add_argument("--holdout-questions", nargs="+", help="twins: questions to hold out, e.g. Q3,Q7 (column names or their "
+                                                          "leading label)")
+    s.add_argument("--holdout", type=float, help="twins: share of the scorable questions to hold out at random, e.g. 0.3")
+    s.add_argument("--seed", type=int, default=7, help="twins: seed for the random hold-out and the bootstrap")
+    s.add_argument("--simulation", help="twins: a prepared simulation whose plain personas answer the same questions, "
+                                        "for comparison")
+    s.add_argument("--plain-people", type=int, default=30, help="twins: how many plain personas to ask (with --simulation)")
 
     s = sub.add_parser("analytics-audience", help="build the simulated audience from your Google Analytics 4 or PostHog data: "
                                                   "segments sized by share of users (country or channel) and age/gender "

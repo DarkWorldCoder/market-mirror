@@ -903,6 +903,77 @@ def intake(c, log, files: Optional[List[str]] = None, rows: Optional[List[Dict[s
 
 
 
+def intake_twins(c, log, files: Optional[List[str]] = None, rows: Optional[List[Dict[str, Any]]] = None,
+                 out: Optional[str] = None, base: Optional[str] = None, holdout_questions: Optional[List[str]] = None,
+                 holdout: Optional[float] = None, seed: int = 7, id_field: str = "", segment_field: str = "",
+                 max_people: int = 200, simulation_id: str = "", plain_people: int = 0, segment: str = "",
+                 replace: bool = False) -> Dict[str, Any]:
+    """Twin mode of intake: one simulated twin per real respondent row, grounded only in that row's kept answers,
+    asked the held-out questions; per-person and overall accuracy -> twins.json, twins.md and twins_split.json next
+    to the persona spec, and the twins added to it as real_profiles. The held-out answers never leave this process."""
+    tw = load_service("twins")
+    svc = load_service("intake")
+    raw = list(rows or [])
+    if files:
+        raw += svc.read_sources(files)
+    raw = [r for r in raw if isinstance(r, dict) and not r.get("_transcript")]
+    if not raw:
+        raise ValueError("intake --twins: give --files (a survey or CRM export, one row per person) or --rows")
+    if c is None:
+        raise ValueError("intake --twins needs the backend (start_server.sh): the twins answer through the model")
+    cols = tw.question_columns(raw, id_field, segment_field)
+    types = {col: tw.infer_type(col, [r.get(col) for r in raw]) for col in cols}
+    held, kept = tw.choose_split(cols, types, holdout_questions, holdout, seed)
+    twins, counts = tw.build_twins(raw, held, kept, id_field, segment_field, max_people)
+    if not twins:
+        raise ValueError("intake --twins: no row has both a kept and a held-out answer")
+    questions = tw.questions_for(held, types)
+    log(f"intake --twins: {len(twins)} twins from {len(raw)} rows; holding out {', '.join(map(str, held))} "
+        f"({len(kept)} questions kept to ground them)")
+    body = {"mode": "twins", "twins": [{"id": t["id"], "profile": tw.profile_text(t)} for t in twins],
+            "questions": [{k: q[k] for k in ("id", "text", "type", "options", "min", "max") if k in q} for q in questions]}
+    if simulation_id and plain_people:
+        body.update(simulation_id=simulation_id, plain_people=plain_people, segment=segment)
+    data = c.data("POST", "/api/simulation/intake", json=body, timeout=3600)
+    answers = data.get("answers") or {}
+    res = tw.score(twins, answers, questions, seed)
+    plain = tw.compare_plain(twins, data.get("plain") or [], questions, res) if data.get("plain") else None
+    out_spec = out or "personas.json"
+    folder = os.path.dirname(os.path.abspath(out_spec))
+    os.makedirs(folder, exist_ok=True)
+    split = tw.split_record(held, kept, types, twins, seed, holdout_questions, holdout)
+    split_path = os.path.join(folder, "twins_split.json")
+    with open(split_path, "w", encoding="utf-8") as f:
+        json.dump(split, f, ensure_ascii=False, indent=2)
+    result = {"version": tw.VERSION, "label": tw.LABEL, "simulated": True, "counts": counts, "split": split,
+              "split_file": split_path, "questions": questions, **res, "plain": plain,
+              "usage": data.get("usage"), "model": data.get("model")}
+    path = os.path.join(folder, "twins.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(folder, "twins.md"), "w", encoding="utf-8") as f:
+        f.write(tw.render_markdown(result))
+    spec: Dict[str, Any] = {}
+    for p in (base, out_spec):
+        if p and os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                spec = json.load(f)
+            break
+    if replace:
+        spec["real_profiles"] = [r for r in spec.get("real_profiles") or [] if not (isinstance(r, dict) and r.get("twin"))]
+    spec = svc.merge_into_spec([tw.twin_record(t, held) for t in twins], spec)
+    with open(out_spec, "w", encoding="utf-8") as f:
+        json.dump(spec, f, ensure_ascii=False, indent=2)
+    agg = res["aggregate"]
+    log("intake --twins: choices " + (f"{100 * agg['choice']['accuracy']:.0f}% exact" if agg["choice"]["accuracy"] is not None else "n/a")
+        + ", scales off by " + (f"{agg['scale']['mae']:.2f}" if agg["scale"]["mae"] is not None else "n/a")
+        + f"; {len(res['misses'])} misses -> {path}")
+    return {"twins": path, "markdown": os.path.join(folder, "twins.md"), "split": split_path,
+            "personas": os.path.abspath(out_spec), "aggregate": agg, "baselines": res["baselines"],
+            "plain": {k: plain[k] for k in ("people", "choice_accuracy", "scale_mae", "reading")} if plain else None,
+            "misses": len(res["misses"]), "usage": data.get("usage"), "label": tw.LABEL}
+
+
 # --------------------------------------------------------------------------
 # audience from web analytics (GA4, PostHog)
 # --------------------------------------------------------------------------
