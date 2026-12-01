@@ -10,6 +10,7 @@ CLI (`abtest plan --run-dir`) and the MCP tool `ab_test`, which read the run fol
 
 from __future__ import annotations
 
+import math
 import traceback
 
 from flask import Blueprint, jsonify, request
@@ -26,7 +27,11 @@ def _float(data, key, default=None, lo=None, hi=None):
     v = data.get(key)
     if v in (None, ""):
         return default
+    if isinstance(v, bool):
+        raise ValueError(f"{key} must be a number")
     x = float(v)
+    if not math.isfinite(x):
+        raise ValueError(f"{key} must be a finite number")
     if (lo is not None and x < lo) or (hi is not None and x > hi):
         raise ValueError(f"{key} must be between {lo} and {hi}")
     return x
@@ -57,14 +62,28 @@ def _int(data, key, default):
     if isinstance(v, bool):
         raise ValueError(f"{key} must be an integer")
     x = float(v)
-    if not x.is_integer():
+    if not math.isfinite(x) or not x.is_integer():
         raise ValueError(f"{key} must be an integer")
     return int(x)
 
 
+def _body():
+    """The JSON request body as an object, or None when it is something else (an array, a number)."""
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    return data if isinstance(data, dict) else None
+
+
+def _not_object():
+    return jsonify({"success": False, "error": "the request body must be a JSON object"}), 400
+
+
 @abtest_bp.route("/analyze", methods=["POST"])
 def analyze():
-    data = request.get_json(silent=True) or {}
+    data = _body()
+    if data is None:
+        return _not_object()
     rows = data.get("rows")
     if not isinstance(rows, list) or not rows:
         return jsonify({"success": False, "error": "rows are required: [{variant, visitors, conversions}] or per-user rows"}), 400
@@ -74,6 +93,8 @@ def analyze():
         split = data.get("split")
         if isinstance(split, str):
             split = [float(x) for x in split.replace(":", ",").split(",") if x.strip()]
+        if split is not None and not isinstance(split, list):
+            raise ValueError("split must be a list of numbers or a string like 50,50")
         guards = data.get("guardrails") or []
         if isinstance(guards, str):
             guards = [guards]
@@ -89,14 +110,16 @@ def analyze():
         return jsonify({"success": True, "data": out})
     except (ValueError, TypeError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - details stay in the server log
         logger.error(f"abtest analyze failed: {e}\n{traceback.format_exc()}")
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": "internal error while analysing the test; see the server log"}), 500
 
 
 @abtest_bp.route("/plan", methods=["POST"])
 def plan():
-    data = request.get_json(silent=True) or {}
+    data = _body()
+    if data is None:
+        return _not_object()
     try:
         if data.get("baseline") in (None, ""):
             raise ValueError("baseline is required (0.03 = 3%)")
@@ -108,3 +131,6 @@ def plan():
         return jsonify({"success": True, "data": out})
     except (ValueError, TypeError) as e:
         return jsonify({"success": False, "error": str(e)}), 400
+    except Exception as e:  # noqa: BLE001 - details stay in the server log
+        logger.error(f"abtest plan failed: {e}\n{traceback.format_exc()}")
+        return jsonify({"success": False, "error": "internal error while planning the test; see the server log"}), 500

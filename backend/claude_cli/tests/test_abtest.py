@@ -2,6 +2,7 @@
 mSPRT, CUPED, ratio metrics, planning from a simulated run, scoring, and the CLI end to end. Stdlib only."""
 
 import csv
+import importlib.util
 import json
 import os
 import random
@@ -363,6 +364,222 @@ class ReviewFixes(unittest.TestCase):
         self.assertTrue(os.path.isfile(ledger))
         self.assertFalse(os.path.exists(os.path.join(d, "elsewhere", "abtest_scores.jsonl")))
 
+def _sim_run(root, name, msgs):
+    run = os.path.join(root, name)
+    os.makedirs(run)
+    with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump({"marketing": {"split_test": True, "messages_ranked": msgs}}, f)
+    return run
+
+
+def _days(*days):
+    """Aggregate dated rows: each day is ((A visitors, A conversions), (B visitors, B conversions))."""
+    rows = []
+    for i, ((na, ka), (nb, kb)) in enumerate(days, 1):
+        rows += [{"variant": "A", "date": f"2026-11-{i:02d}", "visitors": na, "conversions": ka},
+                 {"variant": "B", "date": f"2026-11-{i:02d}", "visitors": nb, "conversions": kb}]
+    return rows
+
+
+class CodeRabbitFixes(unittest.TestCase):
+    """Second review round on the real A/B analysis: one test per fix."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.root, True)
+
+    def test_too_many_arms_and_monte_carlo_work_are_bounded(self):
+        rows = agg(*[(f"v{i}", 1000, 100 + i) for i in range(ab.MAX_ARMS + 1)])
+        with self.assertRaises(ValueError):
+            ab.analyze(rows)
+        ok = ab.analyze(agg(*[(f"v{i}", 1000, 100 + i) for i in range(ab.MAX_ARMS)]))
+        self.assertEqual(len(ok["arms"]), ab.MAX_ARMS)
+        with self.assertRaises(ValueError):
+            ab.bayes([("A", 10, 100), ("B", 12, 100)], "A", draws=ab.MC_WORK)
+
+    def test_split_weights_must_be_finite_and_positive(self):
+        rows = agg(("A", 5000, 400), ("B", 9000, 600))
+        for bad in ([float("nan"), 1.0], [float("inf"), 1.0], [0, 1], [-1, 2]):
+            with self.assertRaises(ValueError, msg=bad):
+                ab.analyze(rows, split=bad)
+        self.assertEqual(ab.analyze(rows)["verdict"]["decision"], "untrusted")
+
+    def test_sequential_refuses_undated_rows(self):
+        rows = _days(((1000, 100), (1000, 120)), ((1000, 100), (1000, 125)))
+        rows.append({"variant": "B", "date": "", "visitors": 1000, "conversions": 300})
+        with self.assertRaises(ValueError) as e:
+            ab.analyze(rows, sequential=True)
+        self.assertIn("date on every row", str(e.exception))
+        ab.analyze(rows)                                       # fixed-horizon analysis still reads every row
+        no_dates = [{k: v for k, v in r.items() if k != "date"} for r in rows]
+        self.assertEqual(ab.analyze(no_dates, sequential=True)["sequential"]["comparisons"]["B"]["looks"], 1)
+
+    def test_appending_a_day_does_not_change_earlier_looks(self):
+        rng = random.Random(5)
+        days = [((800, sum(rng.random() < 0.10 for _ in range(800))), (800, sum(rng.random() < 0.12 for _ in range(800))))
+                for _ in range(8)]
+        early = ab.analyze(_days(*days[:5]), sequential=True)["sequential"]["comparisons"]["B"]
+        later = ab.analyze(_days(*days), sequential=True)["sequential"]["comparisons"]["B"]
+        self.assertEqual(later["p_values"][:5], early["p_values"])
+        self.assertEqual(later["tau"], early["tau"])
+        a1, n1 = days[0][0][1] + days[0][1][1], 1600
+        self.assertAlmostEqual(early["tau"], 0.1 * a1 / n1, places=5)   # 10% of the pooled rate at the first look
+
+    def test_early_loss_never_ships_a_later_gain(self):
+        # day 1 B is far worse; day 2 B edges ahead overall. The running p keeps day 1's significance, which is
+        # evidence that B is worse, so it must not become "Ship B".
+        res = ab.analyze(_days(((1000, 300), (1000, 100)), ((1000, 100), (1000, 301))), sequential=True)
+        c = res["comparisons"][0]
+        self.assertEqual(c["direction"], "better")
+        self.assertLess(c["sequential_p"], 0.05)
+        self.assertFalse(c["significant"])
+        self.assertNotEqual(res["verdict"]["decision"], "ship")
+        self.assertIn("Earlier looks showed B significantly worse", " ".join(res["verdict"]["reasons"]))
+        steady = ab.analyze(_days(*[((1000, 100), (1000, 140))] * 6), sequential=True)
+        self.assertEqual(steady["verdict"]["decision"], "ship")
+        self.assertLess(steady["comparisons"][0]["sequential_p_used"], 0.05)
+
+    def test_inconclusive_is_not_no_difference(self):
+        res = ab.analyze(agg(("A", 1000, 50), ("B", 1000, 51)))
+        v = res["verdict"]
+        self.assertEqual(v["decision"], "inconclusive")
+        self.assertNotIn("No real difference", v["headline"])
+        self.assertIn("more than ten times", v["traffic"])
+        self.assertNotIn("Treat the variants as equal", " ".join(v["reasons"]))
+        self.assertIn("Traffic:", ab.render_markdown(res))
+        zero = ab.analyze(agg(("A", 1000, 0), ("B", 1000, 0)))["verdict"]
+        self.assertNotEqual(zero["decision"], "no_difference")
+        self.assertEqual(zero["decision"], "keep_running")
+        self.assertEqual(ab.analyze(agg(("A", 200000, 8000), ("B", 200000, 8010)))["verdict"]["decision"], "no_difference")
+
+    def test_zero_planning_target_does_not_divide_by_zero(self):
+        users = [{"variant": v, "user_id": f"{v}{i}", "clicks": i % 3, "impressions": 3 + i % 4}
+                 for i in range(40) for v in ("A", "B")]
+        res = ab.analyze(users, min_lift=0.0)                  # identical arms: the observed lift is exactly 0
+        self.assertEqual(res["input"]["kind"], "ratio")
+        self.assertIsNone(ab._need_more(ab._parse(users, None, None, ()), "A", "B", 0.0, 0.05, 0.8))
+        self.assertIn(res["verdict"]["decision"], ("keep_running", "inconclusive", "no_difference"))
+
+    def test_control_prefers_an_exact_name(self):
+        rows = agg(("a", 1000, 200), ("A", 1000, 240))
+        self.assertEqual(ab.analyze(rows, control="A")["control"], "A")
+        self.assertEqual(ab.analyze(rows, control="a")["control"], "a")
+        with self.assertRaises(ValueError):
+            ab.analyze(agg(("Ss", 1000, 200), ("sS", 1000, 240)), control="ss")
+
+    def test_segment_skips_one_variant_not_the_segment(self):
+        rows = []
+        for seg in ("north", "south"):
+            for i in range(30):
+                rows.append({"variant": "A", "segment": seg, "user_id": f"a{seg}{i}", "clicks": i % 3, "impressions": 4})
+                rows.append({"variant": "B", "segment": seg, "user_id": f"b{seg}{i}", "clicks": i % 4, "impressions": 4})
+        rows.append({"variant": "C", "segment": "north", "user_id": "c1", "clicks": 1, "impressions": 4})
+        for i in range(30):
+            rows.append({"variant": "C", "segment": "south", "user_id": f"c{i}", "clicks": i % 2, "impressions": 4})
+        seg = ab.analyze(rows)["segments"]
+        found = {(r["segment"], r["variant"]) for r in seg["rows"]}
+        self.assertIn(("north", "B"), found)
+        self.assertNotIn(("north", "C"), found)
+        self.assertEqual([(s["segment"], s.get("variant")) for s in seg["skipped"]], [("north", "C")])
+        self.assertEqual(seg["comparisons_corrected"], 3)
+
+    def test_segment_with_another_schema_is_skipped(self):
+        rows = [{"variant": v, "segment": "web", "user_id": f"{v}{i}", "clicks": i % 3, "impressions": 4}
+                for i in range(30) for v in ("A", "B")]
+        rows += [{"variant": v, "segment": "app", "clicks": 40, "impressions": 400} for v in ("A", "B")]
+        res = ab.analyze(rows)
+        self.assertEqual(res["input"]["kind"], "ratio")
+        skipped = {s["segment"]: s["reason"] for s in res["segments"]["skipped"]}
+        self.assertIn("app", skipped)
+        self.assertIn("not the full test's", skipped["app"])
+        self.assertEqual({r["segment"] for r in res["segments"]["rows"]}, {"web"})
+
+    def test_names_must_match_one_to_one(self):
+        run = _sim_run(self.root, "dup", [
+            {"key": "#1", "label": "A", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 40.0},
+            {"key": "#2", "label": "B", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 45.0}])
+        real = ab.analyze(agg(("#1", 1000, 200), ("A", 1000, 240)))
+        with self.assertRaises(ValueError) as e:
+            ab.score_simulation(run, real, write=False)
+        self.assertIn("both match simulated arm #1", str(e.exception))
+        out = ab.score_simulation(run, real, write=False, mapping={"#1": "#1", "A": "#2"})
+        self.assertEqual(out["result"]["matched_by"], "mapping")
+        self.assertEqual(out["result"]["comparisons"][0]["simulated_arm"], "#2")
+
+    def test_position_never_overrides_a_name_match(self):
+        msgs = [{"key": f"#{i}", "votes": 40, "convert_yes": 30.0 + 5 * i, "convert_yes_shrunk": 30.0 + 3 * i}
+                for i in range(1, 4)]
+        run = _sim_run(self.root, "three", msgs)
+        real = ab.analyze(agg(("control", 1000, 200), ("#3", 1000, 240)))
+        out = ab.score_simulation(run, real, write=False)
+        self.assertEqual(out["result"]["comparisons"][0]["simulated_arm"], "#3")
+        self.assertEqual(out["result"]["matched_by"], "name and position")
+        msgs.append({"key": "#4", "votes": 40, "convert_yes": 55.0, "convert_yes_shrunk": 42.0})
+        run4 = _sim_run(self.root, "four", msgs)
+        real4 = ab.analyze(agg(("control", 1000, 200), ("X", 1000, 230), ("Y", 1000, 240), ("#4", 1000, 250)))
+        with self.assertRaises(ValueError) as e:
+            ab.score_simulation(run4, real4, write=False)
+        self.assertIn("explicit mapping", str(e.exception))
+
+    def test_undefined_lift_checks_are_not_scorable(self):
+        run = _sim_run(self.root, "zero", [
+            {"key": "A", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 40.0},
+            {"key": "B", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 45.0}])
+        real = ab.analyze(agg(("A", 1000, 0), ("B", 1000, 9)))
+        self.assertIsNone(real["comparisons"][0]["lift_pct"]["value"])
+        r = ab.score_simulation(run, real, write=False)["result"]
+        self.assertEqual(r["total"], 1)                          # only the winner check could be scored
+        self.assertEqual(r["not_scorable"], 2)
+        self.assertEqual([c["hit"] for c in r["checks"][1:]], [None, None])
+
+    def test_score_record_has_paired_arms_and_trust(self):
+        run = _sim_run(self.root, "pair", [
+            {"key": "A", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 38.0},
+            {"key": "B", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 43.5}])
+        ledger = os.path.join(self.root, "scores.jsonl")
+        ab.score_simulation(run, ab.analyze(agg(("A", 1000, 200), ("B", 1000, 240))), ledger=ledger)
+        bad = ab.analyze(agg(("A", 5000, 400), ("B", 6000, 600)))
+        self.assertEqual(bad["verdict"]["decision"], "untrusted")
+        out = ab.score_simulation(run, bad, ledger=ledger)
+        self.assertFalse(out["result"]["trusted"])
+        self.assertIn("untrusted", out["reading"])
+        with open(ledger, encoding="utf-8") as f:
+            rows = [json.loads(x) for x in f if x.strip()]
+        arms = {a["id"]: a for a in rows[0]["result"]["arms"]}
+        self.assertEqual(set(arms), {"A", "B"})
+        self.assertAlmostEqual(arms["B"]["sim_rate"], 0.5)
+        self.assertAlmostEqual(arms["B"]["real_rate"], 0.24)
+        self.assertEqual(arms["B"]["unit"], "share")
+        self.assertEqual(rows[0]["test_type"], "split")
+        self.assertFalse(rows[1]["result"]["trusted"])
+
+    def test_price_runs_record_their_type(self):
+        run = os.path.join(self.root, "price_run")
+        os.makedirs(run)
+        with open(os.path.join(run, "experiment_result.json"), "w", encoding="utf-8") as f:
+            json.dump({"type": "price", "variants": [{"id": "v1", "value": 30.0, "n": 50, "unit": "%"},
+                                                     {"id": "v2", "value": 20.0, "n": 50, "unit": "%"}]}, f)
+        out = ab.score_simulation(run, ab.analyze(agg(("v1", 1000, 240), ("v2", 1000, 200))), write=False)
+        self.assertEqual(out["result"]["test_type"], "price")
+
+    def test_save_refuses_an_md_output(self):
+        res = ab.analyze(agg(("A", 1000, 200), ("B", 1000, 240)))
+        with self.assertRaises(ValueError):
+            ab.save(res, os.path.join(self.root, "abtest.md"))
+        paths = ab.save(res, os.path.join(self.root, "abtest.json"))
+        self.assertNotEqual(paths["json"], paths["markdown"])
+
+    def test_registry_example_runs(self):
+        spec = importlib.util.spec_from_file_location(
+            "registry_only", os.path.join(os.path.dirname(CLI), "app", "api", "registry.py"))
+        reg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reg)
+        ex = next(e for e in reg.ENDPOINTS if e["path"] == "/api/abtest/analyze")["body"]
+        res = ab.analyze(ex["rows"], control=ex["control"], split=ex["split"], guardrails=ex["guardrails"],
+                         sequential=ex["sequential"], seed=ex["seed"], correction=ex["correction"])
+        self.assertEqual(res["guardrails"][0]["metric"], "refunds")
+
+
 class FromSimulation(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
@@ -562,6 +779,35 @@ class CommandLine(unittest.TestCase):
         score = self.cli("score", "--run-dir", run, "--real", out)
         self.assertTrue(score["result"]["winner"]["match"])
         self.assertTrue(os.path.isfile(os.path.join(self.d, "runs", "abtest_scores.jsonl")))
+
+    def test_analyze_never_overwrites_its_input(self):
+        rows = [{"variant": "A", "visitors": 1000, "conversions": 200}, {"variant": "B", "visitors": 1000, "conversions": 240}]
+        for name in ("abtest.json", "abtest.md"):
+            data = os.path.join(self.d, name)
+            with open(data, "w", encoding="utf-8") as f:
+                json.dump(rows, f)
+            p = subprocess.run([sys.executable, os.path.join(CLI, "mirofish.py"), "abtest", "analyze", "--data", name],
+                               capture_output=True, text=True, timeout=60, cwd=self.d)
+            self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+            self.assertIn("is the input data file", json.loads(p.stdout)["error"])
+            with open(data, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), rows)
+            os.remove(data)
+
+    def test_score_takes_an_explicit_map(self):
+        run = os.path.join(self.d, "runs", "sim_run")
+        os.makedirs(run)
+        with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"marketing": {"split_test": True, "messages_ranked": [
+                {"key": "#1", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 38.0},
+                {"key": "#2", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 43.5}]}}, f)
+        real = os.path.join(self.d, "real.json")
+        self.cli("analyze", "--data", json.dumps([{"variant": "B", "visitors": 1000, "conversions": 240},
+                                                  {"variant": "A", "visitors": 1000, "conversions": 200}]),
+                 "--control", "A", "--out", real)
+        score = self.cli("score", "--run-dir", run, "--real", real, "--map", "A=#1,B=#2")
+        self.assertEqual(score["result"]["matched_by"], "mapping")
+        self.assertEqual(score["result"]["comparisons"][0]["simulated_arm"], "#2")
 
     def test_bad_input_is_a_clean_error(self):
         p = subprocess.run([sys.executable, os.path.join(CLI, "mirofish.py"), "abtest", "analyze", "--data", "nope.csv"],

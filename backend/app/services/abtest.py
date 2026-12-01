@@ -48,6 +48,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 VERSION = 1
 DRAWS = 20000
+MAX_ARMS = 20              # variants per test: bounds the Monte Carlo work (draws x arms) of one synchronous request
+MC_WORK = DRAWS * MAX_ARMS
 SRM_FAIL_P = 0.001
 SRM_WARN_P = 0.01
 MIN_LIFT = 0.05            # default smallest relative lift worth finding (the verdict's "matters" line)
@@ -355,6 +357,9 @@ def adjust(pvalues: Sequence[float], correction: str = "holm") -> List[float]:
 
 def _mc(samplers: Dict[str, Callable[[random.Random], float]], order: List[str], control: str, seed: int,
         draws: int, prior: str) -> Dict[str, Any]:
+    if draws < 1 or draws * len(order) > MC_WORK:
+        raise ValueError(f"the Bayesian view supports at most {MC_WORK:,} draws across all arms "
+                         f"({len(order)} arms x {draws:,} draws asked)")
     rng = random.Random(seed)
     samples = {nm: [samplers[nm](rng) for _ in range(draws)] for nm in order}
     best = {nm: 0 for nm in order}
@@ -388,9 +393,15 @@ def srm(counts: Dict[str, float], split: Optional[Sequence[float]] = None) -> Di
     weights = list(split) if split else [1.0] * len(names)
     if len(weights) != len(names):
         raise ValueError(f"--split has {len(weights)} parts but the data has {len(names)} variants")
-    if any(w <= 0 for w in weights):
-        raise ValueError("--split parts must be positive")
+    try:
+        weights = [float(w) for w in weights]
+    except (TypeError, ValueError):
+        raise ValueError("--split parts must be numbers")
+    if any(not math.isfinite(w) or w <= 0 for w in weights):
+        raise ValueError("--split parts must be positive, finite numbers")
     sw = sum(weights)
+    if not math.isfinite(sw):
+        raise ValueError("--split parts are too large")
     expected = {nm: total * w / sw for nm, w in zip(names, weights)}
     chi = sum((counts[nm] - expected[nm]) ** 2 / expected[nm] for nm in names if expected[nm] > 0)
     p = chi2_sf(chi, len(names) - 1) if len(names) > 1 else 1.0
@@ -436,20 +447,30 @@ def msprt(looks: List[Tuple[float, float]], tau: Optional[float] = None, scale: 
     p_n = min(p_{n-1}, 1 / Lambda_n) with p_0 = 1, where Lambda_n is the mSPRT mixture likelihood ratio with the
     normal approximation and a N(0, tau^2) mixing prior (Johari, Koomen, Pekelis & Walsh 2017, "Peeking at A/B Tests:
     Why it matters, and what to do about it", KDD). It stays valid however often you look, so stopping the first day
-    it dips below alpha does not inflate false positives. tau defaults to 10% of `scale` (the pooled rate at the last
-    look, which does not depend on which arm is ahead)."""
+    it dips below alpha does not inflate false positives. tau defaults to 10% of `scale`; `analyze` passes the pooled
+    rate at the first look, so tau is fixed before any later look and appending a day never changes an earlier
+    p-value.
+
+    p_up and p_down take the same running minimum over only the looks where the variant was ahead (up) or behind
+    (down). Each is at least the two-sided p, so each is still always valid, and a ship verdict needs p_up: an early
+    significant loss can't turn into evidence for a later gain."""
     if not looks:
-        return {"looks": 0, "p_values": [], "p_value": 1.0}
+        return {"looks": 0, "p_values": [], "p_value": 1.0, "p_up": 1.0, "p_down": 1.0}
     if tau is None:
         tau = max(0.1 * scale, 1e-4)
     tau2 = tau * tau
-    p, seq = 1.0, []
+    p, up, down, seq = 1.0, 1.0, 1.0, []
     for theta, v in looks:
         ll = msprt_log_lambda(theta, v, tau2)
-        p = min(p, 1.0 if ll <= 0 else math.exp(-ll))     # 1 / Lambda in log space: no overflow at huge n
+        q = 1.0 if ll <= 0 else math.exp(-ll)               # 1 / Lambda in log space: no overflow at huge n
+        p = min(p, q)
+        if theta > 0:
+            up = min(up, q)
+        elif theta < 0:
+            down = min(down, q)
         seq.append(_r(p, 6))
-    return {"looks": len(looks), "tau": _r(tau, 6), "p_values": seq, "p_value": seq[-1],
-            "method": "mSPRT, normal approximation, N(0, tau^2) mixture (Johari et al. 2017)"}
+    return {"looks": len(looks), "tau": _r(tau, 6), "p_values": seq, "p_value": seq[-1], "p_up": _r(up, 6),
+            "p_down": _r(down, 6), "method": "mSPRT, normal approximation, N(0, tau^2) mixture (Johari et al. 2017)"}
 
 
 # --------------------------------------------------------------------------
@@ -777,13 +798,29 @@ def _compare(parsed: Dict[str, Any], control: str, nm: str) -> Dict[str, Any]:
             "z": _r(zstat, 4) if zstat is not None else None, "p_value": _r(p, 6), "test": zmeth}
 
 
-def _looks(parsed: Dict[str, Any], control: str, variant: str) -> List[Tuple[float, float]]:
-    """Cumulative (theta_hat, V) per date; one look at the totals when the rows are undated."""
+def _undated(parsed: Dict[str, Any]) -> Tuple[int, int]:
+    """(dated rows, undated rows) across all arms when the data has a date column."""
+    if not parsed.get("dated"):
+        return 0, 0
+    key = "rows" if parsed["kind"] == "ratio" else "dates"
+    days = [d[0] for a in parsed["arms"].values() for d in a[key]]
+    blank = sum(1 for d in days if not d)
+    return len(days) - blank, blank
+
+
+def _looks(parsed: Dict[str, Any], control: str, variant: str) -> Tuple[List[Tuple[float, float]], float]:
+    """Cumulative (theta_hat, V) per date (one look at the totals when the rows are undated), and the pooled rate of
+    both arms at the first look, which sets the default mSPRT prior before any later look exists."""
+    looks, first = _looks_raw(parsed, control, variant)
+    return looks, first if first is not None else _pooled(parsed, [control, variant])
+
+
+def _looks_raw(parsed: Dict[str, Any], control: str, variant: str) -> Tuple[List[Tuple[float, float]], Optional[float]]:
     arms = parsed["arms"]
     if parsed["kind"] == "ratio":
         days = sorted({d[0] for nm in (control, variant) for d in arms[nm]["rows"] if d[0]}) if parsed.get("dated") else []
         if len(days) > 1:
-            out = []
+            out, first = [], None
             for day in days:
                 st = {}
                 for nm in (control, variant):
@@ -796,12 +833,15 @@ def _looks(parsed: Dict[str, Any], control: str, variant: str) -> List[Tuple[flo
                     st[nm] = ratio_stats([u[0] for u in us.values()], [u[1] for u in us.values()])
                 if st[control]["var"] is None or st[variant]["var"] is None:
                     continue
+                if first is None:
+                    den = st[control]["den"] + st[variant]["den"]
+                    first = (st[control]["num"] + st[variant]["num"]) / den if den else 0.0
                 out.append((st[variant]["ratio"] - st[control]["ratio"], st[control]["var"] + st[variant]["var"]))
             if out:
-                return out
+                return out, first
         e1, v1 = _est(parsed, control)
         e2, v2 = _est(parsed, variant)
-        return [((e2 or 0) - (e1 or 0), (v1 or 0) + (v2 or 0))]
+        return [((e2 or 0) - (e1 or 0), (v1 or 0) + (v2 or 0))], None
     if parsed.get("dated"):
         days = sorted({d[0] for nm in (control, variant) for d in arms[nm]["dates"] if d[0]})
         if len(days) > 1:
@@ -812,15 +852,18 @@ def _looks(parsed: Dict[str, Any], control: str, variant: str) -> List[Tuple[flo
                         by_day[day][nm][0] += k
                         by_day[day][nm][1] += n
             cum = {control: [0.0, 0.0], variant: [0.0, 0.0]}
-            out = []
+            out, first = [], None
             for d in days:
                 for nm in (control, variant):
                     cum[nm][0] += by_day[d][nm][0]
                     cum[nm][1] += by_day[d][nm][1]
+                if first is None:
+                    n = cum[control][1] + cum[variant][1]
+                    first = (cum[control][0] + cum[variant][0]) / n if n else 0.0
                 out.append(prop_look(cum[control][0], cum[control][1], cum[variant][0], cum[variant][1]))
-            return out
+            return out, first
     c, v = arms[control], arms[variant]
-    return [prop_look(c["k"], c["n"], v["k"], v["n"])]
+    return [prop_look(c["k"], c["n"], v["k"], v["n"])], None
 
 
 def _pooled(parsed: Dict[str, Any], names: Sequence[str]) -> float:
@@ -915,6 +958,8 @@ def plan(baseline_rate: float, mde_abs: Optional[float] = None, mde_rel: Optiona
 def _need_more(parsed: Dict[str, Any], control: str, variant: str, rel_target: float, alpha_eff: float,
                power: float) -> Optional[int]:
     """More people per arm needed to detect a relative lift of rel_target on the control's rate."""
+    if not rel_target or not math.isfinite(rel_target):
+        return None                           # a zero target has no sample size (min_lift=0 and no gap seen)
     arms = parsed["arms"]
     c, v = arms[control], arms[variant]
     e1, _ = _est(parsed, control)
@@ -943,9 +988,14 @@ def _need_more(parsed: Dict[str, Any], control: str, variant: str, rel_target: f
 def _resolve_control(order: List[str], control: Optional[str]) -> str:
     if control is None:
         return order[0]
-    match = [nm for nm in order if nm.casefold() == str(control).strip().casefold()]
+    want = str(control).strip()
+    if want in order:
+        return want
+    match = [nm for nm in order if nm.casefold() == want.casefold()]
     if not match:
         raise ValueError(f"control '{control}' is not a variant; variants: {', '.join(order)}")
+    if len(match) > 1:
+        raise ValueError(f"control '{control}' matches {', '.join(match)} when case is ignored; give the exact name")
     return match[0]
 
 
@@ -963,6 +1013,8 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
     order, arms = parsed["order"], parsed["arms"]
     if len(order) < 2:
         raise ValueError(f"need at least two variants, found {len(order)}: {', '.join(order) or 'none'}")
+    if len(order) > MAX_ARMS:
+        raise ValueError(f"at most {MAX_ARMS} variants per test, found {len(order)}. Is the variant column right?")
     control = _resolve_control(order, control)
     if arms[control]["n"] <= 0:
         raise ValueError("the control has no visitors")
@@ -976,25 +1028,46 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
 
     seq = None
     if sequential:
+        dated, undated = _undated(parsed)
+        if dated and undated:
+            raise ValueError(f"--sequential needs a date on every row: {undated} of {dated + undated} rows have none. "
+                             "Fill in the dates or drop those rows, so the looks and the effect use the same rows.")
         seq = {"comparisons": {}}
         for c in comps:
-            seq["comparisons"][c["variant"]] = msprt(_looks(parsed, control, c["variant"]), tau,
-                                                     _pooled(parsed, [control, c["variant"]]))
-        raw_seq = [seq["comparisons"][c["variant"]]["p_value"] for c in comps]
-        sadj = adjust(raw_seq, correction) if multi else raw_seq
-        for c, a in zip(comps, sadj):
-            c["sequential_p"] = seq["comparisons"][c["variant"]]["p_value"]
+            looks, first_rate = _looks(parsed, control, c["variant"])
+            seq["comparisons"][c["variant"]] = msprt(looks, tau, first_rate)
+        sc = [seq["comparisons"][c["variant"]] for c in comps]
+
+        def _adj(ps: List[float]) -> List[float]:
+            return adjust(ps, correction) if multi else ps
+        for c, m, a, up, down in zip(comps, sc, _adj([m["p_value"] for m in sc]), _adj([m["p_up"] for m in sc]),
+                                     _adj([m["p_down"] for m in sc])):
+            c["sequential_p"] = m["p_value"]
             c["sequential_p_adjusted"] = _r(a, 6)
+            c["sequential_p_up_adjusted"] = _r(up, 6)
+            c["sequential_p_down_adjusted"] = _r(down, 6)
         seq["note"] = ("Always-valid p-values (mSPRT): safe to read at every look, so stopping when one dips below "
                        f"{alpha:g} does not inflate false positives. They are larger than the fixed-horizon p-values; "
-                       "that is the price of peeking.")
-        if not parsed.get("dated"):
-            seq["note"] += " The data has no date column, so there is one look (the totals)."
+                       "that is the price of peeking. A variant counts as better (or worse) only on looks where it was "
+                       "ahead (or behind). The default prior is set from the pooled rate at the first look.")
+        if not parsed.get("dated") or not dated:
+            seq["note"] += " The data has no dates, so there is one look (the totals)."
     for c in comps:
-        p_use = c["sequential_p_adjusted"] if sequential else c["p_adjusted"]
-        c["significant"] = p_use < alpha
         dv = c["diff_points"]["value"] or 0
         c["direction"] = "better" if dv > 0 else "worse" if dv < 0 else "same"
+        if not sequential:
+            c["significant"] = c["p_adjusted"] < alpha
+            continue
+        # sequential evidence must point the same way as the effect now: an early significant loss never ships B
+        up, down = c["sequential_p_up_adjusted"], c["sequential_p_down_adjusted"]
+        used = {"better": up, "worse": down}.get(c["direction"], c["sequential_p_adjusted"])
+        c["sequential_p_used"] = used
+        c["significant"] = c["direction"] != "same" and used < alpha
+        if not c["significant"] and min(up, down) < alpha:
+            was = "better" if up < alpha else "worse"
+            now = {"better": "ahead", "worse": "behind"}.get(c["direction"], "level")
+            c["sequential_note"] = (f"Earlier looks showed {c['variant']} significantly {was} than {control}, but it is "
+                                    f"{now} now and the later looks do not show that with sequential evidence.")
 
     if parsed["kind"] == "ratio":
         samplers = {}
@@ -1023,7 +1096,7 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
         "guardrails": _guardrails(parsed, control, variants, alpha)}
     seg = segment_field if segment_field is not None else ("segment" if "segment" in _keymap(rows) else None)
     out["segments"] = (_segments(rows, seg, metric, exposure, control, correction, alpha,
-                                 per_user or parsed["kind"] == "ratio") if seg else None)
+                                 per_user or parsed["kind"] == "ratio", parsed) if seg else None)
     if parsed["kind"] == "per_user" and not parsed.get("has_conversion"):
         out["input"]["conversion_column"] = None
         out["note"] += (" The rows have no conversion column, so the conversion rates shown are not measured; the "
@@ -1034,8 +1107,11 @@ def analyze(data: Any, control: Optional[str] = None, split: Optional[Sequence[f
 
 
 def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exposure: Optional[str], control: str,
-              correction: str, alpha: float, per_user: bool = False) -> Dict[str, Any]:
-    """The main comparison inside each segment, corrected across every segment and arm. Exploratory only."""
+              correction: str, alpha: float, per_user: bool = False,
+              full: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The main comparison inside each segment, corrected across every segment and arm. Exploratory only. A segment
+    whose rows read as a different kind of test (metric or analysis unit) than the full test is skipped, and a
+    variant that can't be compared in a segment is skipped on its own."""
     km = _keymap(rows)
     key = km.get(_norm(field))
     if key is None:
@@ -1047,19 +1123,28 @@ def _segments(rows: List[Dict[str, Any]], field: str, metric: Optional[str], exp
     for name, sub in groups.items():
         try:
             parsed = _parse(sub, metric, exposure, (), per_user)
+            if full is not None and (parsed["kind"], parsed["metric"], parsed.get("clustered_by")) != \
+                    (full["kind"], full["metric"], full.get("clustered_by")):
+                raise ValueError(f"its rows read as a {parsed['kind']} test of {parsed['metric']}, not the full test's "
+                                 f"{full['kind']} test of {full['metric']}")
             if control not in parsed["order"] or len(parsed["order"]) < 2:
                 raise ValueError("the control or every variant is missing in this segment")
             arm_rows = {a["variant"]: a for a in _arm_rows(parsed)}
-            for nm in parsed["order"]:
-                if nm == control:
-                    continue
-                c = _compare(parsed, control, nm)
-                found.append({"segment": name, "variant": nm, "n_control": arm_rows[control]["n"],
-                              "n_variant": arm_rows[nm]["n"], "control_pct": arm_rows[control]["pct"],
-                              "variant_pct": arm_rows[nm]["pct"], "diff_points": c["diff_points"],
-                              "lift_pct": c["lift_pct"], "p_value": c["p_value"]})
         except (ValueError, ZeroDivisionError) as e:
             skipped.append({"segment": name, "reason": str(e)})
+            continue
+        for nm in parsed["order"]:
+            if nm == control:
+                continue
+            try:
+                c = _compare(parsed, control, nm)
+            except (ValueError, ZeroDivisionError) as e:
+                skipped.append({"segment": name, "variant": nm, "reason": str(e)})
+                continue
+            found.append({"segment": name, "variant": nm, "n_control": arm_rows[control]["n"],
+                          "n_variant": arm_rows[nm]["n"], "control_pct": arm_rows[control]["pct"],
+                          "variant_pct": arm_rows[nm]["pct"], "diff_points": c["diff_points"],
+                          "lift_pct": c["lift_pct"], "p_value": c["p_value"]})
     adj = adjust([f["p_value"] for f in found], correction) if found else []
     for f, a in zip(found, adj):
         f["p_adjusted"] = _r(a, 6)
@@ -1149,12 +1234,13 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     reasons: List[str] = []
     harmed = {g["variant"] for g in res["guardrails"] if g["harmed"]}
     seq = res["input"]["sequential"]
-    p_key = "sequential_p_adjusted" if seq else "p_adjusted"
+    p_key = "sequential_p_used" if seq else "p_adjusted"
     if not res["srm"]["trusted"]:
         return {"decision": "untrusted", "headline": "Can't trust this result: sample ratio mismatch",
                 "reasons": [res["srm"]["note"]], "ship": None}
     if res["srm"]["status"] == "warning":
         reasons.append(res["srm"]["note"])
+    reasons += [c["sequential_note"] for c in comps if c.get("sequential_note")]
     if parsed["kind"] == "per_user" and not parsed.get("has_conversion"):
         return _value_verdict(res, reasons, harmed)
     winners = [c for c in comps if c["significant"] and c["direction"] == "better"]
@@ -1197,12 +1283,18 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
         plans.append((c, abs(obs), _need_more(parsed, control, c["variant"], target, a_eff, power)))
     big = [(c, n) for c, o, n in plans if o >= min_lift and n is not None]
     small = [(c, n) for c, o, n in plans if o < min_lift]
-    if not big and small and all(n is None or n > 9 * cur for _, n in small):
-        return {"decision": "no_difference", "headline": "No real difference",
-                "reasons": reasons + [f"No variant is significant. The gap seen so far is below the {100 * min_lift:g}% "
-                                      "lift worth finding, and confirming even that would take more than ten times the "
-                                      "traffic so far. Treat the variants as equal on this metric."],
-                "ship": None, "need_more_per_arm": None}
+    if not big and small and all(n is not None and n > 9 * cur for _, n in small):
+        # inconclusive, not equal: the interval still allows a lift worth finding. The traffic advice is separate.
+        more = max(n for _, n in small)
+        return {"decision": "inconclusive", "headline": "Inconclusive: no significant difference, and a lift worth "
+                                                        "finding is not ruled out",
+                "reasons": reasons + [f"No variant is significant, and the lift intervals still reach past "
+                                      f"+/-{100 * min_lift:g}%, the smallest lift worth finding, so this does not show "
+                                      "the variants are equal."],
+                "traffic": (f"Detecting a {100 * min_lift:g}% lift with {int(power * 100)}% power needs about {more:,} "
+                            "more people per arm, more than ten times the traffic so far. Stopping here is a budget "
+                            "call, not evidence of no difference."),
+                "ship": None, "need_more_per_arm": more}
     pool = big or [(c, n) for c, n in small if n is not None]
     if not pool:
         return {"decision": "keep_running", "headline": "Keep running",
@@ -1342,6 +1434,7 @@ def sim_arms(run_dir: str) -> Dict[str, Any]:
                 msgs, source = mk["messages_ranked"], "summary.json"
     arms: List[Dict[str, Any]] = []
     note = ""
+    test_type = "split"                     # survey.json and summary.json hold a message split test
     if msgs is not None:
         for m in msgs:
             if m.get("convert_yes") is None:
@@ -1366,13 +1459,15 @@ def sim_arms(run_dir: str) -> Dict[str, Any]:
                 note = ("experiment_result.json lists variants by rank, not in the order you wrote them; pass control "
                         "to choose the control arm.")
             source = "experiment_result.json"
+            test_type = str(ex.get("type") or "split").strip().lower() or "split"
     if len(arms) < 2:
         raise ValueError("no simulated split test with two or more arms in this run (looked at "
                          + (", ".join(tried) or "nothing: no survey.json, summary.json or experiment_result.json") + ")")
     _shrink(arms)
     for a in arms:
         a.setdefault("shrunk_source", "saved by the run")
-    return {"evidence": "simulated", "source": source, "arms": arms, "note": note, "run": os.path.basename(run_dir)}
+    return {"evidence": "simulated", "source": source, "arms": arms, "note": note, "run": os.path.basename(run_dir),
+            "test_type": test_type}
 
 
 def _sim_control(sim: Dict[str, Any], control: Optional[str]) -> Dict[str, Any]:
@@ -1433,28 +1528,87 @@ def plan_from_simulation(run_dir: str, baseline: Optional[float] = None, control
             "note": sim.get("note") or ""}
 
 
-def _match(sim: Dict[str, Any], real_names: List[str], control_real: str,
-           control_sim: Optional[str]) -> Tuple[Dict[str, Dict[str, Any]], str]:
-    """Real variant name -> simulated arm: by id or label first, then by position (real control = simulated control)."""
-    by_name = {}
-    for nm in real_names:
-        for a in sim["arms"]:
-            if nm.casefold() in (a["id"].casefold(), a["label"].casefold()):
-                by_name[nm] = a
+def _match(sim: Dict[str, Any], real_names: List[str], control_real: str, control_sim: Optional[str],
+           mapping: Optional[Dict[str, str]] = None) -> Tuple[Dict[str, Dict[str, Any]], str]:
+    """Real variant name -> simulated arm, one to one.
+
+    An explicit mapping (real name -> simulated id or label) wins. Otherwise a real name that matches exactly one
+    simulated id or label, and is the only real name matching that arm, is matched by name; a name matching two arms,
+    or two names matching one arm, is refused. When no name matches at all, arms pair by position (real control =
+    simulated control, the rest in order). When some names match, the real control pairs with the simulated control
+    and one leftover pairs with one leftover; anything more needs an explicit mapping."""
+    arms = sim["arms"]
+
+    def find(label: str) -> List[Dict[str, Any]]:
+        want = str(label).strip()
+        exact = [a for a in arms if want in (a["id"], a["label"])]
+        return exact or [a for a in arms if want.casefold() in (a["id"].casefold(), a["label"].casefold())]
+
+    if mapping:
+        out: Dict[str, Dict[str, Any]] = {}
+        for nm in real_names:
+            if nm not in mapping:
+                raise ValueError(f"the mapping has no simulated arm for real variant {nm}")
+            hits = find(mapping[nm])
+            if len(hits) != 1:
+                raise ValueError(f"mapping {nm}={mapping[nm]}: " + ("no simulated arm by that id or label" if not hits
+                                 else "more than one simulated arm matches"))
+            out[nm] = hits[0]
+        unknown = [k for k in mapping if k not in real_names]
+        if unknown:
+            raise ValueError(f"the mapping names variants the real test does not have: {', '.join(unknown)}")
+        _one_to_one(out)
+        return out, "mapping"
+    if len(arms) < len(real_names):
+        raise ValueError(f"the real test has {len(real_names)} variants but the run simulated {len(arms)}")
+    cands = {nm: find(nm) for nm in real_names}
+    for nm, hits in cands.items():
+        if len(hits) > 1:
+            raise ValueError(f"real variant {nm} matches simulated arms {', '.join(a['id'] for a in hits)}; pass an "
+                             "explicit mapping (real=simulated)")
+    by_name = {nm: hits[0] for nm, hits in cands.items() if hits}
+    _one_to_one(by_name)
     if len(by_name) == len(real_names):
         return by_name, "name"
-    if len(sim["arms"]) < len(real_names):
-        raise ValueError(f"the real test has {len(real_names)} variants but the run simulated {len(sim['arms'])}")
-    sim_ctrl = _sim_control(sim, control_sim)
-    rest = [a for a in sim["arms"] if a is not sim_ctrl]
-    out = {control_real: sim_ctrl}
-    for nm, a in zip([n for n in real_names if n != control_real], rest):
-        out[nm] = a
-    return out, "position"
+    if not by_name:
+        sim_ctrl = _sim_control(sim, control_sim)
+        rest = [a for a in arms if a is not sim_ctrl]
+        out = {control_real: sim_ctrl}
+        for nm, a in zip([n for n in real_names if n != control_real], rest):
+            out[nm] = a
+        return out, "position"
+    out = dict(by_name)
+    taken = {id(a) for a in out.values()}
+    if control_real not in out:
+        sim_ctrl = _sim_control(sim, control_sim)
+        if id(sim_ctrl) in taken:
+            raise ValueError(f"the simulated control {sim_ctrl['id']} is already matched by name; pass an explicit "
+                             "mapping (real=simulated)")
+        out[control_real] = sim_ctrl
+        taken.add(id(sim_ctrl))
+    left_real = [nm for nm in real_names if nm not in out]
+    left_sim = [a for a in arms if id(a) not in taken]
+    if len(left_real) == 1 and len(left_sim) == 1:
+        out[left_real[0]] = left_sim[0]
+    elif left_real:
+        raise ValueError(f"real variant{'s' if len(left_real) > 1 else ''} {', '.join(left_real)} could not be matched "
+                         f"to a simulated arm by name, and the leftover arms ({', '.join(a['id'] for a in left_sim)}) "
+                         "are ambiguous by position; pass an explicit mapping (real=simulated)")
+    return out, "name and position"
+
+
+def _one_to_one(m: Dict[str, Dict[str, Any]]) -> None:
+    seen: Dict[int, str] = {}
+    for nm, a in m.items():
+        if id(a) in seen:
+            raise ValueError(f"real variants {seen[id(a)]} and {nm} both match simulated arm {a['id']}; each simulated "
+                             "arm can stand for one real variant only. Pass an explicit mapping (real=simulated)")
+        seen[id(a)] = nm
 
 
 def score_simulation(run_dir: str, real_result: Dict[str, Any], ledger: Optional[str] = None, source: str = "",
-                     control: Optional[str] = None, write: bool = True) -> Dict[str, Any]:
+                     control: Optional[str] = None, write: bool = True,
+                     mapping: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     """Did the simulated winner match the real one? Direction agreement per comparison, whether the simulated
     (shrunk) relative lift sits inside the real lift's interval, and the ratio of simulated to real lift. Appends the
     score to the forecast ledger (claude_cli/forecast_ledger.py) when one exists next to the run, else to
@@ -1464,7 +1618,7 @@ def score_simulation(run_dir: str, real_result: Dict[str, Any], ledger: Optional
     sim = sim_arms(run_dir)
     real_names = [a["variant"] for a in real_result["arms"]]
     rctrl = real_result.get("control") or real_names[0]
-    mapping, matched_by = _match(sim, real_names, rctrl, control)
+    mapping, matched_by = _match(sim, real_names, rctrl, control, mapping)
     sc = mapping[rctrl]
     comps, checks = [], []
     for c in real_result["comparisons"]:
@@ -1475,10 +1629,13 @@ def score_simulation(run_dir: str, real_result: Dict[str, Any], ledger: Optional
         sim_raw = (sv["rate"] - sc["rate"]) / sc["rate"] if sc.get("rate") else None
         lp = c.get("lift_pct") or {}
         real_rel = lp.get("value")
+        # a check with no real lift (no control conversions) or no simulated lift is not scorable: None, not a miss
         agree = None
         if sim_rel is not None and real_rel is not None:
             agree = (sim_rel > 0) == (real_rel > 0) and sim_rel != 0 and real_rel != 0
-        inside = (lp.get("lo") is not None and sim_rel is not None and lp["lo"] <= 100 * sim_rel <= lp["hi"])
+        inside = None
+        if sim_rel is not None and lp.get("lo") is not None and lp.get("hi") is not None:
+            inside = lp["lo"] <= 100 * sim_rel <= lp["hi"]
         ratio = (100 * sim_rel / real_rel) if sim_rel is not None and real_rel else None
         comps.append({"real_variant": c["variant"], "simulated_arm": sv["id"],
                       "simulated_lift_pct": {"shrunk": _r(100 * sim_rel, 2) if sim_rel is not None else None,
@@ -1487,19 +1644,29 @@ def score_simulation(run_dir: str, real_result: Dict[str, Any], ledger: Optional
                       "real_significant": bool(c.get("significant")),
                       "direction_agrees": agree, "inside_real_interval": inside,
                       "ratio_simulated_to_real": _r(ratio, 2) if ratio is not None else None})
-        checks.append({"check": f"{c['variant']}: direction", "hit": bool(agree)})
-        checks.append({"check": f"{c['variant']}: simulated lift inside the real interval", "hit": bool(inside)})
+        checks.append({"check": f"{c['variant']}: direction", "hit": agree, "scorable": agree is not None})
+        checks.append({"check": f"{c['variant']}: simulated lift inside the real interval", "hit": inside,
+                       "scorable": inside is not None})
     real_top = max(real_result["arms"], key=lambda a: a.get("rate") or 0)["variant"]
     matched = {nm: a for nm, a in mapping.items() if nm in real_names}
     sim_top_real = max(matched, key=lambda nm: matched[nm]["shrunk"] if matched[nm].get("shrunk") is not None else -1)
     verdict = real_result.get("verdict") or {}
     winner_hit = sim_top_real == real_top
-    checks.insert(0, {"check": "winner", "hit": winner_hit})
-    hits = sum(1 for c in checks if c["hit"])
+    trusted = verdict.get("decision") != "untrusted"
+    checks.insert(0, {"check": "winner", "hit": winner_hit, "scorable": True})
+    scorable = [c for c in checks if c["scorable"]]
+    hits = sum(1 for c in scorable if c["hit"])
+    real_by_name = {a["variant"]: a for a in real_result["arms"]}
+    paired = [{"id": nm, "simulated_arm": a["id"], "sim_rate": _r(a["rate"] / 100.0, 6),
+               "sim_rate_shrunk": _r(a["shrunk"] / 100.0, 6) if a.get("shrunk") is not None else None,
+               "real_rate": real_by_name[nm].get("rate"), "unit": "share"}
+              for nm, a in matched.items() if real_by_name.get(nm, {}).get("rate") is not None]
     result = {"winner": {"simulated": matched[sim_top_real]["id"], "simulated_as_real_name": sim_top_real,
                          "real": real_top, "real_decision": verdict.get("decision"),
                          "real_winner_significant": verdict.get("decision") == "ship", "match": winner_hit},
-              "matched_by": matched_by, "comparisons": comps, "checks": checks, "hits": hits, "total": len(checks)}
+              "trusted": trusted, "test_type": sim.get("test_type") or "split",
+              "matched_by": matched_by, "comparisons": comps, "checks": checks, "hits": hits, "total": len(scorable),
+              "not_scorable": len(checks) - len(scorable), "arms": paired}
     out = {"evidence": {"simulated": f"{sim['source']} in run {sim['run']} (simulated)",
                         "real": "the A/B test result you supplied (real)"},
            "run": sim["run"], "result": result, "reading": _score_reading(result)}
@@ -1513,12 +1680,20 @@ def _score_reading(r: Dict[str, Any]) -> str:
     parts = [f"The simulation picked {w['simulated']} and the real test's top arm was {w['real']}"
              f"{'' if w['real_winner_significant'] else ' (not significant in the real test)'}: "
              f"{'a match' if w['match'] else 'a miss'}."]
+    if not r.get("trusted", True):
+        parts.append("The real result failed the sample ratio check, so this score is untrusted and the track record "
+                     "leaves it out of its rates.")
     for c in r["comparisons"]:
         ratio = c["ratio_simulated_to_real"]
+        da, ins = c["direction_agrees"], c["inside_real_interval"]
         parts.append(f"{c['real_variant']}: simulated lift {c['simulated_lift_pct']['shrunk']}% (shrunk) against a real "
-                     f"{c['real_lift_pct']['value']}%; direction {'agrees' if c['direction_agrees'] else 'differs'}, "
-                     f"{'inside' if c['inside_real_interval'] else 'outside'} the real interval"
+                     f"{c['real_lift_pct']['value']}%; direction "
+                     + ("not scorable" if da is None else "agrees" if da else "differs") + ", "
+                     + ("interval not scorable" if ins is None else ("inside" if ins else "outside") + " the real interval")
                      + (f", {ratio}x the real lift." if ratio is not None else "."))
+    if r.get("not_scorable"):
+        parts.append(f"{r['not_scorable']} check{'s' if r['not_scorable'] != 1 else ''} could not be scored (no real or "
+                     "simulated lift) and stay out of the count.")
     return " ".join(parts)
 
 
@@ -1539,13 +1714,14 @@ def _append_score(run_dir: str, out: Dict[str, Any], real_result: Dict[str, Any]
             lock_sha = _read_json(lp).get("sha256")
         except (OSError, ValueError):
             lock_sha = None
-    body = {"kind": "abtest_score", "version": VERSION, "run": out["run"],
+    body = {"kind": "abtest_score", "version": VERSION, "run": out["run"], "test_type": out["result"]["test_type"],
             "scored_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "source": str(source)[:300],
             "lock_sha256": lock_sha,
             "actual": {"evidence": "real", "control": real_result.get("control"),
                        "arms": [{k: a.get(k) for k in ("variant", "n", "rate")} for a in real_result["arms"]],
                        "decision": (real_result.get("verdict") or {}).get("decision")},
-            "result": {k: out["result"][k] for k in ("winner", "checks", "hits", "total", "matched_by")}}
+            "result": {k: out["result"][k] for k in ("winner", "trusted", "checks", "hits", "total", "not_scorable",
+                                                     "matched_by", "arms")}}
     digest = fl.sha(body)
     fl._append(path, {**body, "id": digest[:12], "sha256": digest})
     return os.path.abspath(path)
@@ -1566,6 +1742,8 @@ def render_markdown(res: Dict[str, Any]) -> str:
     ratio = res["input"]["kind"] == "ratio"
     L = ["# A/B test analysis (real data)", "", REAL_NOTE, "", f"## Verdict: {v['headline']}", ""]
     L += [f"- {r}" for r in v["reasons"]]
+    if v.get("traffic"):
+        L.append(f"- Traffic: {v['traffic']}")
     unit = "x100" if ratio else "%"
     L += ["", "## Results by variant", "",
           f"Metric: {res['input']['metric']}" + (f" per user, clustered by {res['input'].get('clustered_by')}" if ratio
@@ -1577,14 +1755,15 @@ def render_markdown(res: Dict[str, Any]) -> str:
                  f"{_f(a['hi'])} ({a['interval']}) | {_f(res['bayes']['p_best'].get(a['variant']))} |")
     seq = res["input"]["sequential"]
     L += ["", "## Each variant against the control", "",
-          "| Variant | Difference (points) | Relative lift | p | p adjusted | " + ("Always-valid p | " if seq else "")
+          "| Variant | Difference (points) | Relative lift | p | p adjusted | "
+          + ("Always-valid p (in the lift's direction) | " if seq else "")
           + "P(beats control) | Expected loss if shipped | Significant |",
           "|---|---|---|---|---|" + ("---|" if seq else "") + "---|---|---|"]
     for c in res["comparisons"]:
         d, lf = c["diff_points"], c["lift_pct"]
         L.append(f"| {c['variant']} | {_f(d['value'])} ({_f(d['lo'])} to {_f(d['hi'])}) | {_f(lf['value'])}% "
                  f"({_f(lf['lo'])}% to {_f(lf['hi'])}%) | {_f(c['p_value'], 4)} | {_f(c['p_adjusted'], 4)} | "
-                 + (f"{_f(c.get('sequential_p_adjusted'), 4)} | " if seq else "")
+                 + (f"{_f(c.get('sequential_p_used'), 4)} | " if seq else "")
                  + f"{_f(c['bayes']['p_beats_control'])} | {_f(c['bayes']['expected_loss_ship'], 3)} | "
                  f"{'yes' if c['significant'] else 'no'} |")
     L += ["", f"Correction: {res['correction']}. Bayesian view: {res['bayes']['prior']}, {res['bayes']['draws']:,} draws, "
@@ -1623,7 +1802,8 @@ def render_markdown(res: Dict[str, Any]) -> str:
                      f"{_f(s['variant_pct'])} | {_f(s['lift_pct']['value'])}% | {_f(s['p_adjusted'], 4)} | "
                      f"{'yes (exploratory)' if s['significant'] else 'no'} |")
         for s in seg["skipped"]:
-            L.append(f"\nSkipped {s['segment']}: {s['reason']}")
+            which = f"{s['segment']} ({s['variant']})" if s.get("variant") else s["segment"]
+            L.append(f"\nSkipped {which}: {s['reason']}")
     L += ["", "## What this result does not show", ""] + [f"- {x}" for x in res["does_not_show"]]
     return "\n".join(L) + "\n"
 
@@ -1666,10 +1846,12 @@ def render_plan_markdown(p: Dict[str, Any]) -> str:
 def save(res: Dict[str, Any], out: str) -> Dict[str, str]:
     """abtest.json and abtest.md (same stem)."""
     out = os.path.abspath(out)
+    md = os.path.splitext(out)[0] + ".md"
+    if os.path.normcase(md) == os.path.normcase(out):
+        raise ValueError(f"--out must not end in .md: the JSON and the Markdown would both be {out}")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
-    md = os.path.splitext(out)[0] + ".md"
     with open(md, "w", encoding="utf-8") as f:
         f.write(render_markdown(res))
     return {"json": out, "markdown": md}

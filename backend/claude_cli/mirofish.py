@@ -2269,6 +2269,21 @@ def _split_arg(v: Optional[str]) -> Optional[List[float]]:
     return parts or None
 
 
+def _map_arg(v: Optional[List[str]]) -> Optional[Dict[str, str]]:
+    """--map A=#1 --map B=#2 (or A=#1,B=#2): real variant -> simulated arm id or label."""
+    if not v:
+        return None
+    out: Dict[str, str] = {}
+    for part in (p for item in v for p in str(item).split(",") if p.strip()):
+        real, sep, sim = part.partition("=")
+        if not sep or not real.strip() or not sim.strip():
+            raise CLIError(f"abtest: --map takes real=simulated pairs like A=#1 (got {part})")
+        if real.strip() in out:
+            raise CLIError(f"abtest: --map names {real.strip()} twice")
+        out[real.strip()] = sim.strip()
+    return out
+
+
 def cmd_abtest(c: Optional[Client], a) -> Any:
     """Real A/B test results: analyze them, plan a test (from a baseline or a run's simulated split), or score a run's
     simulated winner against the real result. Offline, stdlib only, no model calls."""
@@ -2282,11 +2297,17 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
                 if a.data.strip()[:1] not in "[{":
                     raise ValueError(f"data file not found: {data}")
                 data = json.loads(a.data)                       # inline JSON rows
+            out = a.out or "abtest.json"
+            if isinstance(data, str):                           # never overwrite the rows with the summary
+                src = os.path.realpath(data)
+                for target in (out, os.path.splitext(out)[0] + ".md"):
+                    if os.path.realpath(target) == src:
+                        raise ValueError(f"the output {target} is the input data file; pass --out to write elsewhere")
             res = ab.analyze(data, control=a.control, split=_split_arg(a.split), metric=a.metric, exposure=a.exposure,
                              guardrails=a.guardrail or [], sequential=a.sequential, seed=a.seed, alpha=a.alpha,
                              power=a.power, tau=a.tau, min_lift=a.min_lift, correction=a.correction,
                              segment_field=a.segment_field, per_user=a.per_user)
-            paths = ab.save(res, a.out or "abtest.json")
+            paths = ab.save(res, out)
             v = res["verdict"]
             log(f"abtest: {v['headline']} (real data, {len(res['arms'])} variants, control {res['control']})")
             return {"verdict": v["headline"], "decision": v["decision"], "evidence": "real", **paths}
@@ -2309,7 +2330,8 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
         if not a.run_dir or not a.real:
             raise ValueError("abtest score needs --run-dir and --real abtest.json")
         real = market_cli._load_json_arg(a.real if a.real.startswith("@") else "@" + a.real)
-        res = ab.score_simulation(a.run_dir, real, ledger=a.ledger, source=a.source or "", control=a.control)
+        res = ab.score_simulation(a.run_dir, real, ledger=a.ledger, source=a.source or "", control=a.control,
+                                  mapping=_map_arg(a.map))
         r = res["result"]
         log(f"abtest: scored the simulated split in {res['run']} against the real test, {r['hits']} of {r['total']} "
             f"checks hit; appended to {res['ledger']}")
@@ -2345,9 +2367,9 @@ def cmd_triage(c: Optional[Client], a) -> Any:
     try:
         data = tr.load(a.run_dir, a.source)
         t = tr.triage(data, top=a.top, baseline=a.baseline, daily=a.daily, control=a.control)
+        paths = tr.write(t, a.run_dir, a.out)
     except ValueError as e:
         raise CLIError(str(e))
-    paths = tr.write(t, a.run_dir, a.out)
     p = t["plan"]
     log(f"triage: {t['source']} test, {len(t['variants'])} variants; test {', '.join(t['test_for_real'])} for real, "
         f"drop {len(t['drop'])}" + (f"; {p['n_per_arm']:,} per arm" if p["n_per_arm"] else "")
@@ -3523,7 +3545,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--per-user", action="store_true", help="analyze: read rows with a user id next to exposure and "
                                                           "metric columns as per-user ratio rows (default: only when "
                                                           "the ids vary within an arm)")
-    s.add_argument("--tau", type=float, help="analyze: mSPRT mixing SD on the difference (default 10%% of the pooled rate)")
+    s.add_argument("--tau", type=float, help="analyze: mSPRT mixing SD on the difference (default 10%% of the pooled "
+                                             "rate at the first look, fixed before later looks)")
     s.add_argument("--correction", choices=["holm", "bh"], default="holm",
                    help="analyze: multiple-comparison correction across arms and segments (default holm)")
     s.add_argument("--segment-field", help="analyze: column to break results down by, exploratory (default: segment, "
@@ -3543,6 +3566,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ledger", help="score: ledger to append to, created when missing (default: the runs folder's "
                                     "forecast_ledger.jsonl, or abtest_scores.jsonl there when it does not exist)")
     s.add_argument("--source", help="score: where the real result comes from")
+    s.add_argument("--map", action="append", help="score: real=simulated arm pairs (A=#1,B=#2; repeatable) when names "
+                                                  "or positions don't match the arms one to one")
     s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
     s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
                                          "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")

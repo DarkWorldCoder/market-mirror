@@ -1579,12 +1579,14 @@ Request body:
     {
       "variant": "A",
       "visitors": 1000,
-      "conversions": 200
+      "conversions": 200,
+      "refunds": 10
     },
     {
       "variant": "B",
       "visitors": 1000,
-      "conversions": 240
+      "conversions": 240,
+      "refunds": 11
     }
   ],
   "control": "A",

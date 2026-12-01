@@ -58,3 +58,43 @@ def test_seed_zero_and_string_booleans(client):
     assert r.get_json()["data"]["input"]["sequential"] is True
     assert client.post("/api/abtest/analyze", json={"rows": rows, "sequential": "maybe"}).status_code == 400
     assert client.post("/api/abtest/analyze", json={"rows": rows, "seed": 1.5}).status_code == 400
+
+
+ROWS = [{"variant": "A", "visitors": 1000, "conversions": 200}, {"variant": "B", "visitors": 1000, "conversions": 240}]
+
+
+def test_non_finite_options_are_refused(client):
+    for key in ("alpha", "power", "min_lift", "tau"):
+        r = client.post("/api/abtest/analyze", json={"rows": ROWS, key: "nan"})
+        assert r.status_code == 400, key
+        assert "finite" in r.get_json()["error"]
+    assert client.post("/api/abtest/analyze", json={"rows": ROWS, "split": "nan,1"}).status_code == 400
+    assert client.post("/api/abtest/plan", json={"baseline": 0.1, "mde_abs": "inf"}).status_code == 400
+
+
+def test_non_object_bodies_are_a_json_400(client):
+    for route in ("/api/abtest/analyze", "/api/abtest/plan"):
+        r = client.post(route, json=[1, 2])
+        assert r.status_code == 400, route
+        assert r.get_json()["error"] == "the request body must be a JSON object"
+
+
+def test_unexpected_errors_stay_in_the_log(client, monkeypatch):
+    from app.services import abtest as svc
+
+    def boom(*a, **k):
+        raise RuntimeError("secret path /srv/data")
+    monkeypatch.setattr(svc, "analyze", boom)
+    r = client.post("/api/abtest/analyze", json={"rows": ROWS})
+    assert r.status_code == 500
+    assert "secret" not in r.get_json()["error"]
+    monkeypatch.setattr(svc, "plan", boom)
+    r = client.post("/api/abtest/plan", json={"baseline": 0.1, "mde_abs": 0.02})
+    assert r.status_code == 500
+    assert "secret" not in r.get_json()["error"]
+
+
+def test_registry_example_runs(client):
+    body = next(e for e in ENDPOINTS if e["path"] == "/api/abtest/analyze")["body"]
+    r = client.post("/api/abtest/analyze", json=body)
+    assert r.status_code == 200, r.get_json()

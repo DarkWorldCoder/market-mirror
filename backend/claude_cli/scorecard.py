@@ -147,7 +147,16 @@ def _how_far(c: Dict[str, Any]) -> str:
 def from_ledger(rows: List[Dict[str, Any]], notes: List[str]) -> Tuple[List[Dict[str, Any]], List[Tuple[str, Dict, Dict]], int]:
     """Scored forecasts -> comparisons, segment-rate pairs for the gap check, and how many locks are not scored yet."""
     locks = {r.get("sha256"): r for r in rows if r.get("kind") == "lock"}
-    scores = [r for r in rows if r.get("kind") == "score"]
+    latest: Dict[Any, Dict[str, Any]] = {}
+    for r in rows:                       # a lock scored more than once counts once: the latest score replaces the rest
+        if r.get("kind") == "score":
+            latest.pop(r.get("sha256"), None)
+            latest[r.get("sha256")] = r
+    scores = list(latest.values())
+    repeats = sum(1 for r in rows if r.get("kind") == "score") - len(scores)
+    if repeats:
+        notes.append(f"kept the latest score of each locked forecast; {repeats} earlier score{'s' if repeats != 1 else ''} "
+                     "of the same lock left out")
     scored = {r.get("sha256") for r in scores}
     pending = sum(1 for k in locks if k not in scored)
     out: List[Dict[str, Any]] = []
@@ -246,14 +255,47 @@ def _arm_val(arm: Dict[str, Any], side: str) -> Optional[float]:
             "real": ("real_rate", "actual_rate", "real", "actual", "observed")}[side]
     for k in keys:
         if k in arm:
+            if arm.get("unit") == "share":          # written by `abtest score`: always 0-1 shares, never points
+                x = _num(arm[k])
+                return None if x is None else x * 100
             return _rate_points(arm[k])
     return None
 
 
+def _first(res: Dict[str, Any], *keys: str) -> Any:
+    """The first key that is present with a value; 0.0 counts as a value."""
+    return next((res[k] for k in keys if res.get(k) is not None), None)
+
+
+def untrusted(row: Dict[str, Any]) -> bool:
+    """An A/B score whose real result failed the sample ratio check (verdict 'untrusted')."""
+    res = row.get("result") if isinstance(row.get("result"), dict) else {}
+    w = res.get("winner") if isinstance(res.get("winner"), dict) else {}
+    act = row.get("actual") if isinstance(row.get("actual"), dict) else {}
+    return res.get("trusted") is False or "untrusted" in (act.get("decision"), w.get("real_decision"), row.get("decision"))
+
+
+def dedupe_abtest(rows: List[Tuple[Dict[str, Any], str, str]]) -> Tuple[List[Tuple[Dict[str, Any], str, str]], int]:
+    """`abtest score` appends a row on every call. Rows of kind abtest_score for the same run, lock and real result
+    count once: the latest replaces the earlier ones. Other rows pass through."""
+    latest: Dict[str, Tuple[str, int]] = {}
+    for i, (r, _, _) in enumerate(rows):
+        if r.get("kind") == "abtest_score":
+            key = fl.sha({"run": r.get("run"), "lock": r.get("lock_sha256"), "actual": r.get("actual")})
+            latest[key] = max(latest.get(key, ("", -1)), (str(r.get("scored_at") or ""), i))
+    keep = {i for _, i in latest.values()}
+    out = [x for i, x in enumerate(rows) if x[0].get("kind") != "abtest_score" or i in keep]
+    return out, len(rows) - len(out)
+
+
 def from_abtest(row: Dict[str, Any], run_hint: str, notes: List[str], where: str) -> Tuple[List[Dict[str, Any]], Optional[Tuple[str, Dict, Dict]]]:
     """A/B test scores from the abtest branch, whatever their exact shape: arms with simulated and real rates, a
-    predicted and an actual winner, or one simulated and one real rate. Anything else is skipped with a note."""
+    predicted and an actual winner, or one simulated and one real rate. Anything else is skipped with a note. A score
+    against an untrusted real result (failed sample ratio check) is never a comparison; build() counts it apart."""
     run = str(row.get("run") or (row.get("run_dir") and os.path.basename(str(row["run_dir"]))) or run_hint or "?")
+    if untrusted(row):
+        notes.append(f"left out an A/B test score for {run} in {where}: the real result failed the sample ratio check")
+        return [], None
     kind = _abtest_type(row)
     pre = bool(row.get("locked") or row.get("lock_sha256"))     # a ledger row's own sha256 is not a lock
     src = "A/B test score" + (" (locked before the real result)" if pre else "")
@@ -288,7 +330,7 @@ def from_abtest(row: Dict[str, Any], run_hint: str, notes: List[str], where: str
         c["simulated"], c["real"] = pw, aw
         c["how_far"] = f"simulated winner {pw}, real winner {aw}" if pw and aw else c["how_far"]
         out.append(c)
-    s, r = _rate_points(res.get("sim_rate") or res.get("simulated_rate")), _rate_points(res.get("real_rate") or res.get("actual_rate"))
+    s, r = _rate_points(_first(res, "sim_rate", "simulated_rate")), _rate_points(_first(res, "real_rate", "actual_rate"))
     if s is not None and r is not None:
         out.append(_comparison("price" if kind == "price" else "survey_rate", run, src, pre, "test rate", simulated=s, real=r))
     if not out:
@@ -414,7 +456,8 @@ def build(runs_dir: str = "mirofish_runs", ledger: Optional[str] = None) -> Dict
     comps: List[Dict[str, Any]] = []
     seg_pairs: List[Tuple[str, Dict, Dict]] = []
     spreads: List[Tuple[str, str]] = []
-    counts = {"ledger_scores": 0, "backtests": 0, "calibrations": 0, "abtests": 0}
+    counts = {"ledger_scores": 0, "backtests": 0, "calibrations": 0, "abtests": 0, "abtests_untrusted": 0}
+    ab_rows: List[Tuple[Dict[str, Any], str, str]] = []
     ledger = ledger or os.path.join(runs_dir, "forecast_ledger.jsonl")
     pending = 0
     if os.path.isfile(ledger):
@@ -422,12 +465,10 @@ def build(runs_dir: str = "mirofish_runs", ledger: Optional[str] = None) -> Dict
         lc, lp, pending = from_ledger(rows, notes)
         comps += lc
         seg_pairs += lp
-        counts["ledger_scores"] = sum(1 for r in rows if r.get("kind") == "score")
+        counts["ledger_scores"] = len({r.get("sha256") for r in rows if r.get("kind") == "score"})
         for r in rows:
             if r.get("kind") in ("abtest", "abtest_score"):
-                ac, _ = from_abtest(r, "", notes, ledger)     # arm spreads are not audience spreads
-                comps += ac
-                counts["abtests"] += 1 if ac else 0
+                ab_rows.append((r, "", ledger))
             elif r.get("kind") not in ("lock", "score", "abtest", "abtest_score"):
                 notes.append(f"skipped a ledger row of kind '{r.get('kind')}': unknown kind")
     else:
@@ -461,10 +502,18 @@ def build(runs_dir: str = "mirofish_runs", ledger: Optional[str] = None) -> Dict
                 counts["calibrations"] += 1 if (got or verdict) else 0
     for path, hint in ab_files:
         if os.path.isfile(path):
-            for r in _read_jsonl(path, notes):
-                ac, _ = from_abtest(r, hint, notes, path)
-                comps += ac
-                counts["abtests"] += 1 if ac else 0
+            ab_rows += [(r, hint, path) for r in _read_jsonl(path, notes)]
+    ab_rows, repeats = dedupe_abtest(ab_rows)
+    if repeats:
+        notes.append(f"kept the latest A/B test score per run and real result; {repeats} repeated "
+                     f"score{'s' if repeats != 1 else ''} left out")
+    for r, hint, where in ab_rows:
+        if untrusted(r):                       # shown as a labelled count, never in a rate
+            counts["abtests_untrusted"] += 1
+            continue
+        ac, _ = from_abtest(r, hint, notes, where)     # arm spreads are not audience spreads
+        comps += ac
+        counts["abtests"] += 1 if ac else 0
 
     types = {k: summarize_type(k, [c for c in comps if c["type"] == k]) for k, _ in TYPES}
     misses = sorted([c for c in comps if c.get("miss")], key=lambda c: -(c.get("miss_size") or 0))
@@ -514,6 +563,10 @@ def _readings(sc: Dict[str, Any]) -> Tuple[List[str], List[str]]:
         kinds = sorted({c["source"].split(" (")[0] for c in post})
         cannot.append(f"{len(post)} of {n} comparisons were not locked before the real result was known ({', '.join(kinds)}). "
                       "Only locked forecasts rule out hindsight.")
+    if sc["sources"].get("abtests_untrusted"):
+        k = sc["sources"]["abtests_untrusted"]
+        cannot.append(f"Untrusted A/B test scores: {k} (the real result failed the sample ratio check). They are left "
+                      "out of every rate above.")
     if sc["pending_forecasts"]:
         cannot.append(f"{sc['pending_forecasts']} locked forecast{'s are' if sc['pending_forecasts'] != 1 else ' is'} "
                       "not scored yet.")

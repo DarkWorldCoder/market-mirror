@@ -108,12 +108,19 @@ def from_experiment(ex: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def load(run_dir: str, source: str = "auto") -> Dict[str, Any]:
-    summary = _read(os.path.join(run_dir, "summary.json")) or {}
-    found = {"split": from_split(summary),
-             "feed": from_feed(_read(os.path.join(run_dir, "feed_test.json")) or {}),
-             "experiment": from_experiment(_read(os.path.join(run_dir, "experiment_result.json")) or {})}
+    readers = {"split": (from_split, "summary.json"), "feed": (from_feed, "feed_test.json"),
+               "experiment": (from_experiment, "experiment_result.json")}
+    found: Dict[str, Optional[Dict[str, Any]]] = {}
+    errors: Dict[str, str] = {}
+    for key, (fn, name) in readers.items():      # one malformed file does not block the others
+        try:
+            found[key] = fn(_read(os.path.join(run_dir, name)) or {})
+        except (TypeError, ValueError, AttributeError) as e:
+            found[key], errors[key] = None, f"{name} could not be read as a test ({e})"
     available = [k for k, v in found.items() if v]
     if source != "auto":
+        if source in errors:
+            raise ValueError(f"triage: {errors[source]}")
         if not found.get(source):
             raise ValueError(f"triage: no {source} test with 2+ variants in {run_dir} (found: {', '.join(available) or 'none'})")
         pick = source
@@ -121,8 +128,8 @@ def load(run_dir: str, source: str = "auto") -> Dict[str, Any]:
         pick = available[0]
     else:
         raise ValueError(f"triage: {run_dir} has no split test (summary.json), feed test (feed_test.json) or "
-                         "experiment_result.json with 2+ variants")
-    return {**found[pick], "available": available}
+                         "experiment_result.json with 2+ variants" + ("; " + "; ".join(errors.values()) if errors else ""))
+    return {**found[pick], "available": available, **({"read_errors": errors} if errors else {})}
 
 
 # --------------------------------------------------------------------------
@@ -136,17 +143,24 @@ def _wilson(pct: float, n: int, z: float = 1.96) -> List[float]:
 
 def triage(data: Dict[str, Any], top: int = 2, baseline: Optional[float] = None, daily: Optional[float] = None,
            control: Optional[str] = None, alpha: float = 0.05, power: float = 0.8) -> Dict[str, Any]:
+    if daily is not None and (not math.isfinite(daily) or daily <= 0):
+        raise ValueError("triage: --daily must be a positive number (visitors or impressions per day)")
+    if baseline is not None and (not math.isfinite(baseline) or baseline <= 0 or baseline >= 100):
+        raise ValueError("triage: --baseline must be a rate above 0 and below 1 (0.03) or below 100 (3 = 3%)")
     vs = [dict(v) for v in data["variants"]]
     k = float(data.get("shrink") or SHRINK)
     base = sum(v["rate"] for v in vs) / len(vs)
+    exact: Dict[int, Any] = {}                  # unrounded values decide the order and the groups
     for v in vs:
         lo, hi = _wilson(v["rate"], v["n"])
-        v["shrunk"] = round(base + k * (v["rate"] - base), 2)
-        v["interval"] = [round(base + k * (lo - base), 2), round(base + k * (hi - base), 2)]   # 95%, shrunk the same way
-    vs.sort(key=lambda v: (-v["shrunk"], v["order"]))
+        sh, ilo, ihi = base + k * (v["rate"] - base), base + k * (lo - base), base + k * (hi - base)
+        exact[id(v)] = (sh, ilo, ihi)
+        v["shrunk"] = round(sh, 2)
+        v["interval"] = [round(ilo, 2), round(ihi, 2)]   # the 95% Wilson limits, shrunk the same way as the rate
+    vs.sort(key=lambda v: (-exact[id(v)][0], v["order"]))
     leader = vs[0]
     for v in vs:
-        v["group"] = "leader" if v is leader else ("cannot separate" if v["interval"][1] >= leader["interval"][0] else "drop")
+        v["group"] = "leader" if v is leader else ("cannot separate" if exact[id(v)][2] >= exact[id(leader)][1] else "drop")
 
     if control:
         ctrl = next((v for v in vs if v["id"] == control), None)
@@ -176,8 +190,11 @@ def triage(data: Dict[str, Any], top: int = 2, baseline: Optional[float] = None,
         else:
             plan_rel = PLANNING_SHARE * sim_rel
             p2 = min(0.999, p1 * (1 + plan_rel))
-            row.update(planning_relative_lift=round(plan_rel, 4), p1=round(p1, 5), p2=round(p2, 5),
-                       n_per_arm=sample_size(p1, p2, alpha, power))
+            n = sample_size(p1, p2, alpha, power)
+            row.update(planning_relative_lift=round(plan_rel, 4), p1=round(p1, 5), p2=round(p2, 5), n_per_arm=n)
+            if n is None:
+                row["reason"] = (f"can't size it: the baseline {p1:.2%} and the target {p2:.2%} must both be between 0% "
+                                 "and 100% and differ")
         plans.append(row)
     sized = [p["n_per_arm"] for p in plans if p.get("n_per_arm")]
     arms = 1 + len(picks)
@@ -215,7 +232,7 @@ def _warnings(t: Dict[str, Any], vs: List[Dict[str, Any]]) -> List[str]:
     thin = [v["id"] for v in vs if v["n"] < 30]
     if thin:
         w.append(f"Fewer than 30 simulated people or impressions behind {', '.join(thin)}: wide intervals.")
-    w.append("Tests against the control use alpha 0.05 each, with no correction for several arms.")
+    w.append(f"Tests against the control use alpha {t['plan']['alpha']:g} each, with no correction for several arms.")
     return w
 
 
@@ -229,8 +246,8 @@ def markdown(t: Dict[str, Any], run_name: str = "") -> str:
 
     def line(vid: str) -> str:
         v = vs[vid]
-        return (f"{vid} ({v['label']}): simulated {v['rate']:g}%, shrunk {v['shrunk']:g}%, 95% interval "
-                f"{v['interval'][0]:g}-{v['interval'][1]:g}% from {v['n']} simulated "
+        return (f"{vid} ({v['label']}): simulated {v['rate']:g}%, shrunk {v['shrunk']:g}%, 95% Wilson limits shrunk the "
+                f"same way {v['interval'][0]:g}-{v['interval'][1]:g}% from {v['n']} simulated "
                 + ("people" if t["source"] != "feed" else "impressions"))
     L = [f"# Variant triage{': ' + run_name if run_name else ''} (simulated ranking)", "",
          t["label"] + f" Metric: {t['metric']}. Rates are pulled {100 * (1 - t['shrink_factor']):.0f}% toward the "
@@ -260,7 +277,8 @@ def markdown(t: Dict[str, Any], run_name: str = "") -> str:
           + f". Two-sided alpha {p['alpha']}, power {p['power']}.", "",
           "Formula per arm: n = (z(1-a/2) x sqrt(2 pbar (1 - pbar)) + z(1-b) x sqrt(p1 (1 - p1) + p2 (1 - p2)))^2 / (p2 - p1)^2, "
           "with pbar = (p1 + p2) / 2 and p2 = baseline x (1 + half the simulated relative lift).", "",
-          "## All variants (simulated)", "", "| Variant | Simulated | Shrunk | 95% interval | n | Group |", "|---|---|---|---|---|---|"]
+          "## All variants (simulated)", "", "| Variant | Simulated | Shrunk | 95% Wilson limits, shrunk | n | Group |",
+          "|---|---|---|---|---|---|"]
     for v in t["variants"]:
         L.append(f"| {v['id']}{' (control)' if v.get('is_control') else ''} | {v['rate']:g}% | {v['shrunk']:g}% | "
                  f"{v['interval'][0]:g}-{v['interval'][1]:g}% | {v['n']} | {v['group']} |")
@@ -271,10 +289,12 @@ def markdown(t: Dict[str, Any], run_name: str = "") -> str:
 
 def write(t: Dict[str, Any], run_dir: str, out: Optional[str] = None) -> Dict[str, str]:
     path = out or os.path.join(run_dir, "triage.json")
+    md = os.path.splitext(path)[0] + ".md"
+    if os.path.normcase(os.path.abspath(md)) == os.path.normcase(os.path.abspath(path)):
+        raise ValueError(f"triage: --out must not end in .md: the JSON and the Markdown would both be {path}")
     os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(t, f, ensure_ascii=False, indent=2)
-    md = os.path.splitext(path)[0] + ".md"
     with open(md, "w", encoding="utf-8") as f:
         f.write(markdown(t, os.path.basename(os.path.abspath(run_dir))))
     return {"json": os.path.abspath(path), "markdown": os.path.abspath(md)}

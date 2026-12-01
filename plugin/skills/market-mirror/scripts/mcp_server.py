@@ -831,11 +831,11 @@ TOOLS = [
         "intervals, lift, p-values corrected across arms (holm or bh), P(beats control) and expected loss, a sample "
         "ratio check (p < 0.001: can't trust the result), optional always-valid sequential p-values for peeking, Welch "
         "and CUPED on revenue per user, guardrails, exploratory segments, and a verdict (ship / keep running, need about "
-        "N more per arm / no real difference) with what the result does not show. action=plan sizes a test from a "
+        "N more per arm / inconclusive / no real difference) with what the result does not show. action=plan sizes a test from a "
         "baseline and a lift, or from a run's simulated split test (`run`): the shrunk simulated lift and half of it "
         "(simulated gaps run 2-4x larger than real ones); call that effect simulated and a planning assumption. "
         "action=score checks a run's simulated winner against a real abtest.json and appends the score to the forecast "
-        "ledger. Report analyze results as real; report plan-from-run and score inputs as simulated."),
+        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated."),
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
          "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
@@ -849,6 +849,7 @@ TOOLS = [
          "daily": {"type": "number", "description": "plan: daily traffic across all arms"},
          "run": {"type": "string", "description": "plan / score: a run with a simulated split test"},
          "real": {"type": "string", "description": "score: absolute path of abtest.json"},
+         "map": {"type": "string", "description": "score: real=simulated arm pairs, e.g. A=#1,B=#2"},
          "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
          "required": ["action"]}},
     {"name": "scorecard", "description": (
@@ -1458,6 +1459,8 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--run-dir", run_dir, "--real", _regular_file(a["real"], "real")]
             if a.get("control"):
                 args += ["--control", str(a["control"])]
+            if a.get("map"):
+                args += ["--map", str(a["map"])]
         return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
         try:

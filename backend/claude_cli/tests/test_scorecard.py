@@ -24,7 +24,8 @@ class MixedSources(unittest.TestCase):
         cls.sc = scorecard.build(RUNS)
 
     def test_every_source_is_read(self):
-        self.assertEqual(self.sc["sources"], {"ledger_scores": 4, "backtests": 1, "calibrations": 2, "abtests": 3})
+        self.assertEqual(self.sc["sources"], {"ledger_scores": 4, "backtests": 1, "calibrations": 2, "abtests": 3,
+                                             "abtests_untrusted": 0})
         self.assertEqual(self.sc["n_comparisons"], 22)
         self.assertEqual(self.sc["pending_forecasts"], 1)
         self.assertEqual(self.sc["preregistered"], 14)
@@ -160,6 +161,80 @@ class RealAbtestScoreRows(unittest.TestCase):
         self.assertNotIn("locked before", out[0].get("source", ""))
         locked, _ = scorecard.from_abtest(self._row(False, lock="a" * 64), "", [], "x")
         self.assertIn("locked before", locked[0].get("source", ""))
+
+
+class ReviewRoundTwo(unittest.TestCase):
+    """Repeated scores, untrusted A/B results, paired arm rates written by `abtest score`, zero rates."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def write(self, name, rows):
+        with open(os.path.join(self.d, name), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_a_lock_scored_five_times_counts_once(self):
+        lock = {"kind": "lock", "sha256": "c" * 64, "run": "r1", "prediction": {"rate": 30.0}}
+        scores = [{"kind": "score", "sha256": "c" * 64, "run": "r1", "scored_at": f"2026-11-0{i}T00:00:00+00:00",
+                   "actual": {}, "result": {"rate": {"predicted": 30.0, "actual": 20.0 + i}}} for i in range(1, 6)]
+        self.write("forecast_ledger.jsonl", [lock] + scores)
+        sc = scorecard.build(self.d)
+        self.assertEqual(sc["n_comparisons"], 1)
+        self.assertEqual(sc["comparisons"][0]["real"], 25.0)             # the latest score wins
+        self.assertEqual(sc["sources"]["ledger_scores"], 1)
+        self.assertTrue(any("4 earlier scores" in n for n in sc["notes"]))
+
+    def test_repeated_abtest_scores_count_once(self):
+        row = RealAbtestScoreRows()._row(True)
+        self.write("abtest_scores.jsonl", [row, {**row, "scored_at": "2026-12-02T00:00:00+00:00"}, row])
+        sc = scorecard.build(self.d)
+        self.assertEqual(sc["n_comparisons"], 1)
+        self.assertEqual(sc["sources"]["abtests"], 1)
+
+    def test_untrusted_results_stay_out_of_the_rates(self):
+        good = RealAbtestScoreRows()._row(True)
+        bad = RealAbtestScoreRows()._row(True)
+        bad["run"], bad["actual"] = "srm_run", {**bad["actual"], "decision": "untrusted"}
+        self.write("abtest_scores.jsonl", [good, bad])
+        sc = scorecard.build(self.d)
+        self.assertEqual(sc["n_comparisons"], 1)
+        self.assertEqual(sc["sources"]["abtests_untrusted"], 1)
+        self.assertNotIn("srm_run", {c["run"] for c in sc["comparisons"]})
+        self.assertTrue(any(x.startswith("Untrusted A/B test scores: 1") for x in sc["cannot_show"]))
+        self.assertIn("Untrusted A/B test scores: 1", scorecard.markdown(sc))
+        out, _ = scorecard.from_abtest(bad, "", [], "x")
+        self.assertEqual(out, [])
+
+    def test_paired_arms_from_abtest_score(self):
+        import market_cli
+        ab = market_cli.load_service("abtest")
+        run = os.path.join(self.d, "fitloop")
+        os.makedirs(run)
+        with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"marketing": {"split_test": True, "messages_ranked": [
+                {"key": "A", "votes": 40, "convert_yes": 40.0, "convert_yes_shrunk": 38.0},
+                {"key": "B", "votes": 40, "convert_yes": 50.0, "convert_yes_shrunk": 43.5}]}}, f)
+        real = ab.analyze([{"variant": "A", "visitors": 1000, "conversions": 8},
+                           {"variant": "B", "visitors": 1000, "conversions": 9}])
+        ab.score_simulation(run, real)
+        sc = scorecard.build(self.d)
+        c = [x for x in sc["comparisons"] if x["run"] == "fitloop"]
+        self.assertEqual(len(c), 1)
+        self.assertEqual(c[0]["type"], "split_winner")
+        self.assertEqual(sorted(c[0]["pair_errors"]), [39.2, 49.1])      # 40 - 0.8 and 50 - 0.9 points, not 40 - 80
+        self.assertTrue(c[0]["winner_hit"])
+
+    def test_price_scores_land_in_price(self):
+        row = {"kind": "abtest_score", "run": "p1", "test_type": "price", "actual": {"decision": "ship"},
+               "result": {"winner": {"simulated": "$9", "real": "$9", "match": True}}}
+        out, _ = scorecard.from_abtest(row, "", [], "x")
+        self.assertEqual(out[0]["type"], "price")
+
+    def test_zero_rates_are_kept(self):
+        out, _ = scorecard.from_abtest({"run": "z", "sim_rate": 0.0, "real_rate": 0.1}, "", [], "x")
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["simulated"], 0.0)
 
 
 class CLI(unittest.TestCase):

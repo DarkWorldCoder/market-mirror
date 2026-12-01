@@ -146,5 +146,60 @@ class CLI(unittest.TestCase):
         self.assertFalse(json.loads(p.stdout.strip().splitlines()[-1])["success"])
 
 
+
+class ReviewRoundTwo(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+
+    def data(self, *rates, n=200):
+        return {"source": "split", "metric": "would convert (%)", "shrink": 0.55,
+                "variants": [{"id": f"v{i}", "label": f"v{i}", "rate": r, "n": n, "order": i} for i, r in enumerate(rates)]}
+
+    def test_warning_reports_the_alpha_used(self):
+        t = triage.triage(self.data(20.0, 30.0), baseline=0.03, alpha=0.01)
+        self.assertIn("alpha 0.01 each", " ".join(t["warnings"]))
+        self.assertNotIn("alpha 0.05", " ".join(t["warnings"]))
+
+    def test_limits_are_labelled_as_shrunk(self):
+        md = triage.markdown(triage.triage(self.data(20.0, 30.0), baseline=0.03))
+        self.assertIn("95% Wilson limits shrunk the same way", md)
+        self.assertIn("95% Wilson limits, shrunk", md)
+
+    def test_bad_baseline_and_daily_are_refused(self):
+        for kw in ({"baseline": 0}, {"baseline": 100}, {"baseline": float("nan")}, {"daily": -5},
+                   {"daily": 0}, {"daily": float("inf")}):
+            with self.assertRaises(ValueError, msg=kw):
+                triage.triage(self.data(20.0, 30.0), **kw)
+
+    def test_unsized_candidate_has_a_reason(self):
+        t = triage.triage(self.data(20.0, 30.0), baseline=0.999)      # p2 is capped at 0.999 = p1
+        c = t["plan"]["per_candidate"][0]
+        self.assertIsNone(c["n_per_arm"])
+        self.assertIn("can't size it", c["reason"])
+        self.assertIn("can't size it", triage.markdown(t))
+
+    def test_ranking_uses_unrounded_values(self):
+        t = triage.triage(self.data(10.000, 10.004))
+        self.assertEqual(t["variants"][0]["shrunk"], t["variants"][1]["shrunk"])   # equal once rounded
+        self.assertEqual(t["leader"], "v1")                                          # but v1 is ahead unrounded
+
+    def test_a_broken_file_does_not_block_another_source(self):
+        with open(os.path.join(self.d, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump({"marketing": ["not", "an", "object"]}, f)
+        shutil.copy(os.path.join(RUN, "feed_test.json"), os.path.join(self.d, "feed_test.json"))
+        data = triage.load(self.d)
+        self.assertEqual(data["source"], "feed")
+        self.assertIn("split", data["read_errors"])
+        with self.assertRaises(ValueError) as e:
+            triage.load(self.d, "split")
+        self.assertIn("summary.json could not be read", str(e.exception))
+
+    def test_md_output_is_refused(self):
+        t = triage.triage(self.data(20.0, 30.0), baseline=0.03)
+        with self.assertRaises(ValueError):
+            triage.write(t, self.d, os.path.join(self.d, "triage.md"))
+        self.assertFalse(os.path.exists(os.path.join(self.d, "triage.md")))
+
 if __name__ == "__main__":
     unittest.main()
