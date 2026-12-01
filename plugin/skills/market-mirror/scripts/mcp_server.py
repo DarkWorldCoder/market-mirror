@@ -804,12 +804,37 @@ TOOLS = [
     {"name": "run_test", "description": (
         "Test anything from one spec on a prepared simulation: type = ad | message | price | offer | positioning | naming | landing | "
         "launch | pitch | email | creator_post | channel_mix | maxdiff (variants = claims or features to rank) | conjoint "
-        "(attributes {name: [levels]}, price_attribute?, held_fixed?) | gabor_granger (variants = prices); variants = the things to compare (ad creatives, message lines, prices, "
+        "(attributes {name: [levels]}, price_attribute?, held_fixed?) | gabor_granger (variants = prices) | five_second | "
+        "first_click | preference (variants = page screenshots; page_test explains them); variants = the things to compare (ad creatives, message lines, prices, "
         "offer wordings, names, landing pages, launch posts with rounds, pitch scripts, emails); audience {segments, countries}; "
         "metric (default per type); budget {amount, cpm, currency}; rounds (launch). Returns one result shape for every type: each "
         "variant's metric with a 95% margin, the winner, the lift, whether it is clear or a tie, and how to read it. Background job."),
      "inputSchema": {"type": "object", "properties": {"simulation_id": {"type": "string"}, "spec": {"type": "object"}, "brand": {"type": "string"},
                                                       "run": {"type": "string"}}, "required": ["simulation_id", "spec"]}},
+    {"name": "page_test", "description": (
+        "Page tests on simulated people, from page screenshots (one vision-model call per person, so it costs money: "
+        "show the owner the plan first). kind five_second: each person sees one page 'for five seconds', then says from "
+        "memory what it offers, who it is for and what to do next; recall is scored against key_points (or the brief). "
+        "kind first_click: each person names where they would click first for `task`, as an element and a region of a "
+        "3x3 grid; answers add up to a heat grid, and a page with target cells gets the share that hit them. kind "
+        "preference: exactly two pages, shown in a random order per person (saved), a pick with reasons and a Wilson "
+        "interval, plus an order check. pages: [{id, name, image (absolute path or https URL), key_points?, target?}]. "
+        "Writes experiment_result.json, page_<kind>.json, page_<kind>_plan.csv (the same test block by block to set "
+        "up in Lyssna or Maze) and page_<kind>_answers.csv into the run folder, and a dashboard block. Every result is "
+        "simulated: a cheap screen before a real panel. Needs a prepared simulation and a vision-capable API model. "
+        "Background job."),
+     "inputSchema": {"type": "object", "properties": {
+         "simulation_id": {"type": "string"},
+         "kind": {"type": "string", "enum": ["five_second", "first_click", "preference"]},
+         "pages": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}},
+         "task": {"type": "string", "description": "first_click: what people try to do"},
+         "question": {"type": "string", "description": "preference: the question asked (default: which would you rather use)"},
+         "key_points": {"type": "array", "items": {"type": "string"}, "description": "five_second: what the page must get across"},
+         "brief": {"type": "string", "description": "five_second: brief whose sentences become key points when key_points is missing"},
+         "target": {"type": "array", "items": {"type": "string"}, "description": "first_click: target cells, e.g. top-right"},
+         "seconds": {"type": "integer"}, "people": {"type": "integer"}, "name": {"type": "string"},
+         "run": {"type": "string", "description": "run folder under mirofish_runs to write into (default mirofish_runs/page_tests/...)"}},
+         "required": ["simulation_id", "kind", "pages"]}},
     {"name": "email_test", "description": (
         "Email campaign test on the simulated people's inboxes: pass emails [{id, from_name, subject, preheader, body, cta, "
         "send_time (morning|midday|evening|night), segments?, sequence?: [{delay_days, subject, body}]}] plus optional list_size and "
@@ -1572,6 +1597,41 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if run_dir:
             args += ["--run-dir", run_dir]
         return job(args, f"test {a['spec'].get('type', '')}")
+    if name == "page_test":
+        kind = a.get("kind")
+        if kind not in ("five_second", "first_click", "preference"):
+            return {"error": "kind must be five_second, first_click or preference"}
+        pages = a.get("pages")
+        if not isinstance(pages, list) or not pages or len(pages) > 6:
+            return {"error": "pages must list 1 to 6 screenshots"}
+        try:
+            clean = []
+            for p in pages:
+                if not isinstance(p, dict):
+                    raise ValueError("each page must be an object with an image")
+                img = p.get("image")
+                if not (isinstance(img, str) and img.startswith("https://")):
+                    img = _regular_file(img, "page image")              # reads may sit outside mirofish_runs
+                clean.append({**{k: p[k] for k in ("id", "name", "key_points", "target") if p.get(k) is not None},
+                              "image": img})
+            if a.get("run"):
+                run_dir = _contained_run(a["run"])
+            else:
+                os.makedirs(os.path.join(_runs_root(), "page_tests"), exist_ok=True)
+                run_dir = os.path.join(_contained_dir(os.path.join(_runs_root(), "page_tests")),
+                                       f"{kind}_{uuid.uuid4().hex[:8]}")
+                os.makedirs(run_dir, exist_ok=True)
+            spec_path = _contained_write(os.path.join(run_dir, "page_test_spec.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        spec = {"type": kind, "name": str(a.get("name") or f"page_{kind}")[:80], "variants": clean,
+                **{k: a[k] for k in ("task", "question", "key_points", "brief", "seconds", "target") if a.get(k) is not None}}
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=2)
+        args = ["cli", "test", "--simulation", str(a["simulation_id"]), "--spec", "@" + spec_path, "--run-dir", run_dir]
+        if a.get("people"):
+            args += ["--limit", str(int(a["people"]))]
+        return job(args, f"page test {kind}")
     if name == "email_test":
         run_dir = a.get("run")
         run_dir = (run_dir if os.path.isabs(run_dir) else os.path.join("mirofish_runs", run_dir)) if run_dir else None
@@ -1941,7 +2001,7 @@ RELATED_TASK = "io.modelcontextprotocol/related-task"
 # A listed tool may still answer synchronously (ask_buyers action "ask", a declined spend): call_tool returns
 # the plain result when no job_id comes back, so task clients get no task for those calls.
 LONG_TOOLS = {"market_test", "study", "run_test", "pitch", "email_test", "website_test", "ad_patterns", "quickstart",
-              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers"}
+              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers", "page_test"}
 TASK_TTL_MS, TASK_MAX_TTL_MS, POLL_MS = 24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 5000
 ELICIT_TIMEOUT = _env_float("MARKET_MIRROR_ELICIT_TIMEOUT", 600)
 SERVER_INFO = {"name": "market-mirror", "version": "0.5.0"}

@@ -1,7 +1,8 @@
 """
 experiments.py - test anything: one experiment spec, one dispatcher, one result shape.
 
-    {"type": "ad|message|price|offer|positioning|naming|landing|launch|pitch|email|creator_post|channel_mix|conjoint",
+    {"type": "ad|message|price|offer|positioning|naming|landing|launch|pitch|email|creator_post|channel_mix|conjoint|
+              five_second|first_click|preference",
      "name": "...", "variants": [...], "audience": {"segments": [...], "countries": [...]}, "metric": "...",
      "budget": {...}, "rounds": 6, ...type-specific keys}
 
@@ -20,14 +21,17 @@ from typing import Any, Callable, Dict, List, Optional
 
 TYPES = ("ad", "message", "price", "offer", "positioning", "naming", "landing", "launch", "pitch", "email",
          "creator_post", "channel_mix", "conjoint", "search_content", "organic_content", "nurture", "retention",
-         "referral", "sales_outreach", "sales_followup", "maxdiff", "gabor_granger")
+         "referral", "sales_outreach", "sales_followup", "maxdiff", "gabor_granger", "five_second", "first_click",
+         "preference")
+PAGE_TYPES = ("five_second", "first_click", "preference")
 METRIC_DEFAULT = {"ad": "expected_ctr", "message": "convert_yes", "price": "convert_yes", "offer": "convert_yes",
                   "positioning": "convert_yes", "naming": "convert_yes", "landing": "conversion_after_click",
                   "launch": "brand_post_engagement", "pitch": "pitch_score", "email": "click_rate",
                   "creator_post": "brand_post_engagement", "channel_mix": "expected_ctr", "conjoint": "share_of_choice",
                   "search_content": "convert_yes", "organic_content": "convert_yes", "nurture": "click_rate",
                   "retention": "click_rate", "referral": "convert_yes", "sales_outreach": "pitch_score",
-                  "sales_followup": "pitch_score", "maxdiff": "best_minus_worst", "gabor_granger": "share_buy"}
+                  "sales_followup": "pitch_score", "maxdiff": "best_minus_worst", "gabor_granger": "share_buy",
+                  "five_second": "recall", "first_click": "first_click_share", "preference": "preference_share"}
 PLATFORMS = ("facebook", "instagram", "tiktok", "reddit", "linkedin", "x")
 
 
@@ -51,6 +55,10 @@ def normalize(spec: Any) -> Dict[str, Any]:
         raise ValueError("a maxdiff test needs 3+ items (variants)")
     if t == "gabor_granger" and len(variants or spec.get("prices") or []) < 3:
         raise ValueError("a gabor_granger test needs 3+ prices (variants)")
+    if t == "preference" and len(variants) != 2:
+        raise ValueError("a preference test needs exactly two variants (page screenshots A and B)")
+    if t == "first_click" and not str(spec.get("task") or "").strip():
+        raise ValueError("a first_click test needs a task, e.g. 'Where would you click to start a free trial?'")
     out = {"type": t, "name": str(spec.get("name") or t), "variants": variants, "audience": spec.get("audience") or {},
            "metric": str(spec.get("metric") or METRIC_DEFAULT[t]), "budget": spec.get("budget") or {}, "rounds": int(spec.get("rounds") or 0),
            "seeds": max(1, int(spec.get("seeds") or 1)), "extra": {k: v for k, v in spec.items()
@@ -277,6 +285,9 @@ def conclude(exp: Dict[str, Any], rows: List[Dict[str, Any]], files: Dict[str, s
         "conjoint": "attribute importance (range of part-worths, multinomial logit); willingness to pay is a direction only",
         "maxdiff": "best-minus-worst score per item (x100) with a bootstrap interval over people",
         "gabor_granger": "share who would buy at each price (stated; runs optimistic); revenue-max price on that curve",
+        "five_second": "share of the page's key points a simulated person recalled after a 'five-second' look (each person saw one page)",
+        "first_click": "share of first clicks in the target region (or in the most-clicked region when no target is set), from a 3x3 grid",
+        "preference": "share of simulated people who preferred each design (A and B shown in a random order per person), Wilson interval",
     }.get(exp["type"], "")
     return {"type": exp["type"], "name": exp["name"], "metric": exp["metric"],
             "audience": exp.get("audience") or {}, "exposure_context": exp.get("exposure_context"),
@@ -362,7 +373,16 @@ def run(c, exp: Dict[str, Any], simulation_id: str, run_dir: str, log: Callable[
         res = _read(os.path.join(run_dir, f"choice_{t}.json"))
         files[t] = os.path.join(run_dir, f"choice_{t}.json")
         rows = from_choice(t, res)
+    elif t in PAGE_TYPES:
+        spec = {**exp["extra"], "pages": exp["variants"]}
+        engines["page"](c, simulation_id, t, spec, run_dir, log)
+        res = _read(os.path.join(run_dir, f"page_{t}.json"))
+        files[t] = os.path.join(run_dir, f"page_{t}.json")
+        rows = from_page(t, res)
     result = conclude(exp, rows, files)
+    if t in PAGE_TYPES:
+        result["simulated"] = True
+        result["label"] = res.get("label") or "Simulated people, not a real panel."
     with open(os.path.join(run_dir, "experiment_result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
     return result
@@ -390,6 +410,53 @@ def from_choice(t: str, res: Dict[str, Any]) -> List[Dict[str, Any]]:
             rows.append({"id": str(r["price"]), "label": f'at {r["price"]}', "value": None if share is None else round(100 * share, 1),
                          "margin": margin, "n": n, "revenue_index": r.get("revenue_index")})
     return rows
+
+
+def _half(ci: Any) -> Optional[float]:
+    return round(50 * (ci[1] - ci[0]), 1) if isinstance(ci, list) and len(ci) == 2 else None
+
+
+def _pct(v: Any) -> Optional[float]:
+    return None if v is None else round(100 * float(v), 1)
+
+
+def from_page(t: str, res: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Page-test results as experiment rows (all values in %, margins are half the 95% interval)."""
+    rows = []
+    if t == "five_second":
+        for p in res.get("pages") or []:
+            rows.append({"id": p["id"], "label": p.get("name") or p["id"], "value": _pct(p.get("recall_mean")),
+                         "margin": _half(p.get("recall_ci")), "n": p.get("n"), "unit": "%",
+                         "points": [{"point": x["point"], "recalled": _pct(x.get("recalled"))} for x in p.get("points") or []]})
+    elif t == "first_click":
+        for p in res.get("pages") or []:
+            grid, target = p.get("grid") or {}, p.get("target")
+            if target:
+                value, margin, basis = _pct(target.get("share")), _half(target.get("ci")), "target " + " ".join(target["cells"])
+            else:
+                top = grid.get("top_cell")
+                n = grid.get("n") or 0
+                k = sum(c for row, names in zip(grid.get("counts") or [], grid.get("rows") or []) for c, nm in zip(row, names) if nm == top)
+                value, basis = (round(100 * k / n, 1) if n else None), f"most-clicked region {top}"
+                margin = _half(_wilson(k, n))
+            rows.append({"id": p["id"], "label": p.get("name") or p["id"], "value": value, "margin": margin,
+                         "n": grid.get("n"), "unit": "%", "basis": basis, "grid": grid.get("shares"),
+                         "top_cell": grid.get("top_cell")})
+    else:
+        for pid, s in (res.get("shares") or {}).items():
+            rows.append({"id": pid, "label": s.get("name") or pid, "value": _pct(s.get("share")), "margin": _half(s.get("ci")),
+                         "n": s.get("n"), "unit": "%", "position_check": res.get("position")})
+    return rows
+
+
+def _wilson(k: int, n: int, z: float = 1.96) -> Optional[List[float]]:
+    if not n:
+        return None
+    p = k / n
+    den = 1 + z * z / n
+    mid = (p + z * z / (2 * n)) / den
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / den
+    return [max(0.0, mid - half), min(1.0, mid + half)]
 
 
 def _read(path: str) -> Dict[str, Any]:

@@ -979,6 +979,48 @@ def choice_test(c, simulation_id: str, kind: str, spec: Dict[str, Any], out_dir:
             "usage": result.get("usage")}
 
 
+def page_test(c, simulation_id: str, kind: str, spec: Dict[str, Any], out_dir: str, log, limit: Optional[int] = None,
+              segment: str = "", base_dir: str = ".") -> Dict[str, Any]:
+    """Five-second, first-click or preference test of page screenshots on the simulated people -> page_<kind>.json,
+    plus page_<kind>_plan.csv (the same test block by block for Lyssna or Maze) and page_<kind>_answers.csv (the
+    simulated answers, one row per person)."""
+    svc = load_service("page_tests")
+    spec = dict(spec)
+    pages = []
+    for i, p in enumerate(spec.get("pages") or spec.get("variants") or []):
+        p = dict(p) if isinstance(p, dict) else {"image": str(p)}
+        img = p.get("image")
+        if isinstance(img, str) and img and not img.startswith(("data:image/", "https://")):
+            uri = _image_data_uri(img, base_dir)
+            if not uri:
+                raise ValueError(f"page {p.get('id') or i + 1}: screenshot not found, not an image or over 4 MB: {img}")
+            p["source"] = os.path.basename(img)
+            p["image"] = uri
+        pages.append(p)
+    spec["pages"] = pages
+    spec.pop("variants", None)
+    svc.normalize(kind, spec)                       # fail here, before the backend is asked
+    body = {"simulation_id": simulation_id, "kind": kind, "spec": spec, "segment": segment,
+            **({"max_personas": limit} if limit else {})}
+    started = c.data("POST", "/api/simulation/page-test", json=body, timeout=300)
+    log(f"page-test: {kind} with {started.get('people')} simulated people (one vision call each)")
+    wait_task(c, started["task_id"], "page-test", log)
+    result = c.data("GET", f"/api/simulation/{simulation_id}/page-test")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, svc.FILE[kind])
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    stem = os.path.splitext(path)[0]
+    with open(stem + "_plan.csv", "w", encoding="utf-8", newline="") as f:
+        f.write(svc.panel_plan_csv(kind, svc.normalize(kind, spec)))
+    with open(stem + "_answers.csv", "w", encoding="utf-8", newline="") as f:
+        f.write(svc.answers_csv(result))
+    log(f"page-test: {result.get('answered')}/{result.get('people')} answered (simulated) -> {path}")
+    return {"page_test": os.path.abspath(path), "kind": kind, "answered": result.get("answered"),
+            "panel_plan_csv": os.path.abspath(stem + "_plan.csv"), "answers_csv": os.path.abspath(stem + "_answers.csv"),
+            "usage": result.get("usage"), "label": result.get("label")}
+
+
 def focus_group(c, simulation_id: str, guide: List[str], out_dir: str, log, people: int = 6, segment: str = "",
                 offer: str = "", goal: str = "", rounds: int = 1, agent_ids: Optional[List[int]] = None) -> Dict[str, Any]:
     """A moderated focus group of saved personas: private verdict, discussion, private verdict, themes."""

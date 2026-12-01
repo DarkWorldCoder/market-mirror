@@ -1,0 +1,17 @@
+{
+  "type": "preference",
+  "name": "light_vs_dark",
+  "question": "Which of these two homepages would you rather sign up from?",
+  "variants": [
+    {
+      "id": "home_a",
+      "name": "Light homepage",
+      "image": "home_a.png"
+    },
+    {
+      "id": "home_b",
+      "name": "Dark homepage",
+      "image": "home_b.png"
+    }
+  ]
+}

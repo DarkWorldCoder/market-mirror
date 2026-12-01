@@ -3249,7 +3249,9 @@ def cmd_emailtest(c: Client, a) -> Any:
 
 
 def cmd_test(c: Client, a) -> Any:
-    """One spec, any test type: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post, channel_mix."""
+    """One spec, any test type: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post,
+    channel_mix, maxdiff, conjoint, gabor_granger, and the page tests five_second, first_click, preference (screenshot
+    paths in the spec are read relative to the spec file)."""
     import experiments
     spec = market_cli._load_json_arg(a.spec)
     try:
@@ -3257,6 +3259,7 @@ def cmd_test(c: Client, a) -> Any:
     except ValueError as e:
         raise CLIError(f"test: {e}")
     out_dir = a.run_dir or os.path.join("mirofish_runs", f"{a.simulation}_{re.sub(r'[^A-Za-z0-9._-]+', '_', exp['name'])}")
+    spec_dir = os.path.dirname(os.path.abspath(a.spec[1:])) if str(a.spec).startswith("@") else os.getcwd()
     engines = {
         "feedtest": lambda c_, sid, spec_arg, run_dir, log_, seeds=1: market_cli.feedtest(
             c_, sid, spec_arg, run_dir, log_, None, None, 3, 5, a.limit, a.parallel, 2, True, seeds),
@@ -3269,6 +3272,8 @@ def cmd_test(c: Client, a) -> Any:
         "emailtest": lambda c_, sid, spec_arg, run_dir, log_: market_cli.emailtest(c_, sid, spec_arg, run_dir, log_, 5, a.parallel, None, a.limit),
         "collect": collect, "load_bundle": exporter.load_run_dir,
         "choice": lambda c_, sid, kind, spec, run_dir, log_: market_cli.choice_test(c_, sid, kind, spec, run_dir, log_, a.limit),
+        "page": lambda c_, sid, kind, spec, run_dir, log_: market_cli.page_test(
+            c_, sid, kind, spec, run_dir, log_, a.limit, base_dir=spec_dir),
     }
     try:
         res = experiments.run(c, exp, a.simulation, out_dir, log, engines, brand=a.brand or "")
@@ -4207,7 +4212,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="study folder (default mirofish_runs/<name>)")
     s.add_argument("--no-report", action="store_true", help="skip the one-call study report")
 
-    s = sub.add_parser("test", help="test anything from one spec: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post, channel_mix")
+    s = sub.add_parser("test", help="test anything from one spec: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, "
+                                    "creator_post, channel_mix, maxdiff, conjoint, gabor_granger, and page tests on screenshots: "
+                                    "five_second, first_click, preference")
     s.add_argument("--simulation", required=True)
     s.add_argument("--spec", required=True, help="@experiment.json: {type, name, variants[], audience{segments,countries}, metric, budget, rounds, ...}")
     s.add_argument("--brand", help="brand name (poster of launch posts, product in pitches)")

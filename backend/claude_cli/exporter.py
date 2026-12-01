@@ -106,7 +106,7 @@ RUN_FILES = [
     "gtm_suite", "buying_committee", "creative_optimizer", "sales_battlecard", "journey_sim", "pricing_conjoint", "competitor_intel",
     "cro_lab", "landing_teardown", "sales_roleplay", "causal_whatif", "segment_personalization",
     "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response", "scorecard", "norms_position",
-    "abtest",
+    "abtest", "page_five_second", "page_first_click", "page_preference",
 ]
 
 
@@ -1322,6 +1322,7 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
                          ("test ideas", lambda: report_view.ideas_section(bundle.get("ideas"), insights.get("ideas"))),
                          ("ad patterns", lambda: report_view.ad_patterns_section(bundle.get("ad_patterns"), insights.get("adpatterns"))),
                          ("choice tests", lambda: report_view.choice_section(bundle)),
+                         ("page tests", lambda: report_view.page_tests_section(bundle)),
                          ("focus group", lambda: report_view.focus_group_section(bundle.get("focus_group"))),
                          ("track record", lambda: report_view.track_record_section(bundle.get("scorecard"))),
                          ("category norms", lambda: report_view.norms_section(bundle.get("norms_position"))),

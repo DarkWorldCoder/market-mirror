@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -178,7 +178,7 @@ PHASE_TOOLS: Dict[str, tuple] = {
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
-             "bass", "mmm", "geo_holdout", "creative_metrics", "cli"),
+             "bass", "mmm", "geo_holdout", "creative_metrics", "page_test", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
                "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli"),
 }
@@ -203,6 +203,7 @@ LABELS = {
     "geo_holdout": "Planning or reading a geo-holdout test",
     "calibrate_regression": "Calibrating coefficients with real answers",
     "creative_metrics": "Reading real creative metrics",
+    "page_test": "Running the page test (simulated)",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -211,7 +212,7 @@ LABELS = {
 
 # Results that come from simulated buyers carry a Simulated badge, set by the renderer from this list.
 SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website_test", "results", "compare_runs",
-             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass"}
+             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass", "page_test"}
 
 FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass",
             "mmm", "geo", "calibrate-regression", "creative-metrics"}
@@ -220,6 +221,7 @@ OUTSIDE_NOTES = {
     "browse_page": "opens the public page you gave in a read-only browser",
     "understand": "reads the web page you gave",
     "creative_check": "fetches the creatives from their web addresses",
+    "page_test": "fetches the screenshots from their web addresses",
     "ad_patterns": "sends the ads to Jev, an outside labelling service",
     "provider_setup": "asks your model provider which models it offers (no model call)",
     "website_test": "sends simulated visitors to the live website",
@@ -283,6 +285,10 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "website_test":
         bump(SPEND)
         bump(OUTSIDE, OUTSIDE_NOTES["website_test"])
+    if name == "page_test":
+        bump(SPEND)        # one vision-model call per simulated person
+        if _https(p.get("image") for p in args.get("pages") or [] if isinstance(p, dict)):
+            bump(OUTSIDE, OUTSIDE_NOTES["page_test"])
     if name in ("research", "browse_page", "brain_response", "experiment_sync"):
         bump(OUTSIDE, OUTSIDE_NOTES[name])
     if name == "provider_setup" and args.get("action") == "check":
@@ -373,6 +379,9 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
         return {name: 2}
     if name == "creative_check":
         return {"vision": max(1, len(a.get("creatives") or []))}
+    if name == "page_test":
+        n = int(a.get("people") or 0) or p
+        return {"page_test": n} if n else {}
     if name == "ad_patterns":
         n = len(a.get("rows") or []) or int(a.get("max_ads") or 0)
         return {"labels": math.ceil(n / 5)} if n else {}
