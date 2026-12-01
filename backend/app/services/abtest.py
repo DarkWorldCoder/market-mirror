@@ -1269,7 +1269,15 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     open_comps = [c for c in comps if not c["significant"]]
     inside = [c for c in open_comps if c["lift_pct"]["lo"] is not None and
               -100 * min_lift < c["lift_pct"]["lo"] and c["lift_pct"]["hi"] < 100 * min_lift]
-    if open_comps and len(inside) == len(open_comps):
+    if losers and open_comps and len(inside) == len(open_comps):
+        # some variants did significantly worse and the rest are within the smallest lift worth finding:
+        # that is not "no real difference", it is "keep the control"
+        return {"decision": "keep_control", "headline": f"Keep {control}: no variant did better, and "
+                                                        f"{', '.join(c['variant'] for c in losers)} did worse",
+                "reasons": reasons + [f"{c['variant']} came in {abs(c['diff_points']['value']):.3g} points lower "
+                                      f"(p = {c[p_key]:.4g})." for c in losers]
+                + [f"The other lift intervals sit inside +/-{100 * min_lift:g}%."], "ship": None}
+    if open_comps and len(inside) == len(open_comps) and not losers:
         return {"decision": "no_difference", "headline": "No real difference",
                 "reasons": reasons + [f"Every lift interval sits inside +/-{100 * min_lift:g}%, the smallest lift worth "
                                       "finding. Treat the variants as equal on this metric."],

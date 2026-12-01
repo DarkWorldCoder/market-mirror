@@ -452,6 +452,13 @@ class CodeRabbitFixes(unittest.TestCase):
         self.assertEqual(zero["decision"], "keep_running")
         self.assertEqual(ab.analyze(agg(("A", 200000, 8000), ("B", 200000, 8010)))["verdict"]["decision"], "no_difference")
 
+    def test_a_significant_loser_is_never_no_difference(self):
+        # B is within +/-5% of A; C is clearly worse. Not "no real difference": keep the control.
+        v = ab.analyze(agg(("A", 200000, 8000), ("B", 200000, 8010), ("C", 200000, 6800)))["verdict"]
+        self.assertEqual(v["decision"], "keep_control")
+        self.assertIn("C did worse", v["headline"])
+        self.assertIsNone(v["ship"])
+
     def test_zero_planning_target_does_not_divide_by_zero(self):
         users = [{"variant": v, "user_id": f"{v}{i}", "clicks": i % 3, "impressions": 3 + i % 4}
                  for i in range(40) for v in ("A", "B")]
