@@ -1337,7 +1337,7 @@ LONG_TOOLS = {"market_test", "study", "run_test", "pitch", "email_test", "websit
               "setup", "cli"}
 TASK_TTL_MS, TASK_MAX_TTL_MS, POLL_MS = 24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 5000
 ELICIT_TIMEOUT = _env_float("MARKET_MIRROR_ELICIT_TIMEOUT", 600)
-SERVER_INFO = {"name": "market-mirror", "version": "0.4.2"}
+SERVER_INFO = {"name": "market-mirror", "version": "0.5.0"}
 INSTRUCTIONS = ("MarketMirror tests marketing and sales decisions on simulated buyers. Start with doctor; run setup if "
                 "the engine is missing; use market_test for everything; show the user the personas before approving "
                 "spend; report results as simulated directions with their margins.")
