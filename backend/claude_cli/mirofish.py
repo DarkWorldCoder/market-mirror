@@ -2510,6 +2510,47 @@ def cmd_library(c: Optional[Client], a) -> Any:
             "top_audiences": st["top_audiences"], "top_messages": st["top_messages"]}
 
 
+def cmd_geo(c: Optional[Client], a) -> Any:
+    """Geo-holdout test: plan (test and control markets, power, minimum detectable lift, weeks) from real market history,
+    or analyze a finished test with a synthetic control and a placebo interval. Offline, stdlib only."""
+    import geo as gm
+    try:
+        if not os.path.isfile(a.history):
+            raise ValueError(f"no history file at {a.history}")
+        anchor = gm._parse_date(a.start) if a.action == "analyze" and a.start else None
+        hist = gm.read_history(a.history, kpi=a.kpi, date_col=a.date_col, market_col=a.market_col, anchor=anchor)
+        treated = [x.strip() for x in (a.treated or "").split(",") if x.strip()] or None
+        if a.action == "plan":
+            lift, info = a.lift, None
+            if a.run_dir:
+                if a.lift is not None:
+                    raise ValueError("pass --lift or --run-dir, not both")
+                info = gm.simulated_lift(a.run_dir)
+                lift = info["planning_lift"]
+            if lift is not None and not (0 < lift < 1):
+                raise ValueError("--lift must be a relative lift above 0 and below 1, e.g. 0.05")
+            res = gm.plan(hist, treat=a.treat, weeks=a.weeks, lift=lift, sims=a.sims, seed=a.seed, treated=treated,
+                          controls=a.controls, lift_info=info)
+            default = os.path.join(a.run_dir, "geo_plan.json") if a.run_dir else \
+                os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_plan.json")
+        else:
+            if not treated or not a.start:
+                raise ValueError("geo analyze needs --treated A,B and --start 2026-11-01")
+            res = gm.analyze(hist, treated, a.start, a.end, controls=a.controls)
+            default = os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_analysis.json")
+        out = a.out or default
+        if os.path.realpath(out) == os.path.realpath(a.history):
+            raise ValueError("the output is the history file; pass --out to write elsewhere")
+        paths = gm.write(res, out)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"geo {a.action}: {e}")
+    log(f"geo {a.action}: {res['reading']}")
+    keys = (("treated", "power", "mde", "weeks_needed", "planning_lift", "planning_lift_info", "evidence")
+            if a.action == "plan" else ("treated", "lift", "ci", "incremental", "incremental_ci", "interval_basis",
+                                        "significant", "evidence"))
+    return {"reading": res["reading"], **{k: res.get(k) for k in keys}, **paths}
+
+
 def cmd_norms(c: Optional[Client], a) -> Any:
     """Category norms from saved runs (simulated) and imported real results (real), kept apart. build writes
     <runs>/norms.json/.md; show writes <run>/norms_position.json/.md with percentile badges for the dashboard."""
@@ -3876,6 +3917,29 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--real", action="append", help="extra real results: an ads-import JSON, normalized actuals or "
                                                    "abtest.json (repeatable)")
 
+    s = sub.add_parser("geo", help="geo-holdout test from real market history: plan (test and control markets, power, "
+                                   "minimum detectable lift, weeks) or analyze (synthetic control lift with a placebo "
+                                   "interval) (offline)")
+    s.add_argument("action", choices=["plan", "analyze"])
+    s.add_argument("--history", required=True, help="CSV / JSON of a KPI per market per week (date, market, kpi) or a "
+                                                    "wide CSV (date + one column per market); daily rows are summed into weeks")
+    s.add_argument("--kpi", help="KPI column (default sales, revenue, conversions ... or the first numeric column)")
+    s.add_argument("--date-col", default="date")
+    s.add_argument("--market-col", default="market")
+    s.add_argument("--treat", type=int, default=3, help="plan: number of test markets to pick (default 3)")
+    s.add_argument("--treated", help="plan: fix the test markets; analyze: the markets that were treated (A,B)")
+    s.add_argument("--weeks", type=int, default=4, help="plan: test length in weeks (default 4)")
+    s.add_argument("--lift", type=float, help="plan: planning lift, relative (0.05 = 5%%)")
+    s.add_argument("--run-dir", help="plan: take the planning lift from this run's simulated lift, halved and labelled "
+                                     "simulated")
+    s.add_argument("--sims", type=int, default=500, help="plan: placebo draws for power (default 500)")
+    s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--controls", type=int, default=10, help="most-correlated control markets the weights use (default 10)")
+    s.add_argument("--start", help="analyze: first day of the test, e.g. 2026-11-01")
+    s.add_argument("--end", help="analyze: last day of the test (default: the end of the history)")
+    s.add_argument("--out", help="JSON path (default geo_plan.json / geo_analysis.json next to the history, or in --run-dir); "
+                                 "Markdown next to it")
+
     s = sub.add_parser("bass", help="Bass diffusion launch curve from the simulated adoption over the social rounds "
                                     "(simulated), with a bootstrap band, locked into the forecast ledger when "
                                     "--market-size or --lock is given (offline)")
@@ -4386,7 +4450,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4403,7 +4467,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

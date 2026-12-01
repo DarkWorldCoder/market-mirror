@@ -976,6 +976,26 @@ TOOLS = [
          "run": {"type": "string", "description": "show: run name under mirofish_runs or an absolute path"},
          "category": {"type": "string"}, "platform": {"type": "string"}, "market": {"type": "string"}},
          "required": ["action"]}},
+    {"name": "geo_holdout", "description": (
+        "Geo-holdout test from real market history (offline, no model calls). plan: picks test markets and a weighted "
+        "synthetic control from a CSV of a KPI per market per week, then estimates power by injecting the planning lift "
+        "into placebo windows of the real history; returns power, the smallest lift with 80% power and the weeks needed. "
+        "With run, the planning lift is that run's simulated lift halved and labelled simulated. analyze: reads a "
+        "finished test (treated markets and start date) with a synthetic control and a 95% placebo interval, as real "
+        "incrementality. Writes geo_plan.json/.md or geo_analysis.json/.md into the run folder or mirofish_runs/geo."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["plan", "analyze"]},
+         "history": {"type": "string", "description": "absolute path of the market history CSV or JSON"},
+         "kpi": {"type": "string"}, "date_col": {"type": "string"}, "market_col": {"type": "string"},
+         "treat": {"type": "integer", "minimum": 1, "maximum": 50},
+         "treated": {"type": "string", "description": "comma-separated markets (analyze: required; plan: fixes them)"},
+         "weeks": {"type": "integer", "minimum": 1, "maximum": 52},
+         "lift": {"type": "number", "description": "plan: relative planning lift, e.g. 0.05"},
+         "run": {"type": "string", "description": "plan: run under mirofish_runs whose simulated lift (halved) is the planning lift"},
+         "sims": {"type": "integer", "minimum": 50, "maximum": 5000}, "seed": {"type": "integer"},
+         "start": {"type": "string", "description": "analyze: first day of the test, e.g. 2026-11-01"},
+         "end": {"type": "string"}, "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["action", "history"]}},
     {"name": "bass", "description": (
         "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
         "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
@@ -1703,6 +1723,33 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if ledger:
             args += ["--ledger", ledger]
         return _cli_result(sh(args, timeout=300))
+    if name == "geo_holdout":
+        action = a.get("action")
+        if action not in ("plan", "analyze"):
+            return {"error": "action must be plan or analyze"}
+        try:
+            hist = _regular_file(a.get("history"), "history")      # reads may sit outside mirofish_runs
+            run_dir = _contained_run(a["run"]) if a.get("run") else None
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif run_dir and action == "plan":
+                out = _contained_write(os.path.join(run_dir, "geo_plan.json"))
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(hist))[0])[:60] or "history"
+                os.makedirs(os.path.join(_runs_root(), "geo"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "geo")),
+                                                    f"geo_{action}_{stem}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        if action == "analyze" and not (a.get("treated") and a.get("start")):
+            return {"error": "analyze needs treated (A,B) and start (e.g. 2026-11-01)"}
+        args = ["cli", "geo", action, "--history", hist, "--out", out]
+        if run_dir and action == "plan":
+            args += ["--run-dir", run_dir]
+        for k in ("kpi", "date_col", "market_col", "treat", "treated", "weeks", "lift", "sims", "seed", "start", "end"):
+            if a.get(k) not in (None, ""):
+                args += ["--" + k.replace("_", "-"), str(a[k])]
+        return _cli_result(sh(args, timeout=600))
     if name == "bass":
         try:
             run_dir = _contained_run(a.get("run"))
