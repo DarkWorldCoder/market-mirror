@@ -886,6 +886,19 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"},
          "ledger": {"type": "string", "description": "forecast ledger (default <runs>/forecast_ledger.jsonl)"}}}},
+    {"name": "library", "description": (
+        "Experiment library (offline, no model calls). action=search finds past simulated runs, real A/B tests and "
+        "forecast-ledger rows by keyword (`q`: product, audience, message, variant, outcome). action=stats gives the "
+        "share of simulated runs called go per test type and the share of real A/B tests that shipped a variant, each "
+        "with n and a 95% interval, how often simulated winners matched real ones (from the scorecard) and the most "
+        "tested audiences and messages. action=index lists what is indexed. index and stats write library.json and "
+        "library.md into the runs folder. Say which rows are simulated and which are real, and quote every rate with "
+        "its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["index", "search", "stats"]},
+         "q": {"type": "string", "description": "search: words to find"},
+         "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"}},
+         "required": ["action"]}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -1503,6 +1516,22 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
         if ledger:
             args += ["--ledger", ledger]
+        return _cli_result(sh(args, timeout=300))
+    if name == "library":
+        action = a.get("action")
+        if action not in ("index", "search", "stats"):
+            return {"error": "action must be index, search or stats"}
+        try:
+            runs = _contained_dir(str(a["runs"])) if a.get("runs") else os.path.realpath(_runs_root())
+        except ValueError as e:
+            return {"error": str(e)}
+        if not os.path.isdir(runs):
+            return {"error": f"no runs folder at {runs}"}
+        args = ["cli", "library", action, "--runs", runs]
+        if action == "search":
+            if not str(a.get("q") or "").strip():
+                return {"error": "search needs q: the words to find"}
+            args += ["--q", str(a["q"])[:300]]
         return _cli_result(sh(args, timeout=300))
     if name == "triage":
         try:

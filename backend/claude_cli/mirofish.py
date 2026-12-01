@@ -2362,6 +2362,31 @@ def cmd_scorecard(c: Optional[Client], a) -> Any:
             "shows": sc["shows"], "cannot_show": sc["cannot_show"], "skipped": sc["notes"]}
 
 
+def cmd_library(c: Optional[Client], a) -> Any:
+    """Experiment library: index every run, real A/B test and ledger row in the runs folder; search it offline; win
+    rates with n and Wilson intervals. index and stats write library.json/.md into the runs folder."""
+    import library as lb
+    runs = a.runs or "mirofish_runs"
+    lib = lb.index(runs)
+    if a.action == "search":
+        if not (a.q or "").strip():
+            raise CLIError("library search needs --q \"words to find\"")
+        hits = lb.search(lib, a.q, a.limit)
+        log(f"library: {len(hits)} of {len(lib['entries'])} entries match '{a.q}'")
+        return {"query": a.q, "matches": hits, "entries": len(lib["entries"]), "markdown": lb.search_markdown(a.q, hits)}
+    st = lb.stats(lib, runs, a.ledger)
+    paths = lb.write(lib, st, runs)
+    n = lib["counts"]
+    log(f"library: {n['runs']} simulated runs, {n['real_tests']} real A/B tests, {n['ledger_rows']} ledger rows; "
+        f"wrote {paths['json']}")
+    if a.action == "index":
+        return {"library": paths["json"], "markdown": paths["markdown"], **n, "skipped": lib["notes"]}
+    return {"library": paths["json"], "markdown": paths["markdown"], **n,
+            "win_rates": [r["reading"] for r in st["win_rates"]],
+            "simulated_vs_real": st["simulated_vs_real"]["reading"],
+            "top_audiences": st["top_audiences"], "top_messages": st["top_messages"]}
+
+
 def cmd_triage(c: Optional[Client], a) -> Any:
     """Narrow many simulated variants to the few worth a real test, and size that test."""
     import triage as tr
@@ -3590,6 +3615,14 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
     s.add_argument("--out", help="scorecard JSON path (default <runs>/scorecard.json; Markdown next to it)")
 
+    s = sub.add_parser("library", help="experiment library: index every run, real A/B test and ledger row; search it "
+                                       "by keyword; win rates with n and 95%% intervals (offline)")
+    s.add_argument("action", choices=["index", "search", "stats"])
+    s.add_argument("--runs", help="runs folder (default mirofish_runs)")
+    s.add_argument("--q", help="search: words to find in names, briefs, questions, messages, variants and audiences")
+    s.add_argument("--limit", type=int, default=20, help="search: most matches to return (default 20)")
+    s.add_argument("--ledger", help="stats: forecast ledger for the simulated-vs-real check (default <runs>/forecast_ledger.jsonl)")
+
     s = sub.add_parser("triage", help="rank a run's simulated variants (split or feed test), drop the clear losers, pick the "
                                       "top k plus the control for a real test and size it (offline)")
     s.add_argument("--run-dir", required=True, help="the run with the split test, feed test or experiment_result.json")
@@ -4081,7 +4114,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "quickstart": cmd_quickstart,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "quickstart": cmd_quickstart,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4097,7 +4130,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response") or \
+        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":
