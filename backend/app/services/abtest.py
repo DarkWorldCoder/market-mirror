@@ -1836,6 +1836,9 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
                 "reasons": reasons + [f"Every lift interval sits inside +/-{100 * min_lift:g}%, the smallest lift worth "
                                       "finding. Treat the variants as equal on this metric."],
                 "ship": None, "need_more_per_arm": 0}
+    # with three or more arms one may have done significantly worse while the rest are open: say so
+    none_better = (f"No variant did better; {_names([c['variant'] for c in losers])} did worse" if losers
+                   else "No variant is significant")
     a_eff = _alpha_eff(alpha, len(comps) + 1)
     cur = min(arms[nm]["n"] for nm in arms)
     plans = []
@@ -1848,9 +1851,11 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     if not big and small and all(n is not None and n > 9 * cur for _, n in small):
         # inconclusive, not equal: the interval still allows a lift worth finding. The traffic advice is separate.
         more = max(n for _, n in small)
-        return {"decision": "inconclusive", "headline": "Inconclusive: no significant difference, and a lift worth "
-                                                        "finding is not ruled out",
-                "reasons": reasons + [f"No variant is significant, and the lift intervals still reach past "
+        return {"decision": "inconclusive",
+                "headline": ("Inconclusive: " + (f"no variant did better ({_names([c['variant'] for c in losers])} did "
+                                                 "worse)" if losers else "no significant difference")
+                             + ", and a lift worth finding is not ruled out"),
+                "reasons": reasons + [f"{none_better}, and the lift intervals still reach past "
                                       f"+/-{100 * min_lift:g}%, the smallest lift worth finding, so this does not show "
                                       "the variants are equal."],
                 "traffic": (f"Detecting a {100 * min_lift:g}% lift with {int(power * 100)}% power needs about {more:,} "
@@ -1860,14 +1865,20 @@ def _verdict(res: Dict[str, Any], parsed: Dict[str, Any], alpha: float, power: f
     pool = big or [(c, n) for c, n in small if n is not None]
     if not pool:
         return {"decision": "keep_running", "headline": "Keep running",
-                "reasons": reasons + ["No variant is significant, and there are too few conversions to size how many "
+                "reasons": reasons + [f"{none_better}, and there are too few conversions to size how many "
                                       "more people the test needs."], "ship": None, "need_more_per_arm": None}
     more = max(n for _, n in pool)
     what = "the lift seen so far" if big else f"a {100 * min_lift:g}% lift"
     return {"decision": "keep_running", "headline": f"Keep running, need about {more:,} more per arm",
-            "reasons": reasons + [f"No variant is significant yet. Detecting {what} with {int(power * 100)}% power needs "
+            "reasons": reasons + [f"{none_better + ' yet' if not losers else none_better}. Detecting {what} with "
+                                  f"{int(power * 100)}% power needs "
                                   f"about {more:,} more people in each arm (power calculation)."],
             "ship": None, "need_more_per_arm": more}
+
+
+def _names(xs: List[str]) -> str:
+    """'C', 'B and C', 'B, C and D'."""
+    return xs[0] if len(xs) == 1 else ", ".join(xs[:-1]) + " and " + xs[-1]
 
 
 def _clean_line(res: Dict[str, Any]) -> str:

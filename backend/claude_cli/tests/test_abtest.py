@@ -758,6 +758,31 @@ class NonInferiorityGuardrails(unittest.TestCase):
         self.assertTrue(all(r["label"] == "exploratory" for r in res["segments"]["rows"]))
         self.assertEqual(res["verdict"]["decision"], "ship")             # the overall test decides, not a segment
 
+class ThreeArmWording(unittest.TestCase):
+    """With three or more arms, the open verdicts name an arm that did significantly worse."""
+
+    def test_keep_running_names_the_worse_arm(self):
+        v = ab.analyze(agg(("A", 2000, 200), ("B", 2000, 140), ("C", 2000, 215)))["verdict"]
+        self.assertEqual(v["decision"], "keep_running")
+        self.assertTrue(v["reasons"][-1].startswith("No variant did better; B did worse."))
+        self.assertNotIn("No variant is significant", " ".join(v["reasons"]))
+
+    def test_inconclusive_names_the_worse_arm(self):
+        v = ab.analyze(agg(("A", 1000, 100), ("B", 1000, 50), ("C", 1000, 101)))["verdict"]
+        self.assertEqual(v["decision"], "inconclusive")
+        self.assertIn("no variant did better (B did worse)", v["headline"])
+        self.assertTrue(v["reasons"][-1].startswith("No variant did better; B did worse, and"))
+
+    def test_two_worse_arms_are_both_named(self):
+        v = ab.analyze(agg(("A", 2000, 200), ("B", 2000, 140), ("C", 2000, 215), ("D", 2000, 130)))["verdict"]
+        self.assertIn("No variant did better; B and D did worse", " ".join(v["reasons"]))
+
+    def test_no_loser_keeps_the_old_wording(self):
+        v = ab.analyze(agg(("A", 5000, 200), ("B", 5000, 215)))["verdict"]
+        self.assertEqual(v["decision"], "keep_running")
+        self.assertTrue(v["reasons"][-1].startswith("No variant is significant yet."))
+
+
 class FromSimulation(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
