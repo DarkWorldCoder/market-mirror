@@ -46,6 +46,7 @@ import live_view  # noqa: E402
 import quota  # noqa: E402
 import settle as settle_mod  # noqa: E402
 import fit_check  # noqa: E402
+import flattery  # noqa: E402
 
 # Interview-based stages (survey, pitch) send this many people per call to the simulation. The simulation answers
 # one call at a time and each call waits for its slowest interview, so bigger calls with every provider in them keep
@@ -549,8 +550,11 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
                 platform: Optional[str] = None, batch: int = INTERVIEW_BATCH, wait_s: int = INTERVIEW_WAIT_S,
                 limit: Optional[int] = None, ssr: bool = True, retest: int = 0,
                 seed: int = 11, ssr_engine: Optional[str] = None, objection_check: bool = False,
-                settle: Optional[Dict[str, Any]] = None, estimate: bool = True) -> Dict[str, Any]:
+                settle: Optional[Dict[str, Any]] = None, estimate: bool = True, benchmark: Any = None,
+                flags: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask every simulated person the buyer survey through the interview API; save survey.json.
+    benchmark: a real yes-or-maybe share (number, or {yes_maybe, source}) for the positivity-lean flag; flags:
+    thresholds for the answer flags (flattery.DEFAULTS). Both are saved in survey.json and read at analysis.
     estimate: also ask, per segment, how its answers would spread (two calls per segment, survey_estimate.py), shown
     next to the per-person distribution as a second method and a margin.
 
@@ -628,7 +632,7 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
         for aid in chunk:
             raw = texts.get(aid)
             responses.append({"agent_id": aid, "name": (meta.get(aid) or {}).get("name"),
-                              "assigned_message": assigned.get(aid), "raw": raw,
+                              "assigned_message": assigned.get(aid), "wording": marketing.wording_for(aid), "raw": raw,
                               "answer": marketing.parse_answer(raw, len(messages)) if raw else None})
             if settler is not None and responses[-1]["answer"]:
                 settler.record(aid, *marketing.conv_probs(responses[-1]["answer"]))
@@ -707,7 +711,9 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
               **({"settle": settler.summary(len(people))} if settler is not None else {}),
               **({"objection_check": obj_check} if obj_check else {}),
               **({"estimate": estimate_info} if estimate_info else {}),
-              **({"say_do": say_do_info} if say_do_info else {}), "responses": responses}
+              **({"say_do": say_do_info} if say_do_info else {}),
+              **({"benchmark": benchmark} if benchmark is not None else {}),
+              **({"flags": flags} if isinstance(flags, dict) and flags else {}), "responses": responses}
     save_json(out_dir, "survey", survey)
     answered = sum(1 for r in responses if r["answer"])
     if responses and not answered:
@@ -1785,6 +1791,19 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
     state.pop("finished_at", None)
     state.pop("spend_cap", None)
     record_provenance(c, state, cfg)
+    blind = cfg.get("blind_hypothesis", True) is not False
+    blinded: List[Dict[str, str]] = list((state.get("blinding") or {}).get("removed") or []) if blind else []
+
+    def note_blinded(removed: List[Dict[str, str]]) -> None:
+        for r in removed:
+            if r not in blinded:
+                blinded.append(r)
+        state["blinding"] = flattery.blinding_record(blinded, blind)
+        if removed:
+            log(f"blinding: removed {len(removed)} hypothesis sentence(s) from what the people see "
+                f"({', '.join(sorted({r['source'] for r in removed}))})")
+
+    note_blinded([])
     cap_id = arm_spend_cap(c, cfg.get("max_spend_usd"), state["out_dir"])
     if cap_id:
         armed.append(cap_id)
@@ -1847,6 +1866,10 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         req = cfg.get("requirement") or ""
         req_path = _cfg_path(base, req)
         requirement = read_text_arg("@" + req_path) if req_path != req or str(req).startswith("@") else req
+        if blind:     # the people never see the brand's hypothesis (#923); what was removed goes to the manifest
+            requirement, removed = flattery.blind_text(requirement, "requirement")
+            seeds, removed_seeds = flattery.blind_files(seeds, out_dir)
+            note_blinded(removed + removed_seeds)
         up = step_upload(c, seeds, requirement, cfg.get("title"), None)
         state["project_id"] = up["project_id"]
         save_json(out_dir, "ontology", up)
@@ -1965,10 +1988,15 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         if isinstance(fg, dict) and fg.get("guide") and not (cfg.get("resume_steps") and state.get("focus_group")):
             guide = fg["guide"] if isinstance(fg["guide"], list) else [q for q in str(fg["guide"]).splitlines() if q.strip()]
             survey_cfg = cfg.get("survey") if isinstance(cfg.get("survey"), dict) else {}
+            fg_text = {"focus_group.offer": str(fg.get("offer") or survey_cfg.get("offer") or ""),
+                       "focus_group.goal": str(fg.get("goal") or survey_cfg.get("goal") or "")}
+            if blind:
+                fg_text, removed = flattery.blind_fields(fg_text)
+                note_blinded(removed)
             try:
                 state["focus_group"] = market_cli.focus_group(
                     c, sid, guide, out_dir, log, int(fg.get("people") or 6), str(fg.get("segment") or ""),
-                    str(fg.get("offer") or survey_cfg.get("offer") or ""), str(fg.get("goal") or survey_cfg.get("goal") or ""),
+                    fg_text["focus_group.offer"], fg_text["focus_group.goal"],
                     int(fg.get("rounds") or 1))
             except CLIError as e:
                 if cap_id and spend_cap_stopped(e):
@@ -2029,13 +2057,18 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
                     # Study cells use absolute paths. They still denote files even when
                     # _cfg_path returns the same string, so always read an existing file.
                     msgs = read_messages("@" + mp) if isinstance(mp, str) and os.path.isfile(mp) else read_messages(msgs)
+                sv_text = {"survey.offer": survey.get("offer") or "", "survey.goal": survey.get("goal") or ""}
+                if blind:
+                    sv_text, removed = flattery.blind_fields(sv_text)
+                    note_blinded(removed)
                 state["survey"] = quota.guarded("the survey", lambda: step_survey(
-                    c, sid, out_dir, survey.get("offer") or "", survey.get("goal") or "", msgs or [], bool(survey.get("split")),
+                    c, sid, out_dir, sv_text["survey.offer"], sv_text["survey.goal"], msgs or [], bool(survey.get("split")),
                     survey.get("pricing"), ssr=survey.get("ssr", True) is not False, retest=int(survey.get("retest") or 0),
                     seed=int(cfg.get("seed", 11)), ssr_engine=survey.get("ssr_engine") or None,
                     objection_check=bool(survey.get("objection_check")),
                     settle=(survey.get("settle") if isinstance(survey.get("settle"), dict) else {} if survey.get("settle") else None),
-                    estimate=survey.get("estimate", True) is not False), log)
+                    estimate=survey.get("estimate", True) is not False, benchmark=survey.get("benchmark"),
+                    flags=survey.get("flags") if isinstance(survey.get("flags"), dict) else None), log)
             steps.append("survey")
             checkpoint()
         pitch_cfg = cfg.get("pitch")

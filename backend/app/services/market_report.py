@@ -326,6 +326,13 @@ def _reliability(mk: Dict[str, Any], bundle: Dict[str, Any]) -> Dict[str, Any]:
     seeds = (bundle.get("feed_test") or {}).get("multi_seed") or {}
     if seeds.get("n"):
         out["feed_test_seeds"] = {"n": seeds.get("n"), "winner_agreement_pct": seeds.get("winner_agreement")}
+    flags = mk.get("answer_flags") or {}
+    if flags.get("lines"):       # positivity lean, near-uniform answers, wording sensitivity (#923)
+        out["answer_flags"] = list(flags["lines"])
+    blind = (bundle.get("run_manifest") or {}).get("blinding") or {}
+    if blind.get("removed_count"):
+        out["hypothesis_blinding"] = (f"{blind['removed_count']} sentence(s) stating the brand's hypothesis were "
+                                      "removed before the simulated people saw the brief, question or offer")
     return out
 
 
@@ -661,6 +668,8 @@ def _reliability_note(r: Dict[str, Any]) -> str:
         bits.append("audiences with near-identical stated odds: " + ", ".join(r["collapsed_segments"]))
     if r.get("feed_test_seeds"):
         bits.append(f"ad winner agreed in {r['feed_test_seeds'].get('winner_agreement_pct')}% of {r['feed_test_seeds'].get('n')} seeds")
+    if r.get("answer_flags"):
+        bits.append("answer checks raised: " + ", ".join(str(x).split(":", 1)[0].lower() for x in r["answer_flags"]))
     return "; ".join(bits)
 
 
@@ -836,6 +845,11 @@ def render_markdown(sec: Dict[str, Any], material: Dict[str, Any]) -> str:
                     "say-do rules (budget, dealbreakers, polite yes-sayers backing out). The second figure is an assumption.", ""]
     if lim.get("reliability_note"):
         out += [f"Reliability: {lim['reliability_note']}", ""]
+    rel = material.get("reliability") or {}
+    if rel.get("answer_flags"):     # written from the numbers, whatever the model wrote above
+        out += ["Answer checks on the simulated survey:", "", _bullets(rel["answer_flags"])]
+    if rel.get("hypothesis_blinding"):
+        out += [f"Blinding: {rel['hypothesis_blinding']}.", ""]
     out += [_bullets(lim.get("caveats")),
             "What would raise confidence:", "", _bullets(lim.get("what_would_raise_confidence")),
             "_All people in this report are simulated. Use it to rank options and plan a small real test, not as a measurement._", ""]

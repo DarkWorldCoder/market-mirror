@@ -1,0 +1,221 @@
+"""Flattery and wording controls (#923): hypothesis blinding, wording variants and the answer flags."""
+
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.dirname(HERE))
+import flattery  # noqa: E402
+import marketing as mk  # noqa: E402
+
+BRIEF = """# Fitloop launch brief
+
+Fitloop is a 15-minute home workout app for busy parents. It costs $6 a month.
+We believe parents will love the short sessions. The first week is free.
+- Price: $6 a month after the trial.
+- Our hypothesis is that price is not a barrier.
+The test should show that customers prefer Fitloop over gym apps.
+
+How will parents in Pune react to the launch?"""
+
+
+def rows(convert, verdicts=None, wordings=None):
+    out = []
+    for i, c in enumerate(convert):
+        r = {"would_convert": c, "texts": {"purchase": (verdicts[i] if verdicts else "Maybe") + ": because"}}
+        if wordings:
+            r["wording"] = wordings[i]
+        out.append(r)
+    return out
+
+
+class BlindingTests(unittest.TestCase):
+    def test_removes_hypothesis_sentences_and_keeps_facts(self):
+        clean, removed = flattery.blind_text(BRIEF, "brief.md")
+        self.assertIn("It costs $6 a month.", clean)
+        self.assertIn("The first week is free.", clean)
+        self.assertIn("- Price: $6 a month after the trial.", clean)
+        self.assertIn("How will parents in Pune react to the launch?", clean)
+        self.assertNotIn("love", clean)
+        self.assertNotIn("hypothesis", clean)
+        self.assertNotIn("should show", clean)
+        self.assertEqual(len(removed), 3)
+        self.assertTrue(all(r["source"] == "brief.md" for r in removed))
+        self.assertIn("# Fitloop launch brief", clean)        # headings and blank lines stay
+
+    def test_plain_question_is_untouched(self):
+        q = "If Fitloop launches at $6, how will parents react over the next 3 days? Will customers love it?"
+        clean, removed = flattery.blind_text(q)
+        self.assertEqual(clean, q)
+        self.assertEqual(removed, [])
+
+    def test_word_list_examples(self):
+        for s in ("We believe this is the best app.", "Prove that buyers want it.", "Show that customers love the price.",
+                  "The desired answer is yes.", "We predict a 20% uptake.", "Customers will love it."):
+            self.assertTrue(flattery.hypothesis_sentence(s), s)
+        for s in ("Customers can cancel at any time.", "The app shows that you finished a workout today.",
+                  "Parents told us the sessions are short."):
+            self.assertFalse(flattery.hypothesis_sentence(s), s)
+
+    def test_blind_files_copies_only_changed_text_files(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        brief, plain, pdf = (os.path.join(tmp, n) for n in ("brief.md", "notes.txt", "deck.pdf"))
+        for p, t in ((brief, BRIEF), (plain, "Sessions are 15 minutes."), (pdf, "%PDF")):
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(t)
+        out_dir = os.path.join(tmp, "run")
+        paths, removed = flattery.blind_files([brief, plain, pdf], out_dir)
+        self.assertEqual(paths[1:], [plain, pdf])
+        self.assertEqual(paths[0], os.path.join(out_dir, "blinded_seeds", "brief.md"))
+        with open(paths[0], encoding="utf-8") as f:
+            self.assertNotIn("We believe", f.read())
+        rec = flattery.blinding_record(removed)
+        self.assertEqual(rec["removed_count"], 3)
+        self.assertEqual(rec["by_source"], {"brief.md": 3})
+
+
+class WordingTests(unittest.TestCase):
+    def test_two_wordings_for_click_and_convert(self):
+        p0 = mk.survey_prompt("Fitloop", "sign up", variant=0)
+        p2 = mk.survey_prompt("Fitloop", "sign up", variant=2)
+        self.assertIn('"would_convert": "yes|maybe|no"', p0)
+        self.assertIn(mk.VERDICT_WORDINGS["convert"][1], p2)
+        self.assertNotIn(mk.VERDICT_WORDINGS["convert"][1], p0)
+        # the convert wording does not move together with the verdict order
+        combos = {(mk.wording_for(v)["convert"], mk.wording_for(v)["verdict_order"]) for v in range(8)}
+        self.assertEqual(len(combos), 4)
+
+    def test_parse_answer_ignores_the_wording_hint(self):
+        ans = mk.parse_answer('{"would_convert": "maybe", "would_click": "yes", "interest": 6}')
+        self.assertEqual(ans["would_convert"], "maybe")
+
+    def test_wording_sensitivity_flags_a_big_shift(self):
+        conv = ["yes"] * 12 + ["no"] * 12
+        w = [{"convert": 0}] * 12 + [{"convert": 1}] * 12
+        out = flattery.wording_sensitivity(rows(conv, wordings=w), points=15, min_n=10)
+        self.assertTrue(out["flag"])
+        self.assertEqual(out["questions"]["would_convert"]["shift_points"], 100.0)
+        self.assertIn("depends on wording", out["reading"])
+
+    def test_wording_sensitivity_quiet_when_stable(self):
+        conv = (["yes", "no"] * 6) * 2
+        w = [{"convert": 0, "purchase": 0}] * 12 + [{"convert": 1, "purchase": 1}] * 12
+        out = flattery.wording_sensitivity(rows(conv, wordings=w))
+        self.assertTrue(out["judged"])
+        self.assertFalse(out["flag"])
+
+    def test_too_few_per_wording_is_not_judged(self):
+        out = flattery.wording_sensitivity(rows(["yes"] * 6, wordings=[{"convert": i % 2} for i in range(6)]))
+        self.assertFalse(out["judged"])
+        self.assertFalse(out["flag"])
+
+
+class FlagTests(unittest.TestCase):
+    def test_verdict_parse(self):
+        self.assertEqual(flattery.verdict_of("Yes, definitely: great"), 5)
+        self.assertEqual(flattery.verdict_of("Probably not - too dear"), 2)
+        self.assertEqual(flattery.verdict_of("maybe. not sure"), 3)
+        self.assertIsNone(flattery.verdict_of("I would think about it"))
+
+    def test_positivity_lean_needs_a_benchmark(self):
+        r = rows(["yes"] * 15 + ["maybe"] * 3 + ["no"] * 2)
+        self.assertFalse(flattery.positivity_lean(r)["judged"])
+        lean = flattery.positivity_lean(r, {"yes_maybe": 0.35, "source": "last spring's panel"})
+        self.assertTrue(lean["flag"])
+        self.assertEqual(lean["benchmark_pct"], 35.0)
+        self.assertEqual(lean["gap_points"], 55.0)
+        self.assertIn("last spring's panel", lean["reading"])
+        self.assertFalse(flattery.positivity_lean(r, 80)["flag"])
+
+    def test_near_uniform(self):
+        same = rows(["yes"] * 19 + ["no"], ["Yes, definitely"] * 20)
+        out = flattery.near_uniform(same)
+        self.assertTrue(out["flag"])
+        self.assertEqual(out["checks"][0]["top_share_pct"], 95.0)
+        spread = rows(["yes", "maybe", "no"] * 5, ["No", "Maybe", "Yes, definitely", "Probably not", "Probably yes"] * 3)
+        self.assertFalse(flattery.near_uniform(spread)["flag"])
+
+    def test_entropy(self):
+        self.assertEqual(flattery.norm_entropy({"a": 5}, 3), 0.0)
+        self.assertEqual(flattery.norm_entropy({"a": 1, "b": 1, "c": 1}, 3), 1.0)
+
+    def test_answer_flags_lines_and_insight(self):
+        conv = ["yes"] * 18 + ["maybe"] * 2
+        w = [{"convert": i % 2, "purchase": i % 3, "verdict_order": "no_first"} for i in range(20)]
+        flags = flattery.answer_flags(rows(conv, ["Yes, definitely"] * 20, w), {"yes_maybe": 30}, {"min_n": 5})
+        self.assertEqual(set(flags["flagged"]), {"positivity_lean", "near_uniform"})
+        self.assertEqual(len(flags["lines"]), 2)
+        self.assertTrue(flags["lines"][0].startswith("Positivity lean:"))
+        self.assertIn("positivity lean", flattery.insight_suffix(flags))
+        self.assertEqual(flattery.insight_suffix(None), "")
+
+    def test_analyze_attaches_flags_and_falls_back_to_agent_wording(self):
+        index = [{"agent_id": i, "name": f"P{i}", "kind": "persona", "segment": "S", "country": "US"} for i in range(12)]
+        responses = [{"agent_id": i, "answer": {"would_convert": "yes", "would_click": "yes", "interest": 8.0,
+                                               "texts": {"purchase": "Yes, definitely: good"}}} for i in range(12)]
+        a = mk.analyze({"config": {"persona_index": index},
+                        "survey": {"responses": responses, "benchmark": 40, "flags": {"min_n": 5}}})
+        flags = a["answer_flags"]
+        self.assertIn("near_uniform", flags["flagged"])
+        self.assertIn("positivity_lean", flags["flagged"])
+        self.assertIn("answer_flags", mk.summary_block(a))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class MarketTestBlindingTests(unittest.TestCase):
+    """market-test blinds the requirement and the text seeds before upload and records it in run_manifest.json."""
+
+    def test_requirement_and_seeds_are_blinded_and_recorded(self):
+        import json
+        from types import SimpleNamespace
+        import mirofish
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        with open(os.path.join(tmp, "brief.md"), "w", encoding="utf-8") as f:
+            f.write(BRIEF)
+        cfg = {"name": "blind", "out": os.path.join(tmp, "run"), "seeds": ["brief.md"], "understand": False,
+               "requirement": "We believe parents will love it. How will parents react to Fitloop at $6?"}
+        path = os.path.join(tmp, "market_test.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        seen = {}
+
+        def upload(c, seeds, requirement, name, ctx):
+            seen["seeds"], seen["requirement"] = seeds, requirement
+            return {"project_id": "proj_1"}
+
+        class Client:
+            def data(self, *a, **k):
+                return {}
+        patches = {"step_upload": upload, "step_build_graph": lambda c, p: {"graph_id": "g"},
+                   "step_create_sim": lambda *a, **k: {"simulation_id": "sim_1"}, "step_prepare": lambda *a, **k: {},
+                   "collect": lambda *a, **k: {}, "do_export": lambda *a, **k: {}, "record_provenance": lambda *a, **k: None,
+                   "progress_to": lambda *a, **k: None}
+        old = {k: getattr(mirofish, k) for k in patches}
+        for k, v in patches.items():
+            setattr(mirofish, k, v)
+        try:
+            res = mirofish._market_test(Client(), SimpleNamespace(config=path), [])
+        finally:
+            for k, v in old.items():
+                setattr(mirofish, k, v)
+        self.assertEqual(res["stage"], "personas_ready")
+        self.assertEqual(seen["requirement"], "How will parents react to Fitloop at $6?")
+        self.assertTrue(seen["seeds"][0].endswith(os.path.join("blinded_seeds", "brief.md")))
+        with open(os.path.join(tmp, "run", "run_manifest.json"), encoding="utf-8") as f:
+            blinding = json.load(f)["blinding"]
+        self.assertTrue(blinding["enabled"])
+        self.assertEqual(blinding["removed_count"], 4)
+        self.assertEqual(blinding["by_source"], {"requirement": 1, "brief.md": 3})
+
+    def test_blinding_can_be_turned_off(self):
+        rec = flattery.blinding_record([], enabled=False)
+        self.assertFalse(rec["enabled"])
+        self.assertIn("blind_hypothesis: false", rec["note"])
