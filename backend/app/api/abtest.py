@@ -1,8 +1,11 @@
 """Real A/B test analysis and planning (app/services/abtest.py). Synchronous, stdlib only, no model calls.
 
     POST /api/abtest/analyze   {rows: [...], control?, split?, metric?, exposure?, guardrails?, sequential?, seed?,
-                                correction?, segment_field?, min_lift?, alpha?, power?, tau?, per_user?}
-    POST /api/abtest/plan      {baseline, mde_abs? | mde_rel?, alpha?, power?, arms?, daily_traffic?, n?}
+                                correction?, segment_field?, min_lift?, alpha?, power?, tau?, per_user?,
+                                covariate? (a column name or an inline {segment: rate} map), look?, looks?,
+                                spending?, fractions?}
+    POST /api/abtest/plan      {baseline, mde_abs? | mde_rel?, alpha?, power?, arms?, daily_traffic?, n?, looks?,
+                                spending?, fractions?}
 
 Rows come in the request body; these routes never read files. Planning from a run's simulated split test is in the
 CLI (`abtest plan --run-dir`) and the MCP tool `ab_test`, which read the run folder.
@@ -79,6 +82,35 @@ def _not_object():
     return jsonify({"success": False, "error": "the request body must be a JSON object"}), 400
 
 
+def _fractions(data):
+    f = data.get("fractions")
+    if f in (None, "", []):
+        return None
+    if isinstance(f, str):
+        f = [x for x in f.replace(":", ",").split(",") if x.strip()]
+    return [float(x) for x in f]
+
+
+def _looks(data):
+    """looks for a group sequential design, refused above abtest.MAX_LOOKS before any work: the boundaries are
+    integrated inside this synchronous request."""
+    looks = _int(data, "looks", None)
+    return None if looks is None else abtest.check_looks(looks)
+
+
+def _covariate(data):
+    """A column name or an inline {segment: rate} map. A string that names a file is refused: routes read no files."""
+    cov = data.get("covariate")
+    if cov in (None, ""):
+        return None
+    if isinstance(cov, (dict, list)):
+        return cov
+    cov = str(cov)
+    if "/" in cov or "\\" in cov or cov.endswith(".json"):
+        raise ValueError("covariate must be a column name or an inline {segment: rate} map")
+    return cov
+
+
 @abtest_bp.route("/analyze", methods=["POST"])
 def analyze():
     data = _body()
@@ -101,7 +133,9 @@ def analyze():
         out = abtest.analyze(rows, control=data.get("control"), split=split, metric=data.get("metric"),
                              exposure=data.get("exposure"), guardrails=[str(g) for g in guards],
                              sequential=_bool(data, "sequential"), seed=_int(data, "seed", 7),
-                             per_user=_bool(data, "per_user"),
+                             per_user=_bool(data, "per_user"), covariate=_covariate(data),
+                             look=_int(data, "look", None), looks=_looks(data),
+                             spending=str(data.get("spending") or "obf"), fractions=_fractions(data),
                              alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
                              tau=_float(data, "tau", None, 0.0, 1e6), min_lift=_float(data, "min_lift", abtest.MIN_LIFT, 0.0, 10.0),
                              correction=str(data.get("correction") or "holm"),
@@ -126,7 +160,8 @@ def plan():
         out = abtest.plan(float(data["baseline"]), mde_abs=_float(data, "mde_abs"), mde_rel=_float(data, "mde_rel"),
                           alpha=_float(data, "alpha", 0.05, 0.0001, 0.5), power=_float(data, "power", 0.8, 0.5, 0.999),
                           arms=_int(data, "arms", 2), daily_traffic=_float(data, "daily_traffic", None, 0.0),
-                          n=_float(data, "n", None, 0.0))
+                          n=_float(data, "n", None, 0.0), looks=_looks(data),
+                          spending=str(data.get("spending") or "obf"), fractions=_fractions(data))
         out["markdown"] = abtest.render_plan_markdown(out)
         return jsonify({"success": True, "data": out})
     except (ValueError, TypeError) as e:

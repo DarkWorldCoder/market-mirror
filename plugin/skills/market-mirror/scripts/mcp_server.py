@@ -844,7 +844,14 @@ TOOLS = [
         "baseline and a lift, or from a run's simulated split test (`run`): the shrunk simulated lift and half of it "
         "(simulated gaps run 2-4x larger than real ones); call that effect simulated and a planning assumption. "
         "action=score checks a run's simulated winner against a real abtest.json and appends the score to the forecast "
-        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated."),
+        "ledger; pass map when the real names don't match the simulated arms one to one. Report analyze results as real; report plan-from-run and score inputs as simulated. "
+        "Options: `covariate` (a per-user column such as pred_rate, or the absolute path of a {segment: rate} map) and "
+        "`covariate_run` (the run it came from; alone, its simulated rate per segment is joined by segment) apply CUPAC "
+        "and report the variance cut; say the covariate is simulated. `looks` with `look` reads the test against a "
+        "group sequential boundary (spending obf or pocock, or ld-obf / ld-pocock when looks drift); `looks` on plan "
+        "gives the boundaries per look and the inflated maximum sample size. Guardrails take a non-inferiority margin: "
+        "refunds:0.5pp:lower or retention:-2%:higher; the verdict ships only when the primary metric wins and every "
+        "guardrail passes."),
      "inputSchema": {"type": "object", "properties": {
          "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
          "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
@@ -853,6 +860,11 @@ TOOLS = [
          "guardrails": {"type": "array", "items": {"type": "string"}, "description": "e.g. refunds, retention:higher"},
          "sequential": {"type": "boolean"}, "correction": {"type": "string", "enum": ["holm", "bh"]},
          "segment_field": {"type": "string"}, "seed": {"type": "integer"},
+         "covariate": {"type": "string", "description": "analyze: CUPAC covariate column, or absolute path of a {segment: rate} map"},
+         "covariate_run": {"type": "string", "description": "analyze: run name the covariate came from"},
+         "look": {"type": "integer", "minimum": 1}, "looks": {"type": "integer", "minimum": 2, "maximum": 10},
+         "spending": {"type": "string", "enum": ["obf", "pocock", "ld-obf", "ld-pocock"]},
+         "fractions": {"type": "string", "description": "information fraction per look, e.g. 0.3,0.6,1"},
          "baseline": {"type": "number", "description": "plan: real baseline rate, 0.03 = 3%"},
          "mde_rel": {"type": "number"}, "mde_abs": {"type": "number"}, "arms": {"type": "integer"},
          "daily": {"type": "number", "description": "plan: daily traffic across all arms"},
@@ -874,6 +886,46 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"},
          "ledger": {"type": "string", "description": "forecast ledger (default <runs>/forecast_ledger.jsonl)"}}}},
+    {"name": "library", "description": (
+        "Experiment library (offline, no model calls). action=search finds past simulated runs, real A/B tests and "
+        "forecast-ledger rows by keyword (`q`: product, audience, message, variant, outcome). action=stats gives the "
+        "share of simulated runs called go per test type and the share of real A/B tests that shipped a variant, each "
+        "with n and a 95% interval, how often simulated winners matched real ones (from the scorecard) and the most "
+        "tested audiences and messages. action=index lists what is indexed. index and stats write library.json and "
+        "library.md into the runs folder. Say which rows are simulated and which are real, and quote every rate with "
+        "its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["index", "search", "stats"]},
+         "q": {"type": "string", "description": "search: words to find"},
+         "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"}},
+         "required": ["action"]}},
+    {"name": "norms", "description": (
+        "Category norms (offline, no model calls). action=show places a run's simulated scores (expected CTR per "
+        "platform, would-buy share, purchase intent mean, landing conversion after a click) as percentiles among other "
+        "saved runs' simulated scores in the same category, platform and market, widening the group until it has at "
+        "least 5 runs; under 5 it shows no norm. Real norms from imported results (ads-import, actuals, backtests, real "
+        "A/B tests) sit beside them for reference and are never mixed with simulated ones. Writes "
+        "norms_position.json/.md into the run (the dashboard shows them as badges). action=build writes norms.json/.md "
+        "for the whole runs folder. Call every percentile simulated and give its n."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["build", "show"]},
+         "run": {"type": "string", "description": "show: run name under mirofish_runs or an absolute path"},
+         "category": {"type": "string"}, "platform": {"type": "string"}, "market": {"type": "string"}},
+         "required": ["action"]}},
+    {"name": "bass", "description": (
+        "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
+        "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
+        "influence, q word of mouth, m adopters) by least squares with a grid and Nelder-Mead, gives 95% bootstrap "
+        "intervals over rounds, and projects the curve over `periods` (one round read as one period) scaled to "
+        "`market_size` by the simulated adoption share. Writes bass.json and bass.md into the run. lock=true also locks "
+        "the curve into the forecast ledger once (only a curve with market_size can be scored against real sales); score (absolute path of {cumulative: [...]} or {per_period: [...]} "
+        "real sales) scores a locked curve. Say the curve is simulated and a planning shape, not a sales forecast."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "market_size": {"type": "number"}, "periods": {"type": "integer", "minimum": 4, "maximum": 520},
+         "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
+         "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
+         "required": ["run"]}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -1451,15 +1503,24 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += ["--guardrail", str(g)]
             if a.get("sequential"):
                 args.append("--sequential")
-            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed"):
+            for k in ("control", "split", "metric", "exposure", "correction", "segment_field", "seed", "look", "looks",
+                      "spending", "fractions"):
                 if a.get(k) not in (None, ""):
                     args += ["--" + k.replace("_", "-"), str(a[k])]
+            if a.get("covariate"):
+                cov = str(a["covariate"])
+                # anything that looks like a path is a file: absolute and regular, never a relative ../ walk
+                if os.path.isabs(cov) or "/" in cov or "\\" in cov or cov.lower().endswith((".json", ".csv")):
+                    cov = _regular_file(cov, "covariate")
+                args += ["--covariate", cov]
+            if a.get("covariate_run"):
+                args += ["--covariate-run", _contained_run(a["covariate_run"])]
         elif action == "plan":
             if run_dir:
                 args += ["--run-dir", run_dir]
             elif a.get("baseline") is None:
                 raise ValueError("plan needs baseline (e.g. 0.03) or run")
-            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control"):
+            for k in ("baseline", "mde_rel", "mde_abs", "arms", "daily", "control", "looks", "spending", "fractions"):
                 if a.get(k) not in (None, ""):
                     args += ["--" + k.replace("_", "-"), str(a[k])]
         else:
@@ -1485,6 +1546,55 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         args = ["cli", "scorecard", "--runs", runs, "--out", os.path.join(runs, "scorecard.json")]
         if ledger:
             args += ["--ledger", ledger]
+        return _cli_result(sh(args, timeout=300))
+    if name == "bass":
+        try:
+            run_dir = _contained_run(a.get("run"))
+            real = _regular_file(a["score"], "score") if a.get("score") else None
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "bass", "--run-dir", run_dir]
+        if real:
+            return _cli_result(sh(args + ["--score", real], timeout=300))
+        if a.get("market_size") not in (None, ""):
+            args += ["--market-size", str(float(a["market_size"]))]
+        if a.get("periods"):
+            args += ["--periods", str(max(4, min(520, int(a["periods"]))))]
+        args.append("--lock" if a.get("lock") else "--no-lock")
+        return _cli_result(sh(args, timeout=300))
+    if name == "norms":
+        action = a.get("action")
+        if action not in ("build", "show"):
+            return {"error": "action must be build or show"}
+        runs = os.path.realpath(_runs_root())
+        if action == "build":
+            if not os.path.isdir(runs):
+                return {"error": f"no runs folder at {runs}"}
+            return _cli_result(sh(["cli", "norms", "build", "--runs", runs], timeout=300))
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "norms", "show", "--run-dir", run_dir, "--runs", runs]
+        for k in ("category", "platform", "market"):
+            if a.get(k):
+                args += ["--" + k, str(a[k])[:120]]
+        return _cli_result(sh(args, timeout=300))
+    if name == "library":
+        action = a.get("action")
+        if action not in ("index", "search", "stats"):
+            return {"error": "action must be index, search or stats"}
+        try:
+            runs = _contained_dir(str(a["runs"])) if a.get("runs") else os.path.realpath(_runs_root())
+        except ValueError as e:
+            return {"error": str(e)}
+        if not os.path.isdir(runs):
+            return {"error": f"no runs folder at {runs}"}
+        args = ["cli", "library", action, "--runs", runs]
+        if action == "search":
+            if not str(a.get("q") or "").strip():
+                return {"error": "search needs q: the words to find"}
+            args += ["--q", str(a["q"])[:300]]
         return _cli_result(sh(args, timeout=300))
     if name == "triage":
         try:
