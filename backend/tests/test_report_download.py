@@ -28,9 +28,9 @@ def client(tmp_path, monkeypatch):
 
 def test_download_without_markdown_file_leaves_no_temp_file(client):
     http, temp_dir = client
-    resp = http.get("/api/report/rep_1/download", headers={"X-Setup-Token": "tok"})
+    resp = http.get("/api/report/report_0123abcd4567/download", headers={"X-Setup-Token": "tok"})
     assert resp.status_code == 200
     assert resp.data == "# Report\n\nGo, 42 people.\n".encode("utf-8")
-    assert "rep_1.md" in resp.headers["Content-Disposition"]
+    assert "report_0123abcd4567.md" in resp.headers["Content-Disposition"]
     leftovers = list(temp_dir.iterdir())
     assert not leftovers, f"download left temp files: {leftovers}"
