@@ -1635,9 +1635,12 @@ TASKS_EXT = "io.modelcontextprotocol/tasks"
 META_VERSION = "io.modelcontextprotocol/protocolVersion"
 META_CAPS = "io.modelcontextprotocol/clientCapabilities"
 RELATED_TASK = "io.modelcontextprotocol/related-task"
-# tools that start a background job(); focus groups and choice tests join when their job-backed tools land
+# tools that start a background job(); choice tests join when their job-backed tools land
+# (backend/claude_cli/tests/test_mcp_long_tools.py checks every job-backed tool is listed here).
+# A listed tool may still answer synchronously (ask_buyers action "ask", a declined spend): call_tool returns
+# the plain result when no job_id comes back, so task clients get no task for those calls.
 LONG_TOOLS = {"market_test", "study", "run_test", "pitch", "email_test", "website_test", "ad_patterns", "quickstart",
-              "setup", "cli"}
+              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers"}
 TASK_TTL_MS, TASK_MAX_TTL_MS, POLL_MS = 24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 5000
 ELICIT_TIMEOUT = _env_float("MARKET_MIRROR_ELICIT_TIMEOUT", 600)
 SERVER_INFO = {"name": "market-mirror", "version": "0.5.0"}
