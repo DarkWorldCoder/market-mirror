@@ -25,10 +25,11 @@ test('rows come from brain_response.json, else from feed-test creatives', () => 
   assert.deepEqual(brainRows(null, null), [])
 })
 
-test('chart option draws one line per group with the cortex dashed', () => {
+test('chart option draws one line per group, each with its own line pattern', () => {
   const opt = brainOption(summary)
   assert.deepEqual(opt.series.map((s) => s.name), ['visual areas', 'hearing areas', 'whole cortex'])
-  assert.equal(opt.series[2].lineStyle.type, 'dashed')
+  const patterns = opt.series.map((s) => JSON.stringify(s.lineStyle.type))
+  assert.equal(new Set(patterns).size, patterns.length)
   assert.deepEqual(opt.series[1].data[1], [1, 1.5])
   assert.equal(opt.xAxis.axisLabel.formatter(65), '1:05')
   assert.equal(brainOption({ seconds: [0], groups: {} }), null)

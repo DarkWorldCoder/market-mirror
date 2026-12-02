@@ -12,8 +12,8 @@ except ImportError:  # pragma: no cover - imported as a package
 
 LABEL = ("Predicted for an average viewer by Meta's TRIBE v2 research model (noncommercial license). It predicts brain "
          "activity, not attention, feelings, memory or buying. Not validated for ads.")
-SERIES = (("visual", "var(--s1)", ""), ("hearing", "var(--s2)", ""), ("language", "var(--s3)", ""),
-          ("cortex", "var(--muted)", "4 3"))
+SERIES = (("visual", "var(--s1)", ""), ("hearing", "var(--s2)", "2 3"), ("language", "var(--s3)", "8 4"),
+          ("cortex", "var(--muted)", "6 3 1 3"))
 W, H, PAD_L, PAD_R, PAD_T, PAD_B = 320, 130, 26, 8, 8, 20
 
 
@@ -64,8 +64,9 @@ def chart(summary: Dict[str, Any], title: str = "") -> str:
         pts = " ".join(f"{x(t):.1f},{y(v):.1f}" for t, v in zip(secs, zs))
         parts.append(f'<polyline fill="none" stroke="{color}" stroke-width="{1.2 if key == "cortex" else 1.8}"'
                      + (f' stroke-dasharray="{dash}"' if dash else "") + f' points="{pts}"><title>{ui.esc(groups[key].get("label") or key)}</title></polyline>')
-    legend = "".join(f'<span style="white-space:nowrap;margin-right:10px"><span aria-hidden="true" style="display:inline-block;'
-                     f'width:14px;height:0;vertical-align:middle;border-top:2px {"dashed" if dash else "solid"} {color}"></span> '
+    legend = "".join(f'<span style="white-space:nowrap;margin-right:10px"><svg aria-hidden="true" width="14" height="4" '
+                     f'style="vertical-align:middle"><line x1="0" y1="2" x2="14" y2="2" stroke="{color}" stroke-width="2"'
+                     + (f' stroke-dasharray="{dash}"' if dash else "") + f'/></svg> '
                      f'{ui.esc(groups[key].get("label") or key)}</span>'
                      for key, color, dash, _ in series)
     alt = f"Predicted brain response over {_clock(x1)}" + (f" for {title}" if title else "")
