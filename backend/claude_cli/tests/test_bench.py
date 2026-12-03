@@ -409,5 +409,51 @@ class CLI(unittest.TestCase):
         self.assertIn("skipped", saved["methods"]["persona_panel"])
 
 
+MIND_DIR = os.path.join(os.path.dirname(__file__), "fixtures", "bench", "mind")
+
+
+class Mind(unittest.TestCase):
+    def test_loader_parses_mind_tsv(self):
+        imps, stats = bench.load_mind(MIND_DIR)
+        self.assertEqual(len(imps), 3)
+        self.assertEqual(imps[0]["history"], ["Local Bakery Wins National Award", "Ten Quick Weeknight Pasta Recipes"])
+        self.assertIn("N5", stats)
+
+    def test_dry_run_spends_nothing(self):
+        called = []
+        res = bench.run_mind(MIND_DIR, n=3, complete=lambda *_: called.append(1) or ("", 0, 0),
+                             methods=["popularity", "no_persona", "history_reader"], approve_spend=False)
+        self.assertTrue(res["dry_run"])
+        self.assertEqual(called, [])
+        self.assertEqual(res["estimate"]["calls"], 6)
+        self.assertIn("popularity", res["methods"])
+
+    def test_methods_score_auc_and_top1(self):
+        def mind_reader(_system, user):
+            # Score the first candidate highest if history is present, else flat
+            if "recent click history" in user:
+                return json.dumps({"scores": [90, 50, 10]})
+            return json.dumps({"scores": [40, 40, 40]})
+
+        res = bench.run_mind(MIND_DIR, n=3, complete=fake(mind_reader),
+                             methods=["popularity", "no_persona", "history_reader"], approve_spend=True)
+        self.assertFalse(res.get("dry_run"))
+        for m in ("popularity", "no_persona", "history_reader"):
+            self.assertIn("auc", res["methods"][m])
+            self.assertIn("top1_accuracy", res["methods"][m])
+            self.assertIsNotNone(res["methods"][m]["auc_ci95"])
+            self.assertIsNotNone(res["methods"][m]["top1_ci95"])
+
+    def test_cli_mind_dry_run(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = mirofish.main(["bench", "--suite", "mind", "--data", MIND_DIR, "--out", d, "--n", "3"])
+        self.assertEqual(code, 0, out.getvalue())
+        res = json.loads(out.getvalue())
+        self.assertTrue(res["dry_run"])
+
+
 if __name__ == "__main__":
     unittest.main()

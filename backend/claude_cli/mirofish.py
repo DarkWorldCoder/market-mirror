@@ -2523,6 +2523,11 @@ def cmd_bench(c: Optional[Client], a) -> Any:
             if not people and any(m.startswith("persona_panel") for m in methods):
                 log("warning: bench upworthy: panel method requested without people; pass --run-dir of a prepared run")
             res = bench.run_upworthy(a.data, a.n, complete, methods, people, a.panel_size, a.approve_spend)
+        elif a.suite == "mind":
+            if not a.data or not os.path.isdir(a.data):
+                raise ValueError("bench mind: --data <MIND directory with news.tsv and behaviors.tsv> is required")
+            methods = a.methods or ["popularity", "no_persona", "history_reader"]
+            res = bench.run_mind(a.data, a.n, complete, methods, a.approve_spend)
         else:
             files = [os.path.join(cache, f) for f in sorted(os.listdir(cache))] if os.path.isdir(cache) else []
             files = [f for f in files if os.path.basename(f).startswith("twin_") and f.endswith(".json")]
@@ -3744,9 +3749,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--run-dir", help="where questionnaire.json/.csv/.md land (default mirofish_runs/<simulation>)")
 
     s = sub.add_parser("bench", help="MarketMirror-Bench: score simulated answers against open human data (Upworthy "
-                                     "headline tests, Twin-2K-500) next to simpler comparators; dry run unless --approve-spend")
-    s.add_argument("--suite", required=True, choices=["upworthy", "twin2k"])
-    s.add_argument("--data", help="upworthy: the packages CSV from https://osf.io/jd64p/")
+                                     "headline tests, Twin-2K-500, MIND news clicks) next to simpler comparators; dry run unless --approve-spend")
+    s.add_argument("--suite", required=True, choices=["upworthy", "twin2k", "mind"])
+    s.add_argument("--data", help="upworthy: the packages CSV from https://osf.io/jd64p/; mind: directory with news.tsv and behaviors.tsv")
     s.add_argument("--run-dir", help="upworthy persona_panel: a prepared run whose people vote")
     s.add_argument("--panel-size", type=int, default=10)
     s.add_argument("--methods", nargs="+", help="upworthy: generic_reader persona_panel persona_panel_feel "
