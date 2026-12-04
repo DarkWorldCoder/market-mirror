@@ -46,7 +46,7 @@ test('compare shows loading, error and empty only for what the list request retu
   const source = read('CompareRuns.vue')
   assert.match(source, /<LoadingSkeleton v-if="listState === 'loading'/)
   assert.match(source, /v-else-if="listState === 'error'[^"]*" class="compare-alert" role="alert"/)
-  assert.match(source, /v-else-if="listState === 'empty'[^"]*" class="compare-empty big"/)
+  assert.match(source, /v-else-if="listState === 'empty'[^"]*" class="compare-fx-empty"/)
   assert.match(source, /listLoading: \{ type: Boolean/)
   assert.match(source, /listError: \{ type: String/)
 })
