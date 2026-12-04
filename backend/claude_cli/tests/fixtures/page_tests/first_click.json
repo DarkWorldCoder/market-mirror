@@ -1,0 +1,15 @@
+{
+  "type": "first_click",
+  "name": "find_the_trial",
+  "task": "Where would you click to start a free trial?",
+  "variants": [
+    {
+      "id": "home_a",
+      "name": "Light homepage",
+      "image": "home_a.png",
+      "target": [
+        "top-right"
+      ]
+    }
+  ]
+}

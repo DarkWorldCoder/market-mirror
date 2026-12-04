@@ -106,18 +106,56 @@ def _num(v: Any) -> Optional[float]:
     return x if math.isfinite(x) else None
 
 
-def _date(v: Any) -> Optional[str]:
+DATE_ORDERS = {"dmy": "%d/%m/%Y", "mdy": "%m/%d/%Y"}
+_SLASHED = ("%d/%m/%Y", "%m/%d/%Y")
+
+
+def _date_with(v: Any, fmt: str) -> Optional[str]:
+    s = str(v or "").strip()
+    for cand in (s, s[:10]):
+        try:
+            return datetime.strptime(cand, fmt).date().isoformat()
+        except ValueError:
+            continue
+    if fmt == "%Y-%m-%d":
+        m = re.match(r"(\d{4}-\d{2}-\d{2})", s)
+        return m.group(1) if m else None
+    return None
+
+
+def _date(v: Any, fmt: Optional[str] = None) -> Optional[str]:
+    """One date as ISO. With fmt, only that format; without, the first format that reads it (one value alone)."""
     s = str(v or "").strip()
     if not s:
         return None
-    for cand in (s, s[:10]):
-        for fmt in DATE_FORMATS:
-            try:
-                return datetime.strptime(cand, fmt).date().isoformat()
-            except ValueError:
-                continue
-    m = re.match(r"(\d{4}-\d{2}-\d{2})", s)
-    return m.group(1) if m else None
+    for f in ((fmt,) if fmt else DATE_FORMATS):
+        d = _date_with(s, f)
+        if d:
+            return d
+    return None
+
+
+def date_format(values: Sequence[Any], date_order: Optional[str] = None) -> Optional[str]:
+    """The one format for a whole date column, so 11/28/2026 and 12/01/2026 are never read in two conventions.
+    A format must read every non-empty value. When both day-first and month-first do (every day 12 or below), the
+    column is ambiguous and date_order ('dmy' or 'mdy') must say which; ISO and named-month dates need nothing."""
+    vals = [str(v).strip() for v in values if str(v or "").strip()]
+    if not vals:
+        return None
+    if date_order:
+        if date_order not in DATE_ORDERS:
+            raise ValueError("date order must be dmy or mdy")
+        fmt = DATE_ORDERS[date_order]
+        if all(_date_with(v, fmt) for v in vals):
+            return fmt
+    fits = [f for f in DATE_FORMATS if all(_date_with(v, f) for v in vals)]
+    if not fits:
+        # no single format reads the column: take the one that reads most, the rest stay undated
+        return max(DATE_FORMATS, key=lambda f: sum(1 for v in vals if _date_with(v, f)))
+    if all(f in fits for f in _SLASHED) and not date_order:
+        raise ValueError("the dates could be day-first or month-first (every day is 12 or below, e.g. "
+                         f"{vals[0]}); pass the date order: --date-order dmy or --date-order mdy")
+    return fits[0]
 
 
 # --------------------------------------------------------------------------
@@ -184,7 +222,15 @@ def _resolve(header: Sequence[str], platform: str) -> Dict[str, str]:
     return out
 
 
-def canonical_rows(raw: List[Dict[str, Any]], platform: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+_TOTAL = re.compile(r"^totals?(\s*[:\-\u2013].*)?$", re.I)          # "Total", "Total: Account", "Total - Search"
+
+
+def _is_total(name: str) -> bool:
+    return bool(_TOTAL.match(name.strip()))
+
+
+def canonical_rows(raw: List[Dict[str, Any]], platform: Optional[str] = None,
+                   date_order: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     if not raw:
         return [], {"platform": platform, "columns": {}}
     header = list(raw[0].keys())
@@ -196,13 +242,14 @@ def canonical_rows(raw: List[Dict[str, Any]], platform: Optional[str] = None) ->
         raise ValueError(f"the {platform} export needs an ad name and an impressions column "
                          f"(found: {', '.join(header[:15])})")
     rows = []
-    for r in raw:
+    kept = [r for r in raw if (lambda nm: nm and not _is_total(nm) and nm not in ("--", " --"))(
+        str(r.get(cols["creative"]) or "").strip())]
+    fmt = date_format([r.get(cols["date"]) for r in kept], date_order) if "date" in cols else None
+    for r in kept:
         name = str(r.get(cols["creative"]) or "").strip()
-        if not name or name.lower().startswith("total") or name in ("--", " --"):
-            continue
         row: Dict[str, Any] = {"creative": name, "platform": platform}
         if "date" in cols:
-            row["date"] = _date(r.get(cols["date"]))
+            row["date"] = _date(r.get(cols["date"]), fmt) if fmt else None
         for key, h in cols.items():
             if key in ("creative", "date", "currency"):
                 continue
@@ -210,7 +257,7 @@ def canonical_rows(raw: List[Dict[str, Any]], platform: Optional[str] = None) ->
         if "currency" in cols:
             row["currency"] = str(r.get(cols["currency"]) or "").strip() or None
         rows.append(row)
-    return rows, {"platform": platform, "columns": cols}
+    return rows, {"platform": platform, "columns": cols, "date_format": fmt}
 
 
 # --------------------------------------------------------------------------
@@ -314,12 +361,12 @@ def fatigue(rows: List[Dict[str, Any]], cols: Dict[str, str]) -> Dict[str, Any]:
         clk_vals = [r.get("link_clicks") if r.get("link_clicks") is not None else r.get("all_clicks") for r in rs]
         clk = sum(v for v in clk_vals if v is not None) if any(v is not None for v in clk_vals) else None
         freq = None
+        # several rows on one day (placements, countries) can share people, so their reach does not add up to
+        # unique reach: frequency is read only from a day with a single row
         if len(rs) == 1 and rs[0].get("frequency") is not None:
             freq = rs[0]["frequency"]
-        else:
-            reach = [r.get("reach") for r in rs]
-            if all(v for v in reach):
-                freq = imp / sum(reach)
+        elif len(rs) == 1 and rs[0].get("reach"):
+            freq = imp / rs[0]["reach"]
         series.append({"date": d, "impressions": imp, "ctr": (100 * clk / imp) if (clk is not None and imp) else None,
                        "frequency": round(freq, 3) if freq is not None else None})
     ctr = [p for p in series if p["ctr"] is not None]
@@ -358,13 +405,13 @@ def fatigue(rows: List[Dict[str, Any]], cols: Dict[str, str]) -> Dict[str, Any]:
 # the report
 # --------------------------------------------------------------------------
 
-def analyze(paths: Sequence[str], platform: Optional[str] = None) -> Dict[str, Any]:
+def analyze(paths: Sequence[str], platform: Optional[str] = None, date_order: Optional[str] = None) -> Dict[str, Any]:
     creatives: List[Dict[str, Any]] = []
     sources = []
     notes: List[str] = []
     for path in paths:
         raw = read_export(path)
-        rows, info = canonical_rows(raw, platform)
+        rows, info = canonical_rows(raw, platform, date_order)
         if not rows:
             notes.append(f"{os.path.basename(path)}: no ad rows")
             continue

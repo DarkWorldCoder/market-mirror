@@ -754,10 +754,13 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
                      f'none chosen {pct(cj.get("none_share"))})</h3>' + ui.table(["Attribute", "Importance"], imp, sortable=True)
                      + wtp_txt + f'<details class="tv"><summary>Part-worths</summary>{ui.table(["Attribute", "Level", "Part-worth"], pw)}</details></div>')
     cc = bundle.get("calibration_conjoint") if isinstance(bundle.get("calibration_conjoint"), dict) else None
+    if cc and cj and cc.get("conjoint_fingerprint") != _conjoint_fingerprint(cj):
+        cc = None                      # made for another conjoint (an earlier design): never shown beside this one
     if cj and cc and cc.get("part_worths"):
         f2 = lambda v: "–" if ui.num(v) is None else f"{float(v):+.2f}"
         rows = [[a, lv, f2(v.get("simulated")), f2(v.get("estimate")),
-                 "reference" if v.get("reference") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
+                 "reference" if v.get("reference") else
+                 "not identified by the real answers" if not v.get("ci") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
                  "–" if not v.get("real_only_ci") else f'{f2(v["real_only_ci"][0])} to {f2(v["real_only_ci"][1])}']
                 for a, lvs in cc["part_worths"].items() for lv, v in lvs.items()]
         pr = cc.get("price") or {}
@@ -780,6 +783,81 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
     head = ui.section_head("Choice tests", "Ranking, trade-offs and price response from the simulated people: directions to "
                            "test with real buyers, not measured shares.", insight)
     return ("choice", "Choice tests", head + "".join(parts))
+
+
+def _heat_grid(grid: Dict[str, Any], target: Optional[List[str]] = None) -> str:
+    """A 3x3 first-click grid: each cell shaded by its share of first clicks; target cells outlined."""
+    rows = []
+    for names, shares, counts in zip(grid.get("rows") or [], grid.get("shares") or [], grid.get("counts") or []):
+        cells = []
+        for name, share, count in zip(names, shares, counts):
+            pct = int(round(100 * float(share or 0)))
+            edge = "outline:2px solid var(--text);outline-offset:-2px;" if target and name in target else ""
+            cells.append(f'<td style="width:33%;height:44px;text-align:center;{edge}'
+                         f'background:color-mix(in srgb,var(--text) {min(70, pct)}%,transparent)" title="{_e(name)}">'
+                         f'<b>{pct}%</b><br><span class="small">{count}</span></td>')
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    return ('<table style="width:100%;max-width:360px;border-collapse:collapse;table-layout:fixed" '
+            'aria-label="First clicks on a 3x3 grid of the page">' + "".join(rows) + "</table>")
+
+
+def page_tests_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:
+    """'Page tests (simulated)': five-second recall, first-click heat grid and A/B preference on screenshots."""
+    fs, fc, pf = (bundle.get(k) if isinstance(bundle.get(k), dict) else None
+                  for k in ("page_five_second", "page_first_click", "page_preference"))
+    if not (fs or fc or pf):
+        return None
+    pct = lambda v: "–" if ui.num(v) is None else f"{100 * float(v):.0f}%"
+    ci = lambda c: f"{100 * c[0]:.0f}% to {100 * c[1]:.0f}%" if isinstance(c, list) and len(c) == 2 else "–"
+    parts = []
+    if fs:
+        for p in fs.get("pages") or []:
+            rows = [[x["point"], pct(x.get("recalled"))] for x in p.get("points") or []]
+            parts.append(f'<div class="card"><h3>Five-second test: {_e(p.get("name"))} ({p.get("n")} simulated people)</h3>'
+                         f'<p>Key points recalled on average: <b>{pct(p.get("recall_mean"))}</b> (95% interval {ci(p.get("recall_ci"))}).</p>'
+                         + ui.table(["Key point", "Recalled by"], rows)
+                         + (f'<details class="tv"><summary>What they would do next</summary><ul>'
+                            + "".join(f"<li>{_e(t)}</li>" for t in p.get("next_steps") or []) + "</ul></details>" if p.get("next_steps") else "")
+                         + f'<p class="small">{_e(fs.get("recall_rule") or "")}.</p></div>')
+    if fc:
+        task = (fc.get("spec") or {}).get("task") or ""
+        for p in fc.get("pages") or []:
+            tg = p.get("target") or {}
+            hit = (f'<p>First clicks in the target ({_e(" ".join(tg.get("cells") or []))}): <b>{pct(tg.get("share"))}</b> '
+                   f'(95% interval {ci(tg.get("ci"))}).</p>' if tg else "")
+            el = [[e["element"], e["count"]] for e in p.get("elements") or []]
+            grid = p.get("grid") or {}
+            parts.append(f'<div class="card"><h3>First click: {_e(p.get("name"))} ({p.get("n")} simulated people)</h3>'
+                         f'<p class="small">Task: {_e(task)}</p>' + hit + _heat_grid(grid, tg.get("cells"))
+                         + (f'<p class="small">{grid.get("no_region")} answers named no region and are left out of the grid.</p>' if grid.get("no_region") else "")
+                         + (ui.table(["What they would click", "People"], el, summary="Elements named") if el else "") + "</div>")
+    if pf:
+        rows = [[s.get("name") or pid, s.get("k"), pct(s.get("share")), ci(s.get("ci"))] for pid, s in (pf.get("shares") or {}).items()]
+        pos = pf.get("position") or {}
+        reasons = "".join(f'<details class="tv"><summary>Why people chose {_e(s.get("name") or pid)}</summary><ul>'
+                          + "".join(f"<li>{_e(r)}</li>" for r in s.get("reasons") or []) + "</ul></details>"
+                          for pid, s in (pf.get("shares") or {}).items() if s.get("reasons"))
+        lead = (pf.get("shares") or {}).get(pf.get("leader") or "", {})
+        verdict = (f'<b>{_e(lead.get("name"))}</b> leads and its interval stays above 50%.' if pf.get("clear") else
+                   "No clear preference: the leader's interval reaches 50%.") if pf.get("leader") else "No answers."
+        order = (f'Order check: {pct(pos.get("share"))} picked the design they saw first (95% interval {ci(pos.get("ci"))})'
+                 + (". <b>That is more than chance: the order may have driven the choice.</b>" if pos.get("order_effect") else ", in line with chance."))
+        parts.append(f'<div class="card"><h3>Preference test ({pf.get("n")} simulated people)</h3><p>{verdict}</p>'
+                     + ui.table(["Design", "Chose it", "Share", "95% interval (Wilson)"], rows)
+                     + f'<p class="small">{order} {_e(pf.get("order_note") or "")}</p>' + reasons + "</div>")
+    head = ui.section_head("Page tests (simulated)", "Five-second, first-click and preference tests on page screenshots, "
+                           "answered by simulated people. A cheap screen before a real panel (page_*_plan.csv sets up the "
+                           "same test in Lyssna or Maze), not a measured result.", insight)
+    return ("pagetests", "Page tests", head + "".join(parts))
+
+
+def _conjoint_fingerprint(choice: Dict[str, Any]) -> str:
+    """Same as ppi_regression.design_fingerprint (kept in step by test_ppi_regression)."""
+    import hashlib
+    fitd = choice.get("fit") or {}
+    blob = json.dumps({"design": choice.get("design") or [], "part_worths": fitd.get("part_worths") or {},
+                       "none": fitd.get("none")}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def focus_group_section(fg: Optional[Dict[str, Any]], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:

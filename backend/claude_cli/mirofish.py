@@ -34,7 +34,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1488,6 +1488,14 @@ def cmd_creative_check(c: Client, a) -> Any:
         raise CLIError(str(e))
 
 
+def cmd_attention_map(c: Optional[Client], a) -> Any:
+    """Predicted attention heatmaps and logo / product / CTA shares from the owner's saliency sidecar (offline)."""
+    try:
+        return market_cli.attention_map(log, a.creatives, a.check, a.out)
+    except (ValueError, RuntimeError, OSError) as e:
+        raise CLIError(str(e))
+
+
 def brain_module():
     """app/services/brain_response.py loaded by path: stdlib only, so this works without the Flask app."""
     import importlib.util
@@ -1633,7 +1641,7 @@ def cmd_creative_metrics(c: Optional[Client], a) -> Any:
         out_path = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ads[0])), "creative_metrics.json")
         if any(os.path.realpath(p) == os.path.realpath(out_path) for p in a.ads):
             raise ValueError("the output is an input export; pass --out to write elsewhere")
-        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform)
+        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform, getattr(a, "date_order", None))
         paths = cmx.write(res, out_path)
     except (ValueError, OSError) as e:
         raise CLIError(f"creative-metrics: {e}")
@@ -2619,7 +2627,10 @@ def cmd_geo(c: Optional[Client], a) -> Any:
             res = gm.analyze(hist, treated, a.start, a.end, controls=a.controls)
             default = os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_analysis.json")
         out = a.out or default
-        if os.path.realpath(out) == os.path.realpath(a.history):
+        if not out.lower().endswith(".json"):
+            raise ValueError("the output must be a .json file; the Markdown report is written beside it")
+        md = os.path.splitext(out)[0] + ".md"
+        if os.path.realpath(a.history) in (os.path.realpath(out), os.path.realpath(md)):
             raise ValueError("the output is the history file; pass --out to write elsewhere")
         paths = gm.write(res, out)
     except (ValueError, OSError) as e:
@@ -2851,6 +2862,13 @@ def cmd_intake(c: Optional[Client], a) -> Any:
             rows = rows.get("rows") or rows.get("data") or [rows]
         if rows is not None and not isinstance(rows, list):
             raise ValueError("--rows must be a JSON list of rows (or @file with one)")
+        if a.twins or a.holdout_questions or a.holdout is not None:
+            if a.engine == "supplied":
+                raise ValueError("intake --twins: the twins answer through the model, so --engine supplied does not apply")
+            held = [q for part in (a.holdout_questions or []) for q in str(part).split(",") if q.strip()]
+            return market_cli.intake_twins(c, log, a.files, rows, a.out, a.base, held or None, a.holdout, a.seed,
+                                           a.id_field or "", a.segment_field or "", a.max_people, a.simulation or "",
+                                           a.plain_people if a.simulation else 0, a.segment or "", a.replace)
         context = read_text_arg(a.context) if a.context else ""
         return market_cli.intake(c, log, a.files, rows, a.out, a.base, a.engine, context, a.id_field or "",
                                  a.segment_field or "", a.text_field or "", a.segment or "", a.max_people, a.replace)
@@ -3062,17 +3080,32 @@ def calibrate_conjoint(run_dir: str, real_path: str, price_attribute: Optional[s
             choice = json.load(f)
     except (OSError, ValueError) as e:
         raise ValueError(f"no readable conjoint at {path} ({e}); run choice-test --kind conjoint first")
+    out = out or os.path.join(run_dir, "calibration_conjoint.json")
+    _check_ppi_outputs(out, [real_path, path])                 # before any work, so nothing is read in vain
     with open(real_path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     tasks, shape = pr.real_conjoint_tasks(rows, choice)
-    res = pr.conjoint(choice, tasks, price_attribute=price_attribute)
+    who = shape.pop("respondents", None)
+    res = pr.conjoint(choice, tasks, price_attribute=price_attribute, respondents=who)
     res["real_file"] = os.path.abspath(real_path)
     res["real_shape"] = shape
     res["evidence"] = "real answers, made more precise by the simulated panel"
-    return _write_ppi_regression(res, out or os.path.join(run_dir, "calibration_conjoint.json"), pr)
+    return _write_ppi_regression(res, out, pr, [real_path, path])
 
 
-def _write_ppi_regression(res: Dict[str, Any], out: str, pr) -> Dict[str, Any]:
+def _check_ppi_outputs(out: str, inputs: Sequence[Optional[str]]) -> None:
+    """The JSON and its Markdown twin must be two new paths, neither of them an input (the real CSV, the conjoint)."""
+    md = os.path.splitext(out)[0] + ".md"
+    if os.path.realpath(md) == os.path.realpath(out):
+        raise ValueError(f"--out {out} must be a .json path; the Markdown report is written next to it")
+    for target in (out, md):
+        for src in inputs:
+            if src and os.path.realpath(target) == os.path.realpath(src):
+                raise ValueError(f"refusing to write {target}: it is an input ({src}); choose another --out")
+
+
+def _write_ppi_regression(res: Dict[str, Any], out: str, pr, inputs: Sequence[Optional[str]] = ()) -> Dict[str, Any]:
+    _check_ppi_outputs(out, inputs)
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
@@ -3094,6 +3127,8 @@ def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
         if a.model == "conjoint":
             res = calibrate_conjoint(a.run_dir, a.real, a.price_attribute, a.choice, a.out)
         else:
+            out = a.out or os.path.join(a.run_dir, "calibration_logistic.json")
+            _check_ppi_outputs(out, [a.real, getattr(a, "split", None)])
             cal = market_cli.load_service("calibration")
             bundle = exporter.load_run_dir(a.run_dir)
             synthetic = _survey_synthetic(bundle, a.field)
@@ -3107,7 +3142,7 @@ def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
             res = pr.logistic(real, synthetic, cal.panel_predictor(synthetic), by=a.by or ["segment"])
             res.update({"field": a.field, "holdout": holdout, "real_file": os.path.abspath(a.real),
                         "evidence": "real answers, made more precise by the simulated panel"})
-            res = _write_ppi_regression(res, a.out or os.path.join(a.run_dir, "calibration_logistic.json"), pr)
+            res = _write_ppi_regression(res, out, pr, [a.real, getattr(a, "split", None)])
     except (ValueError, OSError, KeyError) as e:
         raise CLIError(f"calibrate-regression: {e}")
     log("calibrate-regression: " + res["reading"])
@@ -3294,7 +3329,9 @@ def cmd_emailtest(c: Client, a) -> Any:
 
 
 def cmd_test(c: Client, a) -> Any:
-    """One spec, any test type: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post, channel_mix."""
+    """One spec, any test type: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post,
+    channel_mix, maxdiff, conjoint, gabor_granger, and the page tests five_second, first_click, preference (screenshot
+    paths in the spec are read relative to the spec file)."""
     import experiments
     spec = market_cli._load_json_arg(a.spec)
     try:
@@ -3302,6 +3339,7 @@ def cmd_test(c: Client, a) -> Any:
     except ValueError as e:
         raise CLIError(f"test: {e}")
     out_dir = a.run_dir or os.path.join("mirofish_runs", f"{a.simulation}_{re.sub(r'[^A-Za-z0-9._-]+', '_', exp['name'])}")
+    spec_dir = os.path.dirname(os.path.abspath(a.spec[1:])) if str(a.spec).startswith("@") else os.getcwd()
     engines = {
         "feedtest": lambda c_, sid, spec_arg, run_dir, log_, seeds=1: market_cli.feedtest(
             c_, sid, spec_arg, run_dir, log_, None, None, 3, 5, a.limit, a.parallel, 2, True, seeds),
@@ -3314,6 +3352,8 @@ def cmd_test(c: Client, a) -> Any:
         "emailtest": lambda c_, sid, spec_arg, run_dir, log_: market_cli.emailtest(c_, sid, spec_arg, run_dir, log_, 5, a.parallel, None, a.limit),
         "collect": collect, "load_bundle": exporter.load_run_dir,
         "choice": lambda c_, sid, kind, spec, run_dir, log_: market_cli.choice_test(c_, sid, kind, spec, run_dir, log_, a.limit),
+        "page": lambda c_, sid, kind, spec, run_dir, log_: market_cli.page_test(
+            c_, sid, kind, spec, run_dir, log_, a.limit, base_dir=spec_dir),
     }
     try:
         res = experiments.run(c, exp, a.simulation, out_dir, log, engines, brand=a.brand or "")
@@ -3854,6 +3894,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--platform", choices=["auto", "meta", "tiktok", "google"], default="auto",
                    help="the exports' platform (default: told from the column names)")
     s.add_argument("--out", help="JSON path (default creative_metrics.json next to the first export); Markdown next to it")
+    s.add_argument("--date-order", choices=["dmy", "mdy"], help="day-first or month-first, needed only when every "
+                                                                "date in a column could be either (e.g. 03/04/2026)")
 
     s = sub.add_parser("actuals-import", help="normalize ads, email, website, CRM or survey export with provenance and validation errors")
     s.add_argument("file", help="CSV or JSON export")
@@ -4187,6 +4229,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--creatives", help="@creatives.json with local video / audio paths (default: the run's feed test)")
     s.add_argument("--no-export", action="store_true", help="do not re-render dashboard.html")
 
+    s = sub.add_parser("attention-map", help="predicted attention heatmap per ad image from your own saliency sidecar "
+                                             "(UNISAL or TranSalNet, off unless MM_SALIENCY_URL is set) and the share of "
+                                             "attention on the logo, product and CTA boxes; predicts gaze, not buying")
+    s.add_argument("--creatives", required=True, help="@creatives.json: [{id, image (path), aoi?: {logo: [x, y, w, h], ...}}]")
+    s.add_argument("--check", help="an earlier creative_check.json whose vision boxes to use when a creative has no aoi")
+    s.add_argument("--out", help="attention_map.json path (default ./attention_map.json; heatmaps next to it)")
+
     s = sub.add_parser("creative-check", help="pre-flight look at real ad images / videos: what they show, words on "
                                               "them, brand and CTA visibility, platform checks, measured aspect ratio")
     s.add_argument("--creatives", required=True, help="@creatives.json (each with image, video or frames, plus platform)")
@@ -4208,6 +4257,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--segment", help="segment label for rows without one")
     s.add_argument("--max-people", type=int, default=200)
     s.add_argument("--replace", action="store_true", help="replace earlier intake records in the spec instead of adding")
+    s.add_argument("--twins", action="store_true", help="twin mode: one simulated twin per real respondent row, grounded "
+                                                        "only in that row's other answers; scores them on held-out questions "
+                                                        "(writes twins.json, twins.md, twins_split.json)")
+    s.add_argument("--holdout-questions", nargs="+", help="twins: questions to hold out, e.g. Q3,Q7 (column names or their "
+                                                          "leading label)")
+    s.add_argument("--holdout", type=float, help="twins: share of the scorable questions to hold out at random, e.g. 0.3")
+    s.add_argument("--seed", type=int, default=7, help="twins: seed for the random hold-out and the bootstrap")
+    s.add_argument("--simulation", help="twins: a prepared simulation whose plain personas answer the same questions, "
+                                        "for comparison")
+    s.add_argument("--plain-people", type=int, default=30, help="twins: how many plain personas to ask (with --simulation)")
 
     s = sub.add_parser("analytics-audience", help="build the simulated audience from your Google Analytics 4 or PostHog data: "
                                                   "segments sized by share of users (country or channel) and age/gender "
@@ -4258,7 +4317,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", help="study folder (default mirofish_runs/<name>)")
     s.add_argument("--no-report", action="store_true", help="skip the one-call study report")
 
-    s = sub.add_parser("test", help="test anything from one spec: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, creator_post, channel_mix")
+    s = sub.add_parser("test", help="test anything from one spec: ad, message, price, offer, positioning, naming, landing, launch, pitch, email, "
+                                    "creator_post, channel_mix, maxdiff, conjoint, gabor_granger, and page tests on screenshots: "
+                                    "five_second, first_click, preference")
     s.add_argument("--simulation", required=True)
     s.add_argument("--spec", required=True, help="@experiment.json: {type, name, variants[], audience{segments,countries}, metric, budget, rounds, ...}")
     s.add_argument("--brand", help="brand name (poster of launch posts, product in pitches)")
@@ -4650,7 +4711,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4667,7 +4728,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

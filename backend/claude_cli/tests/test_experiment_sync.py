@@ -116,6 +116,94 @@ class Parsing(unittest.TestCase):
             es.posthog_rows(fixture("posthog_latest.json"), fixture("posthog_experiment.json"),
                             metric="Pageviews per user")
 
+    def test_event_counts_are_not_converted_people(self):
+        # 300 people making 600 events among 3000 exposed: the total is below the exposures but is not people
+        gb = fixture("growthbook_results.json")
+        an = gb["result"]["results"][0]["metrics"][0]["variations"][0]["analyses"][0]
+        an["stddev"] = 0.6                                    # a 0/1 metric at 10% has stddev 0.3
+        with self.assertRaises(ValueError) as cm:
+            es.growthbook_rows(gb)
+        self.assertIn("counts events", str(cm.exception))
+        del an["stddev"]
+        with self.assertRaises(ValueError) as cm:             # nothing to check it with
+            es.growthbook_rows(gb)
+        self.assertIn("no stddev", str(cm.exception))
+        ph = fixture("posthog_latest.json")
+        mean = ph["results"][0]["result"]
+        for arm in [mean["baseline"]] + mean["variant_results"]:
+            arm["sum"], arm["sum_squares"] = 600.0, 1200.0     # below the exposures, but 2 events per person
+        with self.assertRaises(ValueError) as cm:
+            es.posthog_rows(ph, fixture("posthog_experiment.json"), metric="Pageviews per user")
+        self.assertIn("counts events", str(cm.exception))
+        for arm in [mean["baseline"]] + mean["variant_results"]:
+            arm["sum_squares"] = 600.0                         # a unique-users metric: every value 0 or 1
+        rows, _ = es.posthog_rows(ph, fixture("posthog_experiment.json"), metric="Pageviews per user")
+        self.assertEqual(rows[0]["conversions"], 600)
+
+    def test_guardrail_names_cannot_replace_analysis_columns(self):
+        for name in ("conversions", "visitors", "Variant", "revenue"):
+            with self.assertRaises(ValueError) as cm:
+                es.growthbook_rows(fixture("growthbook_results.json"), guardrails=[name + ":lower"])
+            self.assertIn("column the analysis uses", str(cm.exception))
+        with self.assertRaises(ValueError):
+            es.posthog_rows(fixture("posthog_latest.json"), fixture("posthog_experiment.json"),
+                            guardrails=["visitors"])
+
+    def test_guardrail_needs_the_primary_denominator(self):
+        gb = fixture("growthbook_results.json")
+        gb["result"]["results"][0]["metrics"][1]["variations"][1]["users"] = 3000
+        with self.assertRaises(ValueError) as cm:
+            es.growthbook_rows(gb, guardrails=["Refunded:lower"])
+        self.assertIn("primary denominator", str(cm.exception))
+        ph = fixture("posthog_latest.json")
+        ph["results"][0]["result"]["baseline"].update({"sum": 30.0, "sum_squares": 30.0, "number_of_samples": 2500})
+        ph["results"][0]["result"]["variant_results"][0].update({"sum": 30.0, "sum_squares": 30.0})
+        with self.assertRaises(ValueError) as cm:
+            es.posthog_rows(ph, fixture("posthog_experiment.json"), guardrails=["Pageviews per user"])
+        self.assertIn("primary denominator", str(cm.exception))
+
+    def test_no_metadata_means_no_default_metric(self):
+        latest = fixture("posthog_latest.json")                # secondary metric listed first
+        with self.assertRaises(ValueError) as cm:
+            es.posthog_rows(latest, None)
+        self.assertIn("--metric", str(cm.exception))
+        rows, info = es.posthog_rows(latest, None, metric="1b7c6e2a-0000-4000-8000-000000000001")
+        self.assertEqual(info["metric_id"], "1b7c6e2a-0000-4000-8000-000000000001")
+        exp = fixture("posthog_experiment.json")
+        exp["metrics"] = list(reversed(exp["metrics"]))        # the primary has no completed result
+        latest["results"] = latest["results"][1:]
+        with self.assertRaises(ValueError):
+            es.posthog_rows(latest, exp)
+
+    def test_metadata_failure_stops_the_pull_without_a_metric(self):
+        env = {"POSTHOG_API_KEY": KEY}
+        fail = ValueError("us.posthog.com answered HTTP 500 for GET /api/projects/77/experiments/4211/")
+        with mock.patch.object(es, "get_json", side_effect=[fail, fixture("posthog_latest.json")]):
+            with self.assertRaises(ValueError) as cm:
+                es.fetch("posthog", "4211", project="77", env=env)
+        self.assertIn("--metric", str(cm.exception))
+        with mock.patch.object(es, "get_json", side_effect=[fail, fixture("posthog_latest.json")]):
+            got = es.fetch("posthog", "4211", project="77", env=env, metric="1b7c6e2a-0000-4000-8000-000000000001")
+        self.assertEqual(got["info"]["metric"], "1b7c6e2a-0000-4000-8000-000000000001")
+
+    def test_planned_split_reaches_the_srm_check(self):
+        _, info = es.growthbook_rows(fixture("growthbook_results.json"))
+        self.assertEqual(info["split"], [0.5, 0.5])
+        _, info = es.posthog_rows(fixture("posthog_latest.json"), fixture("posthog_experiment.json"))
+        self.assertEqual(info["split"], [50, 50])
+        gb = fixture("growthbook_results.json")
+        gb["experiment"]["phases"][0]["trafficSplit"] = [{"variationId": "var_lsp1", "weight": 0.9},
+                                                         {"variationId": "var_lsp2", "weight": 0.1}]
+        for v, (users, k, sd) in zip(gb["result"]["results"][0]["metrics"][0]["variations"],
+                                     ((9000, 900, 0.3), (1000, 130, 0.336))):
+            v["users"] = users
+            v["analyses"][0].update({"numerator": k, "denominator": users, "stddev": sd})
+        rows, info = es.growthbook_rows(gb)
+        self.assertEqual(info["split"], [0.9, 0.1])
+        ab = es._abtest().analyze(rows, split=info["split"])
+        self.assertEqual(ab["srm"]["status"], "ok")
+        self.assertEqual(es._abtest().analyze(rows)["srm"]["status"], "fail")   # what equal allocation said
+
     def test_base_url_rules(self):
         self.assertEqual(es.check_base("https://api.growthbook.io/api/", env={}), "https://api.growthbook.io/api")
         for own in ("https://us.posthog.com", "https://eu.posthog.com", "https://app.posthog.com"):

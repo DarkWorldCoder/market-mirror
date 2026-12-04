@@ -706,6 +706,23 @@ TOOLS = [
         "creatives with image/video are seen by the buyers too ('vision': describe|direct|off). Background job."),
      "inputSchema": {"type": "object", "properties": {"creatives": {"type": "array", "items": {"type": "object"}},
                                                       "out": {"type": "string"}}, "required": ["creatives"]}},
+    {"name": "attention_map", "description": (
+        "Optional add-on, off unless the owner set MM_SALIENCY_URL (their own saliency sidecar running UNISAL, Apache-2.0, "
+        "or TranSalNet, MIT; backend/saliency_sidecar/README.md). Sends each ad image to that sidecar and saves a "
+        "predicted attention heatmap PNG per ad, the share of predicted attention inside the logo, product and CTA boxes "
+        "(from each creative's aoi {logo: [x, y, w, h], ...} as fractions of the image, or from an earlier "
+        "creative_check.json's vision boxes), each box's area and lift, and a 3x3 grid with the peak. Writes "
+        "attention_map.json (model and license named) inside mirofish_runs. It predicts where eyes land in the first "
+        "seconds: never report it as attention over time, liking or buying. creative_check adds the same block "
+        "automatically when the sidecar is set. No model-provider calls; images leave this computer only when the "
+        "sidecar URL is not local."),
+     "inputSchema": {"type": "object", "properties": {
+         "creatives": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "object"},
+                       "description": "[{id, image (absolute path), aoi?}]"},
+         "check": {"type": "string", "description": "absolute path of an earlier creative_check.json (vision boxes)"},
+         "run": {"type": "string", "description": "run under mirofish_runs to write into"},
+         "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["creatives"]}},
     {"name": "brain_response", "description": (
         "Opt-in research view, off unless the owner set MM_BRAIN_RESPONSE_URL (their own TRIBE v2 sidecar: free Colab "
         "T4, local GPU or private Hugging Face Space; docs/brain-response.md). Sends each ad's video, audio or caption "
@@ -756,6 +773,28 @@ TOOLS = [
                                                       "context": {"type": "string"}, "segment_field": {"type": "string"},
                                                       "id_field": {"type": "string"}, "text_field": {"type": "string"},
                                                       "segment": {"type": "string"}, "max_people": {"type": "integer"}}}},
+    {"name": "twins", "description": (
+        "One simulated twin per real customer, with held-out accuracy (twin mode of intake). Give a survey or CRM export "
+        "with one row per person (absolute path: CSV, TSV, JSON or JSONL). Hold back some questions (holdout_questions, "
+        "e.g. ['Q3', 'Q7'], or a random share with holdout, e.g. 0.3): each row becomes one persona grounded only in "
+        "that person's other answers, and the twin answers the held-back questions. The held-back answers never go to "
+        "the model. Reports per person and overall: exact match for choices, mean absolute error for scales, a 95% "
+        "bootstrap interval over people, the n, the real-majority baseline and every miss; with simulation_id, plain "
+        "personas from that run answer the same questions for comparison. Writes twins.json, twins.md, "
+        "twins_split.json and a persona spec with the twins (real_profiles) inside mirofish_runs. Contact details are "
+        "removed first. Model calls: one per twin (and per plain persona). Use customer data only with the owner's "
+        "permission. Background job."),
+     "inputSchema": {"type": "object", "properties": {
+         "files": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5},
+         "holdout_questions": {"type": "array", "items": {"type": "string"}},
+         "holdout": {"type": "number", "description": "share of scorable questions to hold out at random (0-1)"},
+         "seed": {"type": "integer"}, "id_field": {"type": "string"}, "segment_field": {"type": "string"},
+         "max_people": {"type": "integer"},
+         "simulation_id": {"type": "string", "description": "a prepared run whose plain personas answer too"},
+         "plain_people": {"type": "integer"}, "segment": {"type": "string"},
+         "base": {"type": "string", "description": "persona spec to start from (absolute path)"},
+         "out": {"type": "string", "description": "persona spec to write (absolute .json inside mirofish_runs)"}},
+         "required": ["files"]}},
     {"name": "ask_buyers", "description": (
         "Talk to the simulated buyers after a run, no live simulation needed. action 'ask': one person (agent_id from "
         "results/profiles) answers a message, with optional history. action 'focus_group': 2-8 saved people (taken in turn "
@@ -804,12 +843,37 @@ TOOLS = [
     {"name": "run_test", "description": (
         "Test anything from one spec on a prepared simulation: type = ad | message | price | offer | positioning | naming | landing | "
         "launch | pitch | email | creator_post | channel_mix | maxdiff (variants = claims or features to rank) | conjoint "
-        "(attributes {name: [levels]}, price_attribute?, held_fixed?) | gabor_granger (variants = prices); variants = the things to compare (ad creatives, message lines, prices, "
+        "(attributes {name: [levels]}, price_attribute?, held_fixed?) | gabor_granger (variants = prices) | five_second | "
+        "first_click | preference (variants = page screenshots; page_test explains them); variants = the things to compare (ad creatives, message lines, prices, "
         "offer wordings, names, landing pages, launch posts with rounds, pitch scripts, emails); audience {segments, countries}; "
         "metric (default per type); budget {amount, cpm, currency}; rounds (launch). Returns one result shape for every type: each "
         "variant's metric with a 95% margin, the winner, the lift, whether it is clear or a tie, and how to read it. Background job."),
      "inputSchema": {"type": "object", "properties": {"simulation_id": {"type": "string"}, "spec": {"type": "object"}, "brand": {"type": "string"},
                                                       "run": {"type": "string"}}, "required": ["simulation_id", "spec"]}},
+    {"name": "page_test", "description": (
+        "Page tests on simulated people, from page screenshots (one vision-model call per person, so it costs money: "
+        "show the owner the plan first). kind five_second: each person sees one page 'for five seconds', then says from "
+        "memory what it offers, who it is for and what to do next; recall is scored against key_points (or the brief). "
+        "kind first_click: each person names where they would click first for `task`, as an element and a region of a "
+        "3x3 grid; answers add up to a heat grid, and a page with target cells gets the share that hit them. kind "
+        "preference: exactly two pages, shown in a random order per person (saved), a pick with reasons and a Wilson "
+        "interval, plus an order check. pages: [{id, name, image (absolute path or https URL), key_points?, target?}]. "
+        "Writes experiment_result.json, page_<kind>.json, page_<kind>_plan.csv (the same test block by block to set "
+        "up in Lyssna or Maze) and page_<kind>_answers.csv into the run folder, and a dashboard block. Every result is "
+        "simulated: a cheap screen before a real panel. Needs a prepared simulation and a vision-capable API model. "
+        "Background job."),
+     "inputSchema": {"type": "object", "properties": {
+         "simulation_id": {"type": "string"},
+         "kind": {"type": "string", "enum": ["five_second", "first_click", "preference"]},
+         "pages": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"type": "object"}},
+         "task": {"type": "string", "description": "first_click: what people try to do"},
+         "question": {"type": "string", "description": "preference: the question asked (default: which would you rather use)"},
+         "key_points": {"type": "array", "items": {"type": "string"}, "description": "five_second: what the page must get across"},
+         "brief": {"type": "string", "description": "five_second: brief whose sentences become key points when key_points is missing"},
+         "target": {"type": "array", "items": {"type": "string"}, "description": "first_click: target cells, e.g. top-right"},
+         "seconds": {"type": "integer"}, "people": {"type": "integer"}, "name": {"type": "string"},
+         "run": {"type": "string", "description": "run folder under mirofish_runs to write into (default mirofish_runs/page_tests/...)"}},
+         "required": ["simulation_id", "kind", "pages"]}},
     {"name": "email_test", "description": (
         "Email campaign test on the simulated people's inboxes: pass emails [{id, from_name, subject, preheader, body, cta, "
         "send_time (morning|midday|evening|night), segments?, sequence?: [{delay_days, subject, body}]}] plus optional list_size and "
@@ -1041,6 +1105,8 @@ TOOLS = [
          "ads": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
                  "description": "absolute paths of the CSV / JSON exports (one platform per file)"},
          "platform": {"type": "string", "enum": ["auto", "meta", "tiktok", "google"]},
+         "date_order": {"type": "string", "enum": ["dmy", "mdy"],
+                        "description": "only when every date could be day-first or month-first (e.g. 03/04/2026)"},
          "run": {"type": "string", "description": "optional run under mirofish_runs to write into"},
          "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
          "required": ["ads"]}},
@@ -1451,6 +1517,34 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         json.dump({"creatives": a["creatives"]}, open(cp, "w", encoding="utf-8"), ensure_ascii=False)
         return job(["cli", "creative-check", "--creatives", "@" + cp,
                     "--out", a.get("out") or os.path.join(d, f"creative_check_{tag}.json")], "creative_check")
+    if name == "attention_map":
+        items = a.get("creatives")
+        if not isinstance(items, list) or not items or len(items) > 20:
+            return {"error": "creatives must list 1 to 20 ads with an image"}
+        try:
+            clean = []
+            for i, cr in enumerate(items):
+                if not isinstance(cr, dict):
+                    raise ValueError("each creative must be an object with an image")
+                clean.append({"id": str(cr.get("id") or f"ad{i + 1}")[:60], "image": _regular_file(cr.get("image"), "image"),
+                              **({"aoi": cr["aoi"]} if isinstance(cr.get("aoi"), dict) else {})})
+            check = _regular_file(a["check"], "check") if a.get("check") else None
+            tag = uuid.uuid4().hex[:6]
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif a.get("run"):
+                out = _contained_write(os.path.join(_contained_run(a["run"]), "attention_map.json"))
+            else:
+                os.makedirs(os.path.join(_runs_root(), "attention_maps"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "attention_maps")),
+                                                    f"attention_map_{tag}.json"))
+            cp = _contained_write(os.path.join(os.path.dirname(out), f"attention_creatives_{tag}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        with open(cp, "w", encoding="utf-8") as f:
+            json.dump({"creatives": clean}, f, ensure_ascii=False)
+        args = ["cli", "attention-map", "--creatives", "@" + cp, "--out", out] + (["--check", check] if check else [])
+        return _cli_result(sh(args, timeout=900))
     if name == "brain_response":
         run_dir = a["run"] if os.path.isabs(a["run"]) else os.path.join(home(), "mirofish_runs", a["run"])
         args = ["cli", "brain-response", "--run-dir", run_dir]
@@ -1515,6 +1609,44 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if a.get("max_people"):
             args += ["--max-people", str(int(a["max_people"]))]
         return job(args, "intake")
+    if name == "twins":
+        files = a.get("files")
+        if isinstance(files, str):
+            files = [files]
+        if not isinstance(files, list) or not files or len(files) > 5:
+            return {"error": "files must list 1 to 5 absolute export paths"}
+        if not a.get("holdout_questions") and a.get("holdout") is None:
+            return {"error": "give holdout_questions (e.g. ['Q3', 'Q7']) or holdout (a share, e.g. 0.3)"}
+        try:
+            paths = [_regular_file(f, "files") for f in files]          # reads may sit outside mirofish_runs
+            base = _regular_file(a["base"], "base") if a.get("base") else None
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(paths[0]))[0])[:60] or "twins"
+                os.makedirs(os.path.join(_runs_root(), "twins", stem), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "twins", stem)), "personas.json"))
+            for sibling in ("twins.json", "twins_split.json"):
+                _contained_write(os.path.join(os.path.dirname(out), sibling))
+            holdout = float(a["holdout"]) if a.get("holdout") is not None else None
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+        args = ["cli", "intake", "--twins", "--files", *paths, "--out", out]
+        if a.get("holdout_questions"):
+            args += ["--holdout-questions", ",".join(str(q) for q in a["holdout_questions"])]
+        if holdout is not None:
+            args += ["--holdout", str(holdout)]
+        if base:
+            args += ["--base", base]
+        for k in ("id_field", "segment_field", "segment"):
+            if a.get(k):
+                args += ["--" + k.replace("_", "-"), str(a[k])]
+        for k in ("seed", "max_people", "plain_people"):
+            if a.get(k) is not None:
+                args += ["--" + k.replace("_", "-"), str(int(a[k]))]
+        if a.get("simulation_id"):
+            args += ["--simulation", str(a["simulation_id"])]
+        return job(args, "twins")
     if name == "push_context":
         args = ["cli", "context", "--simulation", a["simulation_id"], "--text", a["text"]]
         if a.get("round") is not None:
@@ -1572,6 +1704,41 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if run_dir:
             args += ["--run-dir", run_dir]
         return job(args, f"test {a['spec'].get('type', '')}")
+    if name == "page_test":
+        kind = a.get("kind")
+        if kind not in ("five_second", "first_click", "preference"):
+            return {"error": "kind must be five_second, first_click or preference"}
+        pages = a.get("pages")
+        if not isinstance(pages, list) or not pages or len(pages) > 6:
+            return {"error": "pages must list 1 to 6 screenshots"}
+        try:
+            clean = []
+            for p in pages:
+                if not isinstance(p, dict):
+                    raise ValueError("each page must be an object with an image")
+                img = p.get("image")
+                if not (isinstance(img, str) and img.startswith("https://")):
+                    img = _regular_file(img, "page image")              # reads may sit outside mirofish_runs
+                clean.append({**{k: p[k] for k in ("id", "name", "key_points", "target") if p.get(k) is not None},
+                              "image": img})
+            if a.get("run"):
+                run_dir = _contained_run(a["run"])
+            else:
+                os.makedirs(os.path.join(_runs_root(), "page_tests"), exist_ok=True)
+                run_dir = os.path.join(_contained_dir(os.path.join(_runs_root(), "page_tests")),
+                                       f"{kind}_{uuid.uuid4().hex[:8]}")
+                os.makedirs(run_dir, exist_ok=True)
+            spec_path = _contained_write(os.path.join(run_dir, "page_test_spec.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        spec = {"type": kind, "name": str(a.get("name") or f"page_{kind}")[:80], "variants": clean,
+                **{k: a[k] for k in ("task", "question", "key_points", "brief", "seconds", "target") if a.get(k) is not None}}
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=2)
+        args = ["cli", "test", "--simulation", str(a["simulation_id"]), "--spec", "@" + spec_path, "--run-dir", run_dir]
+        if a.get("people"):
+            args += ["--limit", str(int(a["people"]))]
+        return job(args, f"page test {kind}")
     if name == "email_test":
         run_dir = a.get("run")
         run_dir = (run_dir if os.path.isabs(run_dir) else os.path.join("mirofish_runs", run_dir)) if run_dir else None
@@ -1843,7 +2010,11 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         platform = a.get("platform") or "auto"
         if platform not in ("auto", "meta", "tiktok", "google"):
             return {"error": "platform must be auto, meta, tiktok or google"}
-        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out], timeout=300))
+        order = a.get("date_order")
+        if order not in (None, "", "dmy", "mdy"):
+            return {"error": "date_order must be dmy or mdy"}
+        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out]
+                              + (["--date-order", order] if order else []), timeout=300))
     if name == "bass":
         try:
             run_dir = _contained_run(a.get("run"))
@@ -1941,7 +2112,7 @@ RELATED_TASK = "io.modelcontextprotocol/related-task"
 # A listed tool may still answer synchronously (ask_buyers action "ask", a declined spend): call_tool returns
 # the plain result when no job_id comes back, so task clients get no task for those calls.
 LONG_TOOLS = {"market_test", "study", "run_test", "pitch", "email_test", "website_test", "ad_patterns", "quickstart",
-              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers"}
+              "setup", "cli", "creative_check", "brain_response", "intake", "ask_buyers", "page_test", "twins"}
 TASK_TTL_MS, TASK_MAX_TTL_MS, POLL_MS = 24 * 3600 * 1000, 7 * 24 * 3600 * 1000, 5000
 ELICIT_TIMEOUT = _env_float("MARKET_MIRROR_ELICIT_TIMEOUT", 600)
 SERVER_INFO = {"name": "market-mirror", "version": "0.5.0"}

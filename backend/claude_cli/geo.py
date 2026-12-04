@@ -37,7 +37,7 @@ import os
 import random
 from collections import defaultdict
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 VERSION = 1
 MIN_PRE = 8            # weeks of history a fit needs before a (placebo) start
@@ -156,13 +156,35 @@ def read_history(path: str, kpi: Optional[str] = None, date_col: str = "date", m
             wk[(m, key)] += v
             count[(m, key)] += 1
         full = max(count.values())
-        partial = {k for k, c in count.items() if c < full}
-        part_weeks = sorted({k[1] for k in partial})
-        if part_weeks:
-            notes.append(f"left out {len(part_weeks)} partial week(s) at the edges of the daily data")
-        cells = {k: v for k, v in wk.items() if k[1] not in set(part_weeks)}
+        weeks = sorted({k[1] for k in count})
+        most = {w: max(c for (m, k), c in count.items() if k == w) for w in weeks}
+        # weeks no market has in full sit at the edges of the data: left out for every market. A market short of
+        # days in a week the others have in full is itself incomplete: it is left out and named, and the other
+        # markets keep that week (removing it everywhere would make two weeks look consecutive)
+        edge = set()
+        for seq in (weeks, list(reversed(weeks))):
+            for w in seq:
+                if most[w] >= full:
+                    break
+                edge.add(w)
+        if edge:
+            notes.append(f"left out {len(edge)} partial week(s) at the edges of the daily data")
+        short = sorted({m for (m, k), c in count.items() if k not in edge and c < most[k]})
+        if short:
+            notes.append(f"left out {len(short)} market(s) with missing days: {', '.join(short[:10])}"
+                         + (" and more" if len(short) > 10 else ""))
+        thin = sorted(w.isoformat() for w in weeks if w not in edge and most[w] < full)
+        if thin:
+            notes.append(f"{len(thin)} week(s) have fewer days in every market (kept): {', '.join(thin[:5])}")
+        cells = {k: v for k, v in wk.items() if k[1] not in edge and k[0] not in short}
         grain = "day summed to week"
     dates = sorted({d for _, d in cells})
+    steps = [(b - a).days for a, b in zip(dates, dates[1:])]
+    if steps and sorted(steps)[len(steps) // 2] == 7:
+        jump = next(((a, b) for a, b in zip(dates, dates[1:]) if (b - a).days > 7), None)
+        if jump:                                  # the weeks are read as consecutive, so a hole would shift time
+            raise ValueError(f"the history has no data for any market between {jump[0].isoformat()} and "
+                             f"{jump[1].isoformat()}; fill the missing week(s) or use only the history after the gap")
     markets = sorted({m for m, _ in cells})
     series: Dict[str, List[float]] = {}
     dropped = []
@@ -354,10 +376,27 @@ def half_width(errors: Sequence[float]) -> Optional[float]:
     return Z95 * math.sqrt(_mean([x * x for x in e]))
 
 
-def time_placebos(d: Design, length: int, last_end: int, min_pre: int = MIN_PRE) -> List[Dict[str, Any]]:
+def prefix_designs(hist: Dict[str, Any], treated: List[str], controls: int = MAX_CONTROLS) -> Callable[[int], Design]:
+    """A Design per placebo start whose control pool is ranked on the weeks before that start only, so no placebo
+    picks its donors with its own outcome weeks (outcome-informed selection makes placebos look better than the
+    real test can be). Designs with the same pool are shared."""
+    by_pool: Dict[Tuple[str, ...], Design] = {}
+
+    def at(end: int) -> Design:
+        pool = tuple(m for m, _ in rank_pool(hist, treated, end, controls))
+        if pool not in by_pool:
+            by_pool[pool] = Design(hist, treated, list(pool))
+        return by_pool[pool]
+    return at
+
+
+def time_placebos(d: Design, length: int, last_end: int, min_pre: int = MIN_PRE,
+                  designs: Optional[Callable[[int], Design]] = None) -> List[Dict[str, Any]]:
+    """Fake starts inside the real pre-period. With `designs`, each fake start uses the design whose pool was ranked
+    on the weeks before it (prefix_designs); without, the one design `d` for all."""
     out = []
     for s in range(min_pre, last_end - length + 1):
-        r = d.read(s, s + length)
+        r = (designs(s) if designs else d).read(s, s + length)
         if r:
             out.append({"start": s, "week": d.hist["dates"][s], "lift": r["lift"], "log_error": math.log(r["ratio"]),
                         "actual": r["actual"], "counterfactual": r["counterfactual"]})
@@ -433,8 +472,9 @@ def power_at(windows: List[Dict[str, Any]], d: Design, length: int, lift: float,
     return hit / len(draws)
 
 
-def _windows(d: Design, length: int, last_end: int) -> List[Dict[str, Any]]:
-    ws = time_placebos(d, length, last_end)
+def _windows(d: Design, length: int, last_end: int,
+             designs: Optional[Callable[[int], Design]] = None) -> List[Dict[str, Any]]:
+    ws = time_placebos(d, length, last_end, designs=designs)
     hs = _loo_half_widths([w["log_error"] for w in ws])
     for w, h in zip(ws, hs):
         w["h"] = h
@@ -492,7 +532,8 @@ def plan(hist: Dict[str, Any], treat: int = 3, weeks: int = 4, lift: Optional[fl
     d = Design(hist, treated, pool)
     full = d.fit(T)
     rng = random.Random(seed)
-    windows = _windows(d, weeks, T)
+    designs = prefix_designs(hist, treated, controls)            # each placebo's donors from its own pre-period
+    windows = _windows(d, weeks, T, designs)
     if len(windows) < 5:
         raise ValueError(f"only {len(windows)} placebo windows fit in the history; use fewer --weeks or more history")
     draws = [rng.randrange(len(windows)) for _ in range(max(1, sims))]
@@ -505,7 +546,7 @@ def plan(hist: Dict[str, Any], treat: int = 3, weeks: int = 4, lift: Optional[fl
     max_w = min(13, T - MIN_PRE - 5)
     needed = None
     for wl in range(1, max_w + 1):
-        ws = windows if wl == weeks else _windows(d, wl, T)
+        ws = windows if wl == weeks else _windows(d, wl, T, designs)
         if len(ws) < 5:
             break
         if wl == weeks:
@@ -587,6 +628,8 @@ def analyze(hist: Dict[str, Any], treated: List[str], start: str, end: Optional[
     if sd is None:
         raise ValueError(f"--start must be a date like 2026-11-01 (got {start})")
     ed = _parse_date(end) if end else None
+    if end and ed is None:
+        raise ValueError(f"--end must be a date like 2026-11-30 (got {end})")
     dates = [date.fromisoformat(x) for x in hist["dates"]]
     s_idx = next((i for i, x in enumerate(dates) if x >= sd), None)
     if s_idx is None:
@@ -604,7 +647,7 @@ def analyze(hist: Dict[str, Any], treated: List[str], start: str, end: Optional[
     if not main:
         raise ValueError("the counterfactual is not positive; check the KPI")
     f = d.fit(s_idx)
-    tp = time_placebos(d, length, s_idx)
+    tp = time_placebos(d, length, s_idx, designs=prefix_designs(hist, treated, controls))
     sp = []
     others = [m for m in hist["markets"] if m not in treated]
     for c in others:

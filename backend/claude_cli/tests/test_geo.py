@@ -112,6 +112,70 @@ class Reading(Base):
         self.assertTrue(any("M04" in n for n in h["notes"]))
 
 
+    def test_daily_gap_drops_the_market_not_the_week(self):
+        make_history(self.path, markets=5, weeks=20, daily=True)
+        with open(self.path) as f:
+            lines = f.read().splitlines()
+        gap = (START + timedelta(weeks=8, days=3)).isoformat()          # one interior day missing for M04
+        with open(self.path, "w") as f:
+            f.write("\n".join(l for l in lines if not (l.startswith(gap) and "M04" in l)) + "\n")
+        h = geo.read_history(self.path)
+        self.assertNotIn("M04", h["markets"])
+        self.assertTrue(any("M04" in n and "missing days" in n for n in h["notes"]))
+        self.assertEqual(len(h["dates"]), 20)                           # the complete markets keep every week
+        steps = {(date.fromisoformat(b) - date.fromisoformat(a)).days for a, b in zip(h["dates"], h["dates"][1:])}
+        self.assertEqual(steps, {7})
+
+    def test_a_week_missing_everywhere_is_not_skipped_over(self):
+        make_history(self.path, markets=5, weeks=20)
+        hole = (START + timedelta(weeks=9)).isoformat()
+        with open(self.path) as f:
+            lines = f.read().splitlines()
+        with open(self.path, "w") as f:
+            f.write("\n".join(l for l in lines if not l.startswith(hole)) + "\n")
+        with self.assertRaises(ValueError) as ctx:
+            geo.read_history(self.path)
+        self.assertIn("no data for any market", str(ctx.exception))
+
+
+class Review(unittest.TestCase):
+    def test_placebo_donors_come_from_each_placebos_own_pre_period(self):
+        # Y tracks the test market for the first 25 weeks, X only afterwards
+        rng = random.Random(5)
+        T = 50
+        base = [100 * (1 + 0.3 * math.sin(t / 3)) + rng.gauss(0, 2) for t in range(T)]
+        other = [100 * (1 + 0.3 * math.cos(t / 2)) + rng.gauss(0, 2) for t in range(T)]
+        series = {"TEST": base,
+                  "Y": [b if t < 25 else o for t, (b, o) in enumerate(zip(base, other))],
+                  "X": [o if t < 25 else b * 1.01 for t, (b, o) in enumerate(zip(base, other))],
+                  "Z": [100 + rng.gauss(0, 5) for _ in range(T)]}
+        hist = {"dates": [(START + timedelta(weeks=t)).isoformat() for t in range(T)], "markets": sorted(series),
+                "series": series, "kpi": "sales", "grain": "week", "notes": []}
+        self.assertEqual(geo.rank_pool(hist, ["TEST"], 20, 1)[0][0], "Y")
+        designs = geo.prefix_designs(hist, ["TEST"], 1)
+        self.assertEqual(designs(20).pool, ["Y"])
+        self.assertIs(designs(20), designs(21))                         # same pool, one shared design
+        full = geo.Design(hist, ["TEST"], [m for m, _ in geo.rank_pool(hist, ["TEST"], T, 1)])
+        tp = geo.time_placebos(full, 2, 24, designs=designs)
+        for w in tp:
+            r = designs(w["start"]).read(w["start"], w["start"] + 2)
+            self.assertAlmostEqual(w["log_error"], math.log(r["ratio"]))
+        seen = []
+        real = geo.rank_pool
+        with mock.patch.object(geo, "rank_pool", side_effect=lambda h, t, end, *a, **k: seen.append(end) or real(h, t, end, *a, **k)):
+            geo.analyze(hist, ["TEST"], hist["dates"][40], controls=1)
+        self.assertTrue(all(e <= 40 for e in seen))
+        self.assertTrue(any(e < 40 for e in seen))                      # placebos ranked on their own weeks
+
+    def test_bad_end_date_is_refused(self):
+        hist = {"dates": [(START + timedelta(weeks=t)).isoformat() for t in range(20)], "markets": ["A", "B", "C"],
+                "series": {m: [100.0 + t + i for t in range(20)] for i, m in enumerate("ABC")}, "kpi": "k",
+                "grain": "week", "notes": []}
+        with self.assertRaises(ValueError) as ctx:
+            geo.analyze(hist, ["A"], hist["dates"][12], end="2026-06-31")
+        self.assertIn("--end", str(ctx.exception))
+
+
 class Analyze(Base):
     def test_known_lift_is_inside_the_interval(self):
         for seed in (1, 2, 3):
@@ -226,6 +290,10 @@ class CLI(Base):
         self.assertEqual(code, 1)
         code, _ = self.run_cli("plan", "--history", self.path, "--out", self.path)
         self.assertEqual(code, 1)
+        report = os.path.join(self.d, "report.md")                    # the Markdown twin would replace the JSON
+        code, _ = self.run_cli("plan", "--history", self.path, "--out", report)
+        self.assertEqual(code, 1)
+        self.assertFalse(os.path.exists(report))
 
 
 class Tools(unittest.TestCase):

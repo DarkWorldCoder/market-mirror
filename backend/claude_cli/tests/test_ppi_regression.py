@@ -244,6 +244,133 @@ class Conjoint(unittest.TestCase):
         self.assertEqual([(t[0], t[1]) for t in tasks], [(design[0], 2), (design[1], None)])
 
 
+class ReviewFixes(unittest.TestCase):
+    """CodeRabbit review of #937: identification, the inference Hessian, design alignment, respondent clustering,
+    reading choices, price labels, the simulated slope, the pooled level and a non-converged pilot."""
+
+    def test_lambda_zero_uses_the_real_hessian(self):
+        # unequal segment shares between the real (50:50) and simulated (90:10) sides
+        rng = random.Random(11)
+        lab = [([1.0, float(i % 2)], 1.0 if rng.random() < (0.6 if i % 2 else 0.3) else 0.0) for i in range(40)]
+        unl = [([1.0, 1.0 if j % 10 == 0 else 0.0], rng.random()) for j in range(400)]
+        D = pr.Data([logit_obs(x, y) for x, y in lab], [[0.5, 0.5] for _ in lab], [logit_obs(x, f) for x, f in unl])
+        zero, cl = pr.ppi(D, 0.0), pr.classical([logit_obs(x, y) for x, y in lab])
+        for k in range(2):
+            self.assertAlmostEqual(zero["theta"][k], cl["theta"][k], places=6)
+            self.assertAlmostEqual(zero["se"][k], cl["se"][k], places=6)
+
+    def test_unidentified_coefficients_get_no_interval(self):
+        design = make_design()
+        choice = simulated_choice(design)
+        real = [([{**p, "Brand": "A"} for p in task], c) for task, c in real_tasks(design, 30, seed=3)]
+        out = pr.conjoint(choice, real)
+        b = next(r for r in out["coefficients"] if r["name"] == "Brand=B")
+        self.assertFalse(b["identified"])
+        self.assertIsNone(b["ci"])
+        self.assertIsNone(b["real_only"]["ci"])
+        self.assertEqual(out["unidentified"], ["Brand=B"])
+        self.assertIsNone(out["part_worths"]["Brand"]["B"]["ci"])
+        self.assertNotIn("Brand", out["importance"])
+        self.assertIn("not identified", pr.markdown(out))
+        self.assertIn("never vary", out["reading"])
+
+    def test_real_tasks_outside_the_design_fall_back_to_real_only(self):
+        design = make_design()
+        choice = simulated_choice(design)
+        other = make_design(seed=99)
+        out = pr.conjoint(choice, real_tasks(other, 40, seed=4))
+        self.assertFalse(out["alignment"]["aligned"])
+        self.assertEqual(out["lambda"], 0.0)
+        self.assertIn("real-only", pr.markdown(out))
+        # tasks of the design, half of them only: the simulated side keeps those tasks
+        half = pr.conjoint(choice, real_tasks(design[:4], 40, seed=4))
+        self.assertTrue(half["alignment"]["aligned"])
+        keys = {pr._task_key(t) for t in design[:4]}
+        self.assertEqual(half["alignment"]["design_tasks_used"], sum(pr._task_key(t) in keys for t in design))
+        self.assertLess(half["alignment"]["design_tasks_used"], len(design))
+
+    def test_respondent_clustering(self):
+        design = make_design()
+        choice = simulated_choice(design)
+        tasks = real_tasks(design, 30, seed=5)
+        who = [f"p{i // len(design)}" for i in range(len(tasks))]
+        flat = pr.conjoint(choice, tasks)
+        clus = pr.conjoint(choice, tasks, respondents=who)
+        self.assertEqual(flat["clustering"]["by"], "task")
+        self.assertIn("task-level", flat["reading"])
+        self.assertEqual(clus["clustering"], {**clus["clustering"], "by": "respondent", "respondents": 30})
+        self.assertNotEqual([r["se"] for r in flat["coefficients"]], [r["se"] for r in clus["coefficients"]])
+        # one task per cluster is the unclustered covariance exactly
+        rows = [[1.0, 2.0], [3.0, 1.0], [5.0, 6.0], [2.0, 2.0]]
+        self.assertEqual([[round(x, 9) for x in r] for r in pr.ccov(rows, [1, 2, 3, 4])],
+                         [[round(x, 9) for x in r] for r in pr.wcov(rows)])
+
+    def test_reading_choices(self):
+        design = make_design(tasks=3)
+        choice = simulated_choice(design)
+        rows = [{"respondent": "r1", "task": "1", "choice": ""}, {"respondent": "r1", "task": "2", "choice": "none"},
+                {"respondent": "r2", "task": "3", "choice": "0"}]
+        tasks, info = pr.real_conjoint_tasks(rows, choice)
+        self.assertEqual([t[1] for t in tasks], [None, None])      # the blank row is not a none
+        self.assertEqual(info["unreadable_rows"], 1)
+        self.assertEqual(info["respondents"], ["r1", "r2"])
+        long_rows = [{"respondent": "r1", "task": "1", **prof, "chosen": "1" if j < 2 else "0"}
+                     for j, prof in enumerate(design[0])]
+        long_rows += [{"respondent": "r1", "task": "2", **prof, "chosen": "1" if j == 0 else "0"}
+                      for j, prof in enumerate(design[1])]
+        tasks, info = pr.real_conjoint_tasks(long_rows, choice)
+        self.assertEqual([t[1] for t in tasks], [0])                # two picks: the task is out, in any row order
+        self.assertEqual(info["invalid_tasks"], 1)
+        tasks, info = pr.real_conjoint_tasks(list(reversed(long_rows)), choice)
+        self.assertEqual(info["invalid_tasks"], 1)
+
+    def test_price_labels_and_simulated_slope(self):
+        self.assertIsNone(pr._price_num("1,50"))
+        self.assertEqual(pr._price_num("1,500"), 1500.0)
+        self.assertEqual(pr._price_num("$10"), 10.0)
+        self.assertEqual(pr._price_num("9.99 USD"), 9.99)
+        design = make_design()
+        choice = simulated_choice(design)
+        choice["wtp"] = {"attribute": "Annual price", "utility_per_unit": -9.0}   # another attribute's slope
+        out = pr.conjoint(choice, real_tasks(design, 30, seed=3))
+        self.assertAlmostEqual(out["price"]["simulated_utility_per_unit"], -0.07, places=5)
+        # decimal commas: no slope, and a note that says why
+        attrs = {"Price": ["1,00", "1,50", "2,00"], "Brand": ["A", "B"], "Size": ["S", "M", "L"]}
+        ren = {"$10": "1,00", "$15": "1,50", "$20": "2,00"}
+        comma = json.loads(json.dumps(choice).replace('"$10"', '"1,00"').replace('"$15"', '"1,50"').replace('"$20"', '"2,00"'))
+        tasks = [([{**p, "Price": ren[p["Price"]]} for p in t], c) for t, c in real_tasks(design, 30, seed=3)]
+        out = pr.conjoint(comma, tasks)
+        self.assertEqual(list(out["attributes"]["Price"]), attrs["Price"])
+        self.assertNotIn("price", out)
+        self.assertIn("decimal comma", out["price_note"])
+
+    def test_pooled_level_is_not_a_real_other(self):
+        rng = random.Random(8)
+        real, syn = [], []
+        for seg, p, n in (("Students", 0.3, 40), ("other", 0.6, 30), ("A", 0.5, 3), ("B", 0.5, 3)):
+            real += [{"segment": seg, "y": 1.0 if rng.random() < p else 0.0} for _ in range(n)]
+            syn += [{"segment": seg, "y": 1.0 if rng.random() < p else 0.0, "weight": 1.0} for _ in range(n)]
+        out = pr.logistic(real, syn, cal.panel_predictor(syn), by=["segment"])
+        names = [r["name"] for r in out["coefficients"]]
+        self.assertEqual(names, ["intercept", "segment=other", "segment=other (pooled)"])
+        self.assertEqual(set(out["rates_calibrated"]), {"segment=Students", "segment=other", "segment=other (pooled)"})
+
+    def test_non_converged_pilot_is_not_used(self):
+        # a level with real answers and no simulated ones has no curvature at lambda 1
+        rng = random.Random(3)
+        lab = [([1.0, float(i % 2)], 1.0 if rng.random() < (0.7 if i % 2 else 0.3) else 0.0) for i in range(60)]
+        yhat = [[0.4, 0.6] for _ in lab]
+        unl = [logit_obs([1.0, 0.0], 0.4) for _ in range(200)]
+        res = pr.ppi(pr.Data([logit_obs(x, y) for x, y in lab], yhat, unl))
+        self.assertIn("real only", res["fit"]["pilot"])
+        self.assertTrue(all(math.isfinite(t) and abs(t) < 10 for t in res["theta"]))
+        self.assertFalse(pr.fit(pr.Data([logit_obs(x, y) for x, y in lab], yhat, unl), 1.0, max_iter=5)[1]["converged"])
+        bad = {"model": "logistic", "reading": "r", "label": "l", "n_real": 1, "n_simulated": 1, "lambda": 0,
+               "coefficients": [], "method": "m", "fit": pr.fit(pr.Data([logit_obs(x, y) for x, y in lab], yhat, unl),
+                                                              1.0, max_iter=5)[1]}
+        self.assertIn("did not converge", pr.markdown(bad))
+
+
 def write_csv(path, rows):
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
@@ -287,6 +414,57 @@ class CLI(unittest.TestCase):
         html = report_view.choice_section(bundle)[2]
         self.assertIn("Calibrated with", html)
         self.assertIn("95% interval", html)
+
+    def test_outputs_never_overwrite_the_inputs(self):
+        design = make_design()
+        with open(os.path.join(self.run_dir, "choice_conjoint.json"), "w") as f:
+            json.dump(simulated_choice(design), f)
+        rows = [{"respondent": f"p{i // len(design)}", "task": design.index(t) + 1, "choice": 0 if c is None else c + 1}
+                for i, (t, c) in enumerate(real_tasks(design, 20, seed=5))]
+        real = os.path.join(self.d, "answers.csv")
+        write_csv(real, rows)
+        with open(real, encoding="utf-8") as f:
+            before = f.read()
+        for out in (real, os.path.join(self.d, "answers.md"), os.path.join(self.run_dir, "choice_conjoint.json"),
+                    os.path.join(self.d, "report.md")):
+            code, res = self.cli("--run-dir", self.run_dir, "--real", real, "--model", "conjoint", "--out", out)
+            self.assertEqual(code, 1, out)
+        with open(real, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        code, res = self.cli("--run-dir", self.run_dir, "--real", real, "--model", "logistic", "--out", real)
+        self.assertEqual(code, 1)
+        code, _ = self.cli("--run-dir", self.run_dir, "--real", real, "--model", "conjoint",
+                           "--out", os.path.join(self.d, "cal.json"))
+        self.assertEqual(code, 0)
+
+    def test_stale_calibration_is_not_shown_or_kept(self):
+        design = make_design()
+        choice = simulated_choice(design)
+        with open(os.path.join(self.run_dir, "choice_conjoint.json"), "w") as f:
+            json.dump(choice, f)
+        cal_res = pr.conjoint(choice, real_tasks(design, 20, seed=5))
+        self.assertEqual(cal_res["conjoint_fingerprint"], pr.design_fingerprint(choice))
+        import exporter
+        import market_cli
+        import report_view
+        self.assertEqual(report_view._conjoint_fingerprint(choice), pr.design_fingerprint(choice))
+        with open(os.path.join(self.run_dir, "calibration_conjoint.json"), "w") as f:
+            json.dump(cal_res, f)
+        self.assertIn("Calibrated with", report_view.choice_section(exporter.load_run_dir(self.run_dir))[2])
+        newer = simulated_choice(make_design(seed=12))                 # a rerun with another design
+        with open(os.path.join(self.run_dir, "choice_conjoint.json"), "w") as f:
+            json.dump(newer, f)
+        self.assertNotIn("Calibrated with", report_view.choice_section(exporter.load_run_dir(self.run_dir))[2])
+        # and a conjoint rerun through the CLI removes the old calibration files
+        open(os.path.join(self.run_dir, "calibration_conjoint.md"), "w").close()
+
+        class C:
+            def data(self, method, path, **kw):
+                return {"task_id": "t", "people": 1} if method == "POST" else newer
+        with mock.patch.object(market_cli, "wait_task"):
+            market_cli.choice_test(C(), "sim_x", "conjoint", {}, self.run_dir, lambda *a: None)
+        for name in ("calibration_conjoint.json", "calibration_conjoint.md"):
+            self.assertFalse(os.path.exists(os.path.join(self.run_dir, name)), name)
 
     def test_logistic(self):
         rng = random.Random(6)

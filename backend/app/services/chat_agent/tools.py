@@ -15,7 +15,9 @@ from __future__ import annotations
 import copy
 import json
 import math
+import os
 import re
+import urllib.parse
 from typing import Any, Dict, List, Optional
 
 FREE, OUTSIDE, SPEND = "free", "outside", "spend"
@@ -28,7 +30,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "attention_map", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -174,13 +176,13 @@ ALWAYS = ("list_runs", "job_status", "ask_user", "switch_phase", "open_view")
 PHASE_TOOLS: Dict[str, tuple] = {
     "setup": ("doctor", "provider_setup", "understand", "quickstart", "research", "browse_page", "ads_import",
               "actuals_import", "campaign_plan", "library"),
-    "audience": ("design_audience", "analytics_audience", "intake", "real_split", "market_test", "understand",
+    "audience": ("design_audience", "analytics_audience", "intake", "twins", "real_split", "market_test", "understand",
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
-             "bass", "mmm", "geo_holdout", "creative_metrics", "cli"),
+             "bass", "mmm", "geo_holdout", "creative_metrics", "page_test", "attention_map", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "twins", "attention_map", "cli"),
 }
 
 LABELS = {
@@ -203,6 +205,9 @@ LABELS = {
     "geo_holdout": "Planning or reading a geo-holdout test",
     "calibrate_regression": "Calibrating coefficients with real answers",
     "creative_metrics": "Reading real creative metrics",
+    "page_test": "Running the page test (simulated)",
+    "twins": "Building one twin per real customer",
+    "attention_map": "Predicting where eyes land (saliency)",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -211,21 +216,32 @@ LABELS = {
 
 # Results that come from simulated buyers carry a Simulated badge, set by the renderer from this list.
 SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website_test", "results", "compare_runs",
-             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass"}
+             "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass", "page_test"}
 
 FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass",
-            "mmm", "geo", "calibrate-regression", "creative-metrics"}
+            "mmm", "geo", "calibrate-regression", "creative-metrics", "attention-map"}
 OUTSIDE_NOTES = {
     "research": "contacts public websites (Hacker News, the App Store, Reddit and any page you gave)",
     "browse_page": "opens the public page you gave in a read-only browser",
     "understand": "reads the web page you gave",
     "creative_check": "fetches the creatives from their web addresses",
+    "page_test": "fetches the screenshots from their web addresses",
     "ad_patterns": "sends the ads to Jev, an outside labelling service",
     "provider_setup": "asks your model provider which models it offers (no model call)",
     "website_test": "sends simulated visitors to the live website",
     "brain_response": "sends the ads to your own TRIBE v2 brain-response server (MM_BRAIN_RESPONSE_URL)",
     "experiment_sync": "reads the experiment's results from GrowthBook or PostHog with your read-only key (no writes)",
+    "attention_map": "sends the ad images to your saliency sidecar (MM_SALIENCY_URL), which is not on this computer",
 }
+
+
+def saliency_outside(env: Optional[Dict[str, str]] = None) -> bool:
+    """True when the saliency sidecar is set and not on this computer: its images then leave the machine."""
+    url = str((env if env is not None else os.environ).get("MM_SALIENCY_URL") or "").strip()
+    if not url:
+        return False
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return not (host in ("localhost", "::1") or host.endswith(".localhost") or host.startswith("127."))
 
 
 def all_tools() -> List[str]:
@@ -267,6 +283,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         bump(OUTSIDE, OUTSIDE_NOTES["understand"])
     if name == "intake" and (args.get("engine") or "llm") != "supplied":
         bump(SPEND)
+    if name == "twins":
+        bump(SPEND)        # one model call per twin, and per plain persona when a run is given
     if name == "ad_patterns":
         engine = args.get("engine") or "auto"
         if engine == "jev":
@@ -280,9 +298,17 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         media = [c.get(k) for c in args.get("creatives") or [] if isinstance(c, dict) for k in ("image", "video")]
         if _https(media):
             bump(OUTSIDE, OUTSIDE_NOTES["creative_check"])
+        if saliency_outside():
+            bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
+    if name == "attention_map" and saliency_outside():
+        bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
     if name == "website_test":
         bump(SPEND)
         bump(OUTSIDE, OUTSIDE_NOTES["website_test"])
+    if name == "page_test":
+        bump(SPEND)        # one vision-model call per simulated person
+        if _https(p.get("image") for p in args.get("pages") or [] if isinstance(p, dict)):
+            bump(OUTSIDE, OUTSIDE_NOTES["page_test"])
     if name in ("research", "browse_page", "brain_response", "experiment_sync"):
         bump(OUTSIDE, OUTSIDE_NOTES[name])
     if name == "provider_setup" and args.get("action") == "check":
@@ -291,6 +317,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         argv = args.get("args") if isinstance(args.get("args"), list) else []
         if argv and str(argv[0]) == "experiment-sync":
             bump(OUTSIDE, OUTSIDE_NOTES["experiment_sync"])
+        elif argv and str(argv[0]) == "attention-map" and saliency_outside():
+            bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
         elif argv and str(argv[0]) == "panel" and len(argv) > 1 and str(argv[1]) in ("export", "import"):
             pass                                  # human panel export / import: files only, no model call
         elif not argv or str(argv[0]) not in FREE_CLI:
@@ -373,6 +401,13 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
         return {name: 2}
     if name == "creative_check":
         return {"vision": max(1, len(a.get("creatives") or []))}
+    if name == "page_test":
+        n = int(a.get("people") or 0) or p
+        return {"page_test": n} if n else {}
+    if name == "twins":
+        twins = int(a.get("max_people") or 0) or p
+        plain = int(a.get("plain_people") or 30) if a.get("simulation_id") else 0
+        return {k: v for k, v in (("twins", twins), ("plain_personas", plain)) if v}
     if name == "ad_patterns":
         n = len(a.get("rows") or []) or int(a.get("max_ads") or 0)
         return {"labels": math.ceil(n / 5)} if n else {}

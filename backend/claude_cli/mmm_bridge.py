@@ -120,6 +120,13 @@ def export_priors(res: Dict[str, Any], channel: str, spend: float, value_per_con
     if not (res.get("srm") or {}).get("trusted", True) or (res.get("verdict") or {}).get("decision") == "untrusted":
         raise ValueError("the test failed the sample ratio check, so it can't be trusted and is not exported "
                          "(--allow-null does not override this)")
+    kind = (res.get("input") or {}).get("kind")
+    if kind == "ratio":
+        # a per-user ratio metric (clicks / impressions per user): its arms count users, not the ratio's
+        # denominator, so rate difference x users is not a count of incremental conversions
+        raise ValueError("this test measured a per-user ratio metric "
+                         f"({(res.get('input') or {}).get('metric')}); an ROI prior needs a conversion rate per "
+                         "person (rows of visitors and conversions, or one 0/1 row per person)")
     channel = str(channel or "").strip()
     if not channel:
         raise ValueError("--channel must name the media channel the test measured")
@@ -166,7 +173,11 @@ def export_priors(res: Dict[str, Any], channel: str, spend: float, value_per_con
                          "spend (KPI ROI; set --value-per-conversion for revenue ROI)")},
         "prior": {"family": "LogNormal", "mu": _r(fit["mu"]), "sigma": _r(fit["sigma"]), "mean": _r(fit["mean"]),
                   "std": _r(fit["std"]), "median": _r(fit["median"]), "how": how, "meridian": method},
-        "calibration_builder_inputs": {"point_estimate": _r(inc["value"], 3), "standard_error": _r(se_inc, 3),
+        # CalibrationBuilder wants the effect per unit of spend: revenue ROI, or incremental KPI per unit of spend
+        "calibration_builder_inputs": {"point_estimate": _r(roi["value"], 6), "standard_error": _r(se_inc * per / spend, 6),
+                                       "kpi_type": "revenue" if vpc is not None else "non_revenue",
+                                       "unit": ("incremental revenue per unit of spend (ROI)" if vpc is not None else
+                                                "incremental conversions per unit of spend"),
                                        "spend": spend, "start_date": start, "end_date": end,
                                        "note": "for CalibrationBuilder.with_incrementality_experiment_result; check "
                                                "the argument names in your Meridian version"},
@@ -364,10 +375,17 @@ def import_curves(path: str, out: str, source: str = "", period: str = "week") -
 # budget
 # --------------------------------------------------------------------------
 
+MAX_STEPS = 1_000_000
+
+
 def allocate(curves: Dict[str, Dict[str, Any]], total: float, step: Optional[float] = None) -> Dict[str, float]:
     """Greedy marginal return: each step of budget goes to the channel whose response rises most from it."""
     total = _pos(total, "--total")
     step = _pos(step, "--step") if step else total / 1000.0
+    if total - min(step, total) == total or total / step > MAX_STEPS:
+        # a step this small next to the total either never reduces what is left (floating point) or takes too long
+        raise ValueError(f"--step {step:g} is too small for a total of {total:g}; use at least "
+                         f"{total / MAX_STEPS:g}")
     alloc = {ch: 0.0 for ch in curves}
     left = total
     while left > 1e-9:
