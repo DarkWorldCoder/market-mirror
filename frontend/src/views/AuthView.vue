@@ -2,6 +2,8 @@
   <!-- Layout from the shadcn-vue login block (centered card on a muted page), with the team-invite accept block's banner.
        The column is anchored near the top, so a message under a field grows the card downward instead of moving it. -->
   <main class="mm-auth text-foreground flex min-h-svh flex-col items-center px-4 pb-10 md:px-10" :data-theme="theme">
+    <!-- faint dots and a few meteors behind the card; still under reduced motion, hidden from assistive tech -->
+    <div class="mm-auth-decor" aria-hidden="true"><DotPattern :gap="22" /><Meteors :count="8" /></div>
     <div class="mm-auth-column flex w-full max-w-sm flex-col gap-6">
       <a href="/" class="text-foreground flex items-center gap-2 self-center text-sm font-medium no-underline"><MarketMirrorLogo :size="24" />MarketMirror</a>
 
@@ -85,6 +87,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRoute, useRouter } from 'vue-router'
 import { CircleAlert, LoaderCircle } from 'lucide-vue-next'
 import MarketMirrorLogo from '../components/MarketMirrorLogo.vue'
+import { DotPattern, Meteors } from '../components/fx'
 import { Avatar } from '../components/ui/avatar'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -207,6 +210,7 @@ async function submit() {
 @layer base{.mm-auth *,.mm-auth *::before,.mm-auth *::after{border-color:var(--line)}.mm-auth button,.mm-auth input{appearance:none;background-color:transparent;border:0 solid var(--line);font:inherit;color:inherit;margin:0}.mm-auth button{cursor:pointer}.mm-auth h1,.mm-auth h3,.mm-auth p{margin:0}}
 /* The card's top edge stays put: roughly centred on a tall screen, near the top on a short one. */
 .mm-auth-column{padding-top:max(24px,calc(50svh - 300px))}
+.mm-auth{position:relative;isolation:isolate}.mm-auth-decor{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none}.mm-auth-column{position:relative;z-index:1}
 .mm-auth [data-slot='card']{border-color:var(--line);box-shadow:0 2px 5px rgb(57 54 100 / 3%),0 14px 45px rgb(74 72 122 / 6%)}
 .mm-auth [data-slot='input']{height:40px;background:var(--panel)}
 .mm-auth [data-slot='input'][aria-invalid='true']{border-color:var(--no)}
