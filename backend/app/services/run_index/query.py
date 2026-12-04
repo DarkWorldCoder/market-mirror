@@ -234,7 +234,7 @@ def run_spec(ix: RunIndex, spec: Any) -> Dict[str, Any]:
     if quotes:
         out["quotes"] = quotes
     if q["metric"] in ("share", "rate"):
-        out["note"] = "Shares of simulated people with 95% intervals."
+        out["note"] = "Shares within each group, with 95% intervals; the people are simulated."
     return out
 
 

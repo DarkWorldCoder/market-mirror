@@ -733,10 +733,13 @@ def compact(value: Any, limit: int = 12000) -> str:
 
 # [run-index] free, read-only run index tools (run_results, run_query, run_search, run_graph, runs_compare), offered
 # in every phase. Their schemas and runner live in run_index_tools.py; classify() leaves them free.
-from . import run_index_tools as _run_index_tools  # noqa: E402
-
-APP_TOOLS.update(_run_index_tools.TOOLS)
-ALWAYS = (*ALWAYS, *_run_index_tools.NAMES)
-LABELS.update(_run_index_tools.LABELS)
-SLOTS.update({n: [_slot("run", "Which run?", "run")] for n in ("run_results", "run_query", "run_search", "run_graph")})
-SLOTS["runs_compare"] = [_slot("a", "First run", "run"), _slot("b", "Second run", "run")]
+try:
+    from . import run_index_tools as _run_index_tools  # noqa: E402
+except ImportError:          # this file loaded alone by path (some CLI tests): the catalog above still works
+    _run_index_tools = None
+if _run_index_tools is not None:
+    APP_TOOLS.update(_run_index_tools.TOOLS)
+    ALWAYS = (*ALWAYS, *_run_index_tools.NAMES)
+    LABELS.update(_run_index_tools.LABELS)
+    SLOTS.update({n: [_slot("run", "Which run?", "run")] for n in ("run_results", "run_query", "run_search", "run_graph")})
+    SLOTS["runs_compare"] = [_slot("a", "First run", "run"), _slot("b", "Second run", "run")]

@@ -332,3 +332,15 @@ def test_answers_need_no_model(full):
     msg = RI.answer(full, "who said no and why")["message"]
     assert "16 people" in msg and "said **no**" in msg
     assert "Kenya" in RI.answer(full, "objections by country")["message"]
+
+
+def test_keyword_contrast_survives_one_word_groups():
+    from app.services.run_index import textutil as tu
+    assert tu.contrast(["expensive"] * 5, ["expensive"] * 5) == []
+    words = tu.contrast(["short workouts at home"] * 20 + ["cheap"], ["too expensive card"] * 20)
+    assert words and all(w for w, _, _ in words)
+
+
+def test_tiny_survey_summary_does_not_fail(tmp_path):
+    run = write_full(tmp_path / "runs" / "same", n=3, summary=False, market_report=False)
+    assert RI.results_summary(run)["verdicts"]["overall"]["n"] == 3

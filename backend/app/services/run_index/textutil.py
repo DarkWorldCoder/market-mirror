@@ -176,7 +176,7 @@ def contrast(group: Sequence[str], rest: Sequence[str], top: int = 6, min_count:
     r = Counter(w for d in r_docs for w in d)
     prior = g + r
     total = sum(prior.values()) or 1
-    scale = 100.0                                    # strength of the prior, in pseudo-counts
+    scale = max(10.0, min(100.0, total * 0.1))       # strength of the prior, in pseudo-counts
     ng, nr = sum(g.values()) or 1, sum(r.values()) or 1
     out = []
     for w, cg in g.items():
@@ -184,8 +184,9 @@ def contrast(group: Sequence[str], rest: Sequence[str], top: int = 6, min_count:
             continue
         aw = prior[w] * scale / total
         cr = r.get(w, 0)
-        lg = math.log((cg + aw) / (ng + scale - cg - aw))
-        lr = math.log((cr + aw) / (nr + scale - cr - aw))
+        # the odds' denominators reach 0 when one word is all a group says; keep them positive
+        lg = math.log((cg + aw) / max(ng + scale - cg - aw, 1e-6))
+        lr = math.log((cr + aw) / max(nr + scale - cr - aw, 1e-6))
         var = 1.0 / (cg + aw) + 1.0 / (cr + aw)
         out.append((w, cg, (lg - lr) / math.sqrt(var)))
     out.sort(key=lambda x: -x[2])
