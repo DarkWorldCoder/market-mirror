@@ -2,14 +2,15 @@
   <section v-if="runs.length" class="ovi-panel ovi-live" aria-labelledby="ovi-live-heading">
     <div class="ovi-head"><div><h2 id="ovi-live-heading"><Radio :size="16" aria-hidden="true" />Live now</h2><p>Runs that are working right now. This updates every 10 seconds while something is running.</p></div></div>
     <p class="sr-only" aria-live="polite">{{ announcement }}</p>
-    <ul class="ovi-live-list">
-      <li v-for="run in runs" :key="run.name">
+    <!-- new runs slide in at the top; the polite announcement above already speaks the changes -->
+    <AnimatedList :items="runs" item-key="name" class="ovi-live-list">
+      <template #default="{ item: run }">
         <span class="ovi-live-dot" aria-hidden="true"></span>
         <RouterLink :to="runLink(run.name)" :title="run.title || run.name">{{ run.title || run.name }}</RouterLink>
         <span class="ovi-live-stage">{{ liveStage(statuses[run.name], run) }}</span>
         <progress v-if="progress(run) !== null" :value="progress(run)" max="100" :aria-label="`${run.title || run.name} progress`"></progress>
-      </li>
-    </ul>
+      </template>
+    </AnimatedList>
   </section>
 </template>
 
@@ -20,6 +21,7 @@ import { Radio } from 'lucide-vue-next'
 import { api } from '../../../workspace/api.js'
 import { liveProgress, liveStage, stillRunning } from '../../../workspace/overviewInsights.js'
 import { runLink } from '../../../router/links.js'
+import AnimatedList from '../../fx/AnimatedList.vue'
 
 const props = defineProps({ runs: { type: Array, default: () => [] } })
 const emit = defineEmits(['changed'])
@@ -60,3 +62,8 @@ watch(() => props.runs.map((r) => r.name).join('|'), (names) => {
 }, { immediate: true })
 onBeforeUnmount(stop)
 </script>
+
+<style scoped>
+/* rows are separated by their own top border, so no extra gap between list items */
+.ovi-live-list.fx-list { gap: 0; }
+</style>
