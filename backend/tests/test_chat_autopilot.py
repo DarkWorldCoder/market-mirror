@@ -6,6 +6,7 @@ jobs, resuming after a restart without spending twice, and workspace isolation (
 """
 import copy
 import math
+import os
 import secrets
 
 import pytest
@@ -93,7 +94,7 @@ class InlineScheduler:
             if self.jobs[jid] != "queued":
                 continue
             self.jobs[jid] = "running"
-            self.svc.advance(plan_id)
+            self.svc.advance(plan_id, jid)
             self.jobs[jid] = "succeeded"
 
     def status(self, job_id):
@@ -130,6 +131,15 @@ def _env(tmp_path, monkeypatch):
     A.stop_ticker()
     A.set_service(None)
     spend_cap.disarm()
+
+
+def approve(svc, plan_id, body, workspace=WS, user=None):
+    """Approve with the plan's current revision (the server requires one)."""
+    return svc.approve(plan_id, {"revision": svc.get(plan_id)["revision"], **body}, workspace=workspace, user=user)
+
+
+def change(svc, plan_id, body, workspace=WS, user=None):
+    return svc.change(plan_id, {"revision": svc.get(plan_id)["revision"], **body}, workspace=workspace, user=user)
 
 
 def create(svc, goal="Test two ads with 30 buyers in India and tell me which to run", workspace=WS):
@@ -178,7 +188,7 @@ def test_missing_inputs_become_one_form_before_approval():
     names = {f["name"] for f in plan["inputs"]["fields"]}
     assert {"input.ad_a", "input.ad_b", "s2:config.requirement", "s2:config.auto_personas"} <= names
     with pytest.raises(A.PlanError):
-        svc.approve(plan["id"], {}, workspace=WS, user=None)
+        approve(svc, plan["id"], {}, workspace=WS, user=None)
     with pytest.raises(A.PlanError):
         svc.submit_inputs(plan["id"], {"input.ad_a": "Save 2 hours a week"}, workspace=WS)
     plan = svc.submit_inputs(plan["id"], {"input.ad_a": "Save 2 hours a week", "input.ad_b": "Meal plans in 5 min",
@@ -229,7 +239,7 @@ def test_nothing_runs_without_approval():
 def test_approval_runs_every_step_once_and_writes_a_summary(tmp_path, monkeypatch):
     svc, ex, sched = make(TEST_STEPS)
     plan = create(svc)
-    plan = svc.approve(plan["id"], {"revision": plan["revision"], "cap_usd": plan["default_cap"]}, workspace=WS,
+    plan = approve(svc, plan["id"], {"revision": plan["revision"], "cap_usd": plan["default_cap"]}, workspace=WS,
                        user=repo.LOCAL_USER)
     assert plan["status"] == A.RUNNING and sched.workspaces == [WS]
     sched.drain()
@@ -256,7 +266,7 @@ def test_a_changed_plan_cannot_be_approved_with_an_old_revision():
 def test_the_cap_blocks_a_spend_step_and_pauses():
     svc, ex, sched = make(TEST_STEPS)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": 0.05}, workspace=WS, user=None)      # below the market test's estimate
+    approve(svc, plan["id"], {"cap_usd": 0.05}, workspace=WS, user=None)      # below the market test's estimate
     sched.drain()
     plan = svc.get(plan["id"])
     assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "cap"
@@ -276,7 +286,7 @@ def test_spend_steps_run_under_the_spend_cap_armed_at_what_is_left():
              {"tool": "ideas", "phase": "review", "args": {"run": "fitloop_v2"}}]
     svc, ex, sched = make(steps)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": 1.0}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": 1.0}, workspace=WS, user=None)
     sched.drain()
     seen = dict((n, st) for n, st in ex.caps_seen)
     assert seen["ask_buyers"]["limit_usd"] == 1.0 and "autopilot" in seen["ask_buyers"]["label"]
@@ -299,7 +309,7 @@ def test_model_calls_stop_at_the_cap_mid_step():
               "args": {"action": "ask", "simulation_id": SIM, "agent_id": 3, "message": "Why?"}}]
     svc, ex, sched = make(steps, ex=APExecutor({"ask_buyers": ask}))
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": 0.5}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": 0.5}, workspace=WS, user=None)
     sched.drain()
     plan = svc.get(plan["id"])
     assert refused == [True]
@@ -315,13 +325,13 @@ def test_a_step_outside_the_approved_plan_pauses_and_asks():
               "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B", "C"]}}}]
     svc, ex, sched = make(steps)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     svc.pause(plan["id"], workspace=WS)
     sched.drain()
     plan = svc.get(plan["id"])
     assert plan["status"] == A.PAUSED and ex.calls == []
     # a cheaper replacement keeps the approval for the cost, but the new spend tool is not in the plan
-    plan = svc.change(plan["id"], {"revision": plan["revision"], "steps": [
+    plan = change(svc, plan["id"], {"revision": plan["revision"], "steps": [
         {"tool": "doctor", "phase": "setup", "args": {}, "id": "s1"},
         {"tool": "ask_buyers", "phase": "review",
          "args": {"action": "ask", "simulation_id": SIM, "agent_id": 2, "message": "Which ad?"}}]},
@@ -343,16 +353,16 @@ def test_a_change_that_costs_more_needs_a_new_approval():
               "args": {"action": "ask", "simulation_id": SIM, "agent_id": 2, "message": "Which ad?"}}]
     svc, ex, sched = make(steps)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     svc.pause(plan["id"], workspace=WS)
-    plan = svc.change(plan["id"], {"steps": [
+    plan = change(svc, plan["id"], {"steps": [
         {"id": "s1", "tool": "doctor", "args": {}},
         {"tool": "run_test", "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]},
         workspace=WS, user=None)
     assert plan["status"] == A.AWAITING and plan["approval"]["superseded_at"]
     sched.drain()
     assert ex.calls == []
-    plan = svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    plan = approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     sched.drain()
     assert svc.get(plan["id"])["status"] == A.DONE and spend_steps(ex) == ["run_test"]
 
@@ -365,7 +375,7 @@ def test_a_failed_step_is_retried_with_backoff_then_pauses_with_a_question():
     steps = [{"tool": "doctor", "args": {}}, {"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}}]
     svc, ex, sched = make(steps, ex=ex, clock=clock)
     plan = create(svc)
-    svc.approve(plan["id"], {}, workspace=WS, user=None)
+    approve(svc, plan["id"], {}, workspace=WS, user=None)
     sched.drain()
     plan = svc.get(plan["id"])
     step = plan["steps"][1]
@@ -396,7 +406,7 @@ def test_the_second_try_uses_the_steps_fallback():
     steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "fitloop_v1"}}]
     svc, ex, sched = make(steps, ex=APExecutor({"results": flaky}), clock=clock)
     plan = create(svc)
-    svc.approve(plan["id"], {}, workspace=WS, user=None)
+    approve(svc, plan["id"], {}, workspace=WS, user=None)
     sched.drain()
     clock.t += 5
     svc.tick()
@@ -410,7 +420,7 @@ def test_the_second_try_uses_the_steps_fallback():
 def test_autopilot_switches_phases_by_itself():
     svc, ex, sched = make(TEST_STEPS)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     sched.drain()
     plan = svc.get(plan["id"])
     switches = [e["text"] for e in plan["events"] if e["kind"] == "phase"]
@@ -432,7 +442,7 @@ def test_stop_cancels_the_queue_job_and_the_running_tool_job():
              {"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}}]
     svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     sched.drain()
     plan = svc.get(plan["id"])
     step = plan["steps"][0]
@@ -469,9 +479,10 @@ def test_stop_cancels_a_job_in_the_durable_queue(tmp_path, monkeypatch):
     svc = A.Autopilot(executor_factory=lambda: ex, adapter_factory=lambda m: FakeAdapter([propose(TEST_STEPS)]),
                       scheduler=A.QueueScheduler())
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     job_id = svc.get(plan["id"])["job"]
     assert jobs.get(job_id)["status"] == "queued" and jobs.get(job_id)["handler"] == "autopilot"
+    assert jobs.get(job_id)["spends_out_of_process"]    # an interrupted stretch is held for approval
     svc.stop(plan["id"], workspace=WS)
     assert jobs.get(job_id)["status"] == "cancelled" and ex.calls == []
 
@@ -489,7 +500,7 @@ def test_the_durable_queue_runs_a_plan_through_its_handler(tmp_path, monkeypatch
                           adapter_factory=lambda m: FakeAdapter([propose(TEST_STEPS)]), scheduler=A.QueueScheduler())
         A.set_service(svc)
         plan = create(svc)
-        svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+        approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
         end = _time.time() + 15
         while _time.time() < end and svc.get(plan["id"])["status"] == A.RUNNING:
             _time.sleep(0.05)
@@ -509,7 +520,7 @@ def test_resume_after_a_restart_continues_without_spending_again():
              {"tool": "results", "phase": "review", "args": {"run": "@s1.run"}}]
     svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}, jobs=bg))
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=WS, user=None)
     sched.drain()
     assert svc.get(plan["id"])["steps"][0]["status"] == A.STEP_RUNNING
 
@@ -532,7 +543,7 @@ def test_a_spend_step_interrupted_in_process_reruns_only_while_the_approval_cove
     svc, ex, sched = make(steps)
     plan = create(svc)
     est = plan["steps"][0]["estimate"]["usd"]
-    svc.approve(plan["id"], {"cap_usd": round(est * 3, 2)}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": round(est * 3, 2)}, workspace=WS, user=None)
     sched.queue.clear()
     svc.mutate(plan["id"], lambda p: (p["steps"][0].update(status=A.STEP_RUNNING, attempts=1), p.update(job="lost")))
     svc.tick()                                          # its queue job is gone after the restart
@@ -543,7 +554,7 @@ def test_a_spend_step_interrupted_in_process_reruns_only_while_the_approval_cove
     # not covered: the cap has no room for a second attempt -> pause, never a silent re-run
     svc, ex, sched = make(steps)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": round(est * 1.25, 2)}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": round(est * 1.25, 2)}, workspace=WS, user=None)
     sched.queue.clear()
     svc.mutate(plan["id"], lambda p: (p["steps"][0].update(status=A.STEP_RUNNING, attempts=1), p.update(job="lost")))
     svc.tick()
@@ -560,7 +571,7 @@ def test_too_few_people_adds_a_top_up_within_the_cap():
     ex = APExecutor({"market_test": {"stage": "done", "people": 20}})
     svc, ex, sched = make(steps, ex=ex)
     plan = create(svc)
-    svc.approve(plan["id"], {"cap_usd": round(plan["estimate"]["usd"] * 3, 2)}, workspace=WS, user=None)
+    approve(svc, plan["id"], {"cap_usd": round(plan["estimate"]["usd"] * 3, 2)}, workspace=WS, user=None)
     sched.drain()
     plan = svc.get(plan["id"])
     assert [s["label"] for s in plan["steps"]][1] == "Top up the audience (+20 people)"
@@ -581,9 +592,9 @@ def test_plans_are_scoped_to_their_workspace():
     plan = create(svc)
     other, user = _other_workspace()
     for call in (lambda: svc.get(plan["id"], other),
-                 lambda: svc.approve(plan["id"], {}, workspace=other, user=user),
+                 lambda: approve(svc, plan["id"], {}, workspace=other, user=user),
                  lambda: svc.stop(plan["id"], workspace=other),
-                 lambda: svc.change(plan["id"], {"steps": []}, workspace=other, user=user)):
+                 lambda: change(svc, plan["id"], {"steps": []}, workspace=other, user=user)):
         with pytest.raises(A.PlanError) as err:
             call()
         assert err.value.status == 404
@@ -657,7 +668,283 @@ def test_api_keeps_plans_inside_their_workspace(monkeypatch, tmp_path):
     b, hb = person()
     plan = a.post("/api/workspace/autopilot/plans", headers=ha, json={"session_id": SESSION, "goal": "Test"}).json["data"]
     assert b.get(f"/api/workspace/autopilot/plans/{plan['id']}", headers=hb).status_code == 404
-    assert b.post(f"/api/workspace/autopilot/plans/{plan['id']}/approve", headers=hb, json={}).status_code == 404
+    assert b.post(f"/api/workspace/autopilot/plans/{plan['id']}/approve", headers=hb, json={"revision": plan["revision"]}).status_code == 404
     assert b.get("/api/workspace/autopilot/plans", headers=hb).json["data"]["plans"] == []
     assert a.get(f"/api/workspace/autopilot/plans/{plan['id']}", headers=ha).status_code == 200
     assert ex.calls == []
+
+
+# ---------------------------------------------------------------------------------------------- review findings (PR #960)
+
+def _running(svc, sched, steps, cap=None, ex=None):
+    plan = create(svc)
+    approve(svc, plan["id"], {"cap_usd": cap if cap is not None else plan["default_cap"]})
+    return plan["id"]
+
+
+def test_review_1_a_fallback_that_costs_more_is_left_out_and_a_kept_one_is_shown_and_approved():
+    steps = [{"tool": "cli", "phase": "test", "args": {"args": ["forecast", "table"]},
+              "fallback": {"args": ["market-test", "scenarios/x/market_test.json"]}},
+             {"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "fitloop_v1"}}]
+    svc, ex, sched = make(steps)
+    plan = create(svc)
+    assert plan["steps"][0]["cost"] == T.FREE and plan["steps"][0]["fallback"] is None
+    assert any("fallback" in n and "cost more" in n for n in plan["notes"])
+    view = A.view(plan)
+    assert view["steps"][0]["fallback"] is None and "fitloop_v1" in view["steps"][1]["fallback"]
+    # the fallback is part of what is approved: changing it un-approves the step
+    step = copy.deepcopy(plan["steps"][1])
+    before = A.fingerprint(step)
+    step["fallback"] = {"run": "fitloop_v2"}
+    assert A.fingerprint(step) != before
+
+
+def test_review_1_b_using_the_fallback_keeps_the_approval_and_runs_the_approved_arguments():
+    clock = Clock()
+    calls = []
+
+    def flaky(args):
+        calls.append(args["run"])
+        if args["run"] == "fitloop_v2":
+            raise RuntimeError("missing summary")
+        return {"decision": "go"}
+    steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "fitloop_v1"}}]
+    svc, ex, sched = make(steps, ex=APExecutor({"results": flaky}), clock=clock)
+    pid = _running(svc, sched, steps)
+    sched.drain()
+    fp = svc.get(pid)["approval"]["steps"]["s1"]
+    clock.t += 5
+    svc.tick()
+    sched.drain()
+    plan = svc.get(pid)
+    assert calls == ["fitloop_v2", "fitloop_v1"] and plan["status"] == A.DONE
+    assert plan["steps"][0]["args"] == {"run": "fitloop_v2"} and plan["approval"]["steps"]["s1"] == fp
+
+
+def test_review_2_writes_are_compare_and_set_and_postgres_locks_the_row():
+    svc, ex, sched = make(TEST_STEPS)
+    plan = create(svc)
+    stale = svc.get(plan["id"])
+    svc.stop(plan["id"], workspace=WS)                       # a newer write
+    stale["status"] = A.RUNNING
+    with pytest.raises(A.PlanError) as err:
+        with get_db().transaction() as conn:
+            svc._write(conn, stale)                          # the older read can never overwrite it
+    assert err.value.status == 409 and svc.get(plan["id"])["status"] == A.STOPPED
+
+    seen = []
+
+    class PgConn:
+        dialect = "postgres"
+
+        def __init__(self, real):
+            self.real = real
+
+        def one(self, sql, params=()):
+            seen.append(sql)
+            return self.real.one(sql.replace(" FOR UPDATE", ""), params)
+    with get_db().transaction() as conn:
+        svc._row(PgConn(conn), plan["id"], None, lock=True)
+        svc._row(PgConn(conn), plan["id"], None)
+    assert seen[0].endswith("FOR UPDATE") and not seen[1].endswith("FOR UPDATE")
+
+
+def test_review_3_a_plan_being_queued_is_not_queued_twice_and_a_live_stretch_is_not_rerun():
+    steps = [{"tool": "ask_buyers", "phase": "review",
+              "args": {"action": "ask", "simulation_id": SIM, "agent_id": 1, "message": "Why?"}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=1.0)
+    sched.queue.clear()
+    svc.mutate(pid, lambda p: p.update(job="pending", pending_since=svc.clock()))
+    assert svc.kick(pid) is None and len(sched.jobs) == 1            # a second kick while one is being queued
+    svc.clock.t += A.PENDING_S + 1
+    assert svc.kick(pid) == "job2"                                   # a pending mark that went stale is replaced
+    # a step another live stretch is running is left alone
+    sched.queue.clear()
+    sched.jobs["jobA"], sched.jobs["jobB"] = "running", "running"
+    svc.mutate(pid, lambda p: (p["steps"][0].update(status=A.STEP_RUNNING, owner_job="jobA", attempts=1),
+                               p.update(job="jobB")))
+    svc.advance(pid, "jobB")
+    assert ex.calls == [] and svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING
+
+
+def test_review_4_a_sync_steps_cap_is_saved_when_it_starts_and_read_after_a_restart():
+    seen = {}
+
+    def ask(args):
+        plan = seen["svc"].get(seen["pid"])
+        seen["saved"] = plan["steps"][0]["cap_id"]
+        seen["armed"] = spend_cap.status()["cap_id"]
+        return {"answer": "ok"}
+    steps = [{"tool": "ask_buyers", "phase": "review",
+              "args": {"action": "ask", "simulation_id": SIM, "agent_id": 1, "message": "Why?"}}]
+    svc, ex, sched = make(steps, ex=APExecutor({"ask_buyers": ask}))
+    pid = _running(svc, sched, steps, cap=2.0)
+    seen.update(svc=svc, pid=pid)
+    sched.drain()
+    assert seen["saved"] and seen["saved"] == seen["armed"]          # in the plan before the call ran
+
+    # a restart in the middle of the call: the ledger figure is booked (not the estimate) and the cap is lifted
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=2.0)
+    sched.queue.clear()
+    svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    cap_id = svc.get(pid)["steps"][0]["cap_id"]
+    assert spend_cap.status()["cap_id"] == cap_id
+    spend_cap.charge_tokens("claude-haiku-4-5", 300_000, 0)          # $0.30 spent before the stop
+    sched.jobs["job1"] = "failed"                                    # the stretch died with its process
+    svc.mutate(pid, lambda p: p.update(job="lost"))
+    svc.tick()
+    sched.drain()
+    plan = svc.get(pid)
+    est = plan["steps"][0]["estimate"]["usd"]
+    assert est > 0 and plan["spent_usd"] == pytest.approx(0.30) and plan["status"] == A.DONE   # ledger, not estimate
+    assert spend_cap.status() is None
+
+
+def test_review_4_b_a_market_test_past_the_time_limit_has_its_cap_read_and_lifted():
+    from app.services.chat_agent.bridge import engine_home
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_slow", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    folder = os.path.join(engine_home(), "mirofish_runs", "ap_slow")
+    cap_id = spend_cap.arm(4.0, label=folder)["cap_id"]              # what the market test itself arms
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["mt_cap_id"] == cap_id
+    spend_cap.charge_tokens("claude-haiku-4-5", 200_000, 0)          # $0.20
+    svc.clock.t += A.JOB_TIMEOUT_S + 1
+    svc.tick()
+    plan = svc.get(pid)
+    assert ex.cancelled and spend_cap.status() is None
+    assert plan["steps"][0]["spent_usd"] == pytest.approx(0.20)
+
+
+def test_review_5_stop_only_touches_the_cap_of_its_own_run_folder():
+    from app.services.chat_agent.bridge import engine_home
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ads", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    other = spend_cap.arm(3.0, label=os.path.join(engine_home(), "mirofish_runs", "ads_launch"))["cap_id"]
+    svc.stop(pid, workspace=WS)
+    st = spend_cap.status()
+    assert st["cap_id"] == other and not st.get("reached")          # another run's cap is untouched
+    spend_cap.disarm(other)
+    # its own folder, exactly: marked reached
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    own = spend_cap.arm(3.0, label=os.path.join(engine_home(), "mirofish_runs", "ads"))["cap_id"]
+    svc.stop(pid, workspace=WS)
+    assert spend_cap.status()["cap_id"] == own and spend_cap.status()["reached"] is True
+
+
+def test_review_6_team_mode_does_not_arm_the_shared_cap_and_a_cleared_cap_books_the_estimate(monkeypatch):
+    steps = [{"tool": "ask_buyers", "phase": "review",
+              "args": {"action": "ask", "simulation_id": SIM, "agent_id": 1, "message": "Why?"}}]
+    monkeypatch.setattr(A, "_team_mode", lambda: True)
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=1.0)
+    sched.drain()
+    plan = svc.get(pid)
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "team_cap"
+    assert plan["pause"]["options"] == ["skip", "stop"] and ex.calls == [] and spend_cap.status() is None
+    monkeypatch.setattr(A, "_team_mode", lambda: False)
+
+    def clears(args):
+        spend_cap.disarm()                                           # someone lifts the cap mid-step
+        return {"answer": "ok"}
+    svc, ex, sched = make(steps, ex=APExecutor({"ask_buyers": clears}))
+    pid = _running(svc, sched, steps, cap=1.0)
+    sched.drain()
+    plan = svc.get(pid)
+    assert plan["steps"][0]["estimate"]["usd"] > 0
+    assert plan["steps"][0]["spent_usd"] == pytest.approx(plan["steps"][0]["estimate"]["usd"])
+
+
+def test_review_7_classes_and_refusals_are_checked_on_the_filled_in_arguments():
+    # an input that makes a step contact outside sites shows on the card and is skipped without the checkbox
+    steps = [{"tool": "ad_patterns", "phase": "test", "args": {"rows": [{"text": "ad"}], "engine": "@input.engine"}}]
+    svc, ex, sched = make(steps)
+    plan = create(svc)
+    plan = svc.submit_inputs(plan["id"], {"input.engine": "jev"}, workspace=WS)
+    assert plan["steps"][0]["outside_notes"] and A.view(plan)["estimate"]["outside_steps"] == 1
+    approve(svc, plan["id"], {"cap_usd": 1.0, "allow_outside": False})
+    sched.drain()
+    assert svc.get(plan["id"])["steps"][0]["status"] == A.SKIPPED and ex.calls == []
+
+    # an earlier result that turns a step into a refused command never runs it
+    steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}},
+             {"tool": "cli", "phase": "test", "args": {"args": ["@s1.cmd"]}}]
+    svc, ex, sched = make(steps, ex=APExecutor({"results": {"cmd": "setup"}}))
+    pid = _running(svc, sched, steps, cap=1.0)
+    sched.drain()
+    plan = svc.get(pid)
+    assert plan["steps"][1]["status"] == A.SKIPPED and "Refused" in plan["steps"][1]["note"]
+    assert [n for n, _, _ in ex.calls] == ["results"]
+
+    # an earlier result that adds outside contact pauses and asks
+    steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}},
+             {"tool": "ad_patterns", "phase": "test", "args": {"rows": [{"text": "ad"}], "engine": "@s1.engine"}}]
+    svc, ex, sched = make(steps, ex=APExecutor({"results": {"engine": "jev"}}))
+    pid = _running(svc, sched, steps, cap=1.0)
+    sched.drain()
+    plan = svc.get(pid)
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "grew"
+    assert [n for n, _, _ in ex.calls] == ["results"]
+    svc.resume(pid, {"decision": "approve_step"}, workspace=WS, user=None)
+    sched.drain()
+    assert svc.get(pid)["status"] == A.DONE and [n for n, _, _ in ex.calls] == ["results", "ad_patterns"]
+
+
+def test_review_8_approve_and_change_need_the_revision(local_client):
+    svc, ex, sched = make(TEST_STEPS)
+    plan = create(svc)
+    for call in (lambda: svc.approve(plan["id"], {"cap_usd": 5}, workspace=WS, user=None),
+                 lambda: svc.change(plan["id"], {"steps": []}, workspace=WS, user=None)):
+        with pytest.raises(A.PlanError) as err:
+            call()
+        assert "revision" in str(err.value)
+    assert svc.get(plan["id"])["status"] == A.AWAITING
+    client, h = local_client
+    A.set_service(svc)
+    r = client.post(f"/api/workspace/autopilot/plans/{plan['id']}/approve", headers=h, json={"cap_usd": 5})
+    assert r.status_code == 400 and sched.jobs == {}
+
+
+def test_review_9_a_held_stretch_pauses_instead_of_running_again():
+    steps = [{"tool": "ask_buyers", "phase": "review",
+              "args": {"action": "ask", "simulation_id": SIM, "agent_id": 1, "message": "Why?"}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=2.0)
+    sched.queue.clear()
+    svc.mutate(pid, lambda p: svc._next(p, "job1"))                 # the stretch started the step ...
+    spend_cap.charge_tokens("claude-haiku-4-5", 100_000, 0)          # ... spent $0.10 ...
+    sched.jobs["job1"] = "needs_approval"                            # ... and the queue held it after a restart
+    svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "restart" and plan["held_job"] == "job1"
+    assert ex.calls == [] and sched.cancelled == [] and plan["spent_usd"] == pytest.approx(0.10)
+    svc.tick()
+    sched.drain()
+    assert ex.calls == []                                            # nothing runs until the user says so
+    svc.resume(pid, {"decision": "approve_step"}, workspace=WS, user=None)
+    assert sched.cancelled == ["job1"]
+    sched.drain()
+    assert svc.get(pid)["status"] == A.DONE and spend_steps(ex) == ["ask_buyers"]
+
+
+def test_review_10_a_plan_stops_when_its_approver_leaves_the_workspace():
+    svc, ex, sched = make(TEST_STEPS)
+    other, user = _other_workspace()
+    plan = create(svc, workspace=other)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=other, user=user)
+    with get_db().transaction() as conn:
+        conn.execute("DELETE FROM memberships WHERE user_id=?", (user,))
+    sched.drain()
+    plan = svc.get(plan["id"])
+    assert plan["status"] == A.STOPPED and ex.calls == []
+    assert any("no longer an editor" in c for c in plan["summary"]["could_not"])
