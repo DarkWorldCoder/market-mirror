@@ -102,6 +102,15 @@ function requestClose(value) {
 }
 function modelsSaved(value) { hydrate(value); emit('saved', value) }
 function openConnections() { emit('update:open', false); emit('connectors'); router.push('/workspace/connectors') }
+// Open the Advanced section that holds a field with a problem, then focus it. Opened here, once, on Save:
+// a binding on <details> would close it again on the keystroke that makes the value valid.
+async function revealField(id) {
+  await nextTick(); await nextTick()
+  const input = document.getElementById(id)
+  const details = input?.closest('details')
+  if (details && !details.open) details.open = true
+  input?.focus()
+}
 async function save() {
   submitted.value = true; error.value = ''; saved.value = false
   // Check every section with changes; jump to the first one that needs a fix.
@@ -110,7 +119,7 @@ async function save() {
     const section = Object.keys(sectionFields).find(id => sectionFields[id].includes(bad[0]))
     if (section !== tab.value) choose(section)
     error.value = bad.length === 1 ? 'Fix the highlighted field, then save.' : 'Fix the highlighted fields, then save.'
-    nextTick(() => document.getElementById(`${formId}-${({ process_limit_usd: 'limit', input_price_usd_per_mtok: 'in', output_price_usd_per_mtok: 'out' })[bad[0]] || bad[0]}`)?.focus())
+    revealField(`${formId}-${({ process_limit_usd: 'limit', input_price_usd_per_mtok: 'in', output_price_usd_per_mtok: 'out' })[bad[0]] || bad[0]}`)
     return
   }
   saving.value = true
@@ -179,7 +188,7 @@ async function save() {
                   <div class="mm-field"><label :for="`${formId}-limit`">Stop at this estimated spend (USD)</label><input :id="`${formId}-limit`" v-model="spending.process_limit_usd" class="mm-input" type="number" min="0" max="1000000" step="any" inputmode="decimal" :aria-invalid="!!fieldErrors.process_limit_usd" :aria-describedby="`${formId}-limit-help`" /><small v-if="fieldErrors.process_limit_usd" :id="`${formId}-limit-help`" class="err">{{ fieldErrors.process_limit_usd }}</small><small v-else :id="`${formId}-limit-help`">New model calls stop once the estimate reaches this. 0 means no limit. Resets when the app restarts.</small></div>
                   <div class="settings-help"><span>Calls already running can go slightly over.</span><InfoHint :theme="theme" label="How the limit works">{{ state.spending.enforcement }}</InfoHint></div>
                 </div>
-                <details class="mm-advanced" :open="!!(fieldErrors.input_price_usd_per_mtok || fieldErrors.output_price_usd_per_mtok) || undefined"><summary><ChevronRight aria-hidden="true" />Advanced: prices used for the estimate</summary><div>
+                <details class="mm-advanced"><summary><ChevronRight aria-hidden="true" />Advanced: prices used for the estimate</summary><div>
                   <p class="mm-conn-help">USD per million tokens. Leave blank to use the built-in price list for your model.</p>
                   <div class="settings-grid">
                     <div class="mm-field"><label :for="`${formId}-in`">Input tokens</label><input :id="`${formId}-in`" v-model="spending.input_price_usd_per_mtok" class="mm-input" type="number" min="0" max="1000000" step="any" inputmode="decimal" placeholder="Built-in price" :aria-invalid="!!fieldErrors.input_price_usd_per_mtok" :aria-describedby="fieldErrors.input_price_usd_per_mtok ? `${formId}-in-err` : undefined" /><small v-if="fieldErrors.input_price_usd_per_mtok" :id="`${formId}-in-err`" class="err">{{ fieldErrors.input_price_usd_per_mtok }}</small></div>
@@ -210,7 +219,7 @@ async function save() {
                 <div class="mm-conn-card settings-group">
                   <div class="settings-grid"><label class="mm-field">Label reactions<select v-model="jev.labels" class="mm-input"><option value="auto">When a key is set</option><option value="on">Always</option><option value="off">Never</option></select></label><label class="mm-field">Score survey answers with<select v-model="jev.ssr_engine" class="mm-input"><option value="embeddings">Local embeddings (free)</option><option value="jev">Jev</option></select></label></div>
                 </div>
-                <details class="mm-advanced" :open="!!(fieldErrors.parallel || fieldErrors.timeout || fieldErrors.retries) || undefined"><summary><ChevronRight aria-hidden="true" />Advanced: speed and retries</summary><div>
+                <details class="mm-advanced"><summary><ChevronRight aria-hidden="true" />Advanced: speed and retries</summary><div>
                   <div class="settings-grid settings-grid-three">
                     <div v-for="f in jevNumbers" :key="f.key" class="mm-field"><label :for="`${formId}-${f.key}`">{{ f.label }}</label><input :id="`${formId}-${f.key}`" v-model="jev[f.key]" class="mm-input" type="number" :min="f.min" :max="f.max" inputmode="numeric" :aria-invalid="!!fieldErrors[f.key]" :aria-describedby="fieldErrors[f.key] ? `${formId}-${f.key}-err` : undefined" /><small v-if="fieldErrors[f.key]" :id="`${formId}-${f.key}-err`" class="err">{{ fieldErrors[f.key] }}</small></div>
                   </div>
