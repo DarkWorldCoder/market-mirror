@@ -228,4 +228,5 @@ a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outlin
 [data-slot='button'] { font-size: 13px; line-height: 1.4; }
 [data-slot='button']:not([data-variant]), [data-slot='button'][data-variant='default'] { color: var(--accent-foreground, var(--panel)); }
 [data-slot='button'][data-variant='link'] { color: var(--accent); }
+[data-slot='button']:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
