@@ -36,7 +36,7 @@ MCP_TOOLS = (
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
 RUN_VIEWS = ("results", "reports", "audience", "world_map", "people", "buyer_responses", "activity", "social_feed",
              "landing", "brain_response")
-WORKSPACE_VIEWS = ("dashboard_map", "insights", "projects", "skills", "connectors", "settings_summary", "spend")
+WORKSPACE_VIEWS = ("experiments", "dashboard_map", "insights", "projects", "skills", "connectors", "settings_summary", "spend")
 VIEWS = (*RUN_VIEWS, "compare", *WORKSPACE_VIEWS)
 INSIGHT_PANELS = ("activity_calendar", "intent", "objections", "audiences", "trust", "spend", "live_runs")
 VERDICTS = ("yes", "maybe", "no")
@@ -122,7 +122,9 @@ APP_TOOLS: Dict[str, Dict[str, Any]] = {
                        "query), activity, social_feed, landing (landing page analysis), brain_response. compare needs "
                        "`runs` [a, b]. Workspace views take no run: dashboard_map (audience geography across runs), "
                        "insights (with `panel`: activity_calendar, intent, objections, audiences, trust, spend, "
-                       "live_runs), projects, skills, connectors, settings_summary, spend.",
+                       "live_runs), projects, skills, connectors, settings_summary, spend, and experiments (every "
+                       "run at once: verdicts, people, intent, objections, spend and real checks; use it for \"show "
+                       "all my experiments\", \"overview\", \"what have I tested\").",
         "parameters": {"type": "object", "properties": {
             "view": {"type": "string", "enum": list(VIEWS)},
             "run": {"type": "string", "description": "saved run name (run views)"},
