@@ -76,8 +76,6 @@
           </div>
         </CardContent>
       </Card>
-
-      <p class="text-muted-foreground text-center text-xs text-balance">MarketMirror tests ideas on simulated buyers. Its results are simulated directions, not measurements of real people.</p>
     </div>
   </main>
 </template>
