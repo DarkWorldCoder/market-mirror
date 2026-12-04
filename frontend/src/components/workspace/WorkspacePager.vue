@@ -5,7 +5,7 @@
     as="div"
     role="group"
     class="ws-result-pager"
-    :aria-label="`${label} pages`"
+    :aria-label="ariaLabel || `${label} pages`"
     :total="total"
     :items-per-page="size"
     :page="page + 1"
@@ -28,7 +28,7 @@
 // Page through a long list. Keeps the old API (0-based page, v-model:page) on top of the shared Pagination.
 // A group, not a nav landmark: one list can show a pager above and below without two identical landmarks.
 import { Pagination, PaginationContent, PaginationEllipsis, PaginationItem, PaginationNext, PaginationPrevious } from '@/components/ui/pagination'
-defineProps({ page: { type: Number, default: 0 }, size: { type: Number, default: 30 }, total: { type: Number, default: 0 }, label: { type: String, default: 'items' } })
+defineProps({ page: { type: Number, default: 0 }, size: { type: Number, default: 30 }, total: { type: Number, default: 0 }, label: { type: String, default: 'items' }, ariaLabel: { type: String, default: '' } })
 defineEmits(['update:page'])
 </script>
 <style scoped>
