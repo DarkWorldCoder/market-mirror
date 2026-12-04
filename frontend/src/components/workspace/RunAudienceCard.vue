@@ -20,7 +20,7 @@
           <label class="audience-person-pick">Person<select v-model="selectedId" aria-label="Choose a simulated person"><option v-for="p in people" :key="p.agent_id" :value="String(p.agent_id)">{{ p.name || `Person ${p.agent_id}` }} · {{ p.segment || p.country || 'no segment' }}</option></select></label>
           <AudiencePersonCard v-if="selectedPerson" ref="cardRef" v-bind="cardProps" tabindex="-1" />
         </div>
-        <div v-else ref="sceneHost"><PersonaScene :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="detail?.status || ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" /></div>
+        <div v-else ref="sceneHost"><PersonaScene :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="isRunning ? detail?.status || '' : ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" /></div>
       </template>
       <div v-else-if="!people.length" class="audience-empty" role="status">
         <UsersRound :size="20" aria-hidden="true" />
@@ -46,7 +46,7 @@
             <label class="audience-person-pick">Person<select v-model="selectedId" aria-label="Choose a simulated person"><option v-for="p in people" :key="p.agent_id" :value="String(p.agent_id)">{{ p.name || `Person ${p.agent_id}` }} · {{ p.segment || p.country || 'no segment' }}</option></select></label>
             <AudiencePersonCard v-if="selectedPerson" ref="dialogCardRef" v-bind="cardProps" tabindex="-1" />
           </template>
-          <PersonaScene v-else :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="detail?.status || ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" />
+          <PersonaScene v-else :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="isRunning ? detail?.status || '' : ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" />
         </div>
       </DialogContent>
     </Dialog>
@@ -80,7 +80,16 @@ const names = computed(() => Object.fromEntries(index.value.map(person => [Strin
 const segments = computed(() => [...new Set(people.value.map(p => p.segment || 'Unspecified segment'))])
 const selectedPerson = computed(() => people.value.find(person => String(person.agent_id) === selectedId.value))
 const edges = computed(() => feedEdges(story.value))
-const isRunning = computed(() => /^(running|preparing|processing|in_progress)$/i.test(detail.value?.status || ''))
+// A saved "running" status is live only when the simulation is on this backend or the run was saved in the last
+// 15 minutes; an old run that never recorded its finish is not updating. Mirrors runCard.savedStatus (WP4).
+function liveRun(d, now = Date.now(), freshMinutes = 15) {
+  const status = String(d?.status || d?.summary?.runner_status || d?.manifest?.status || '')
+  if (!/^(running|preparing|processing|in_progress|queued)$/i.test(status)) return false
+  const parsed = Date.parse(d?.updated_at || '')
+  const updated = Number.isFinite(parsed) ? parsed : typeof d?.mtime === 'number' && Number.isFinite(d.mtime) ? d.mtime * 1000 : NaN
+  return d?.simulation_on_backend === true || (Number.isFinite(updated) && now - updated < freshMinutes * 60000)
+}
+const isRunning = computed(() => liveRun(detail.value))
 const countryChart = computed(() => { props.theme; return peopleOption(people.value) })
 const cardProps = computed(() => {
   const id = selectedId.value, person = selectedPerson.value
