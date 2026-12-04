@@ -148,6 +148,37 @@ class Priors(unittest.TestCase):
             mb.export_priors(lift_test(260, 200), "meta", 5000, allow_null=True)   # negative lift
 
 
+class ReviewFixes(unittest.TestCase):
+    def test_calibration_inputs_are_per_unit_of_spend(self):
+        res = lift_test()                                   # 60 incremental conversions among 10,000 exposed
+        e = mb.export_priors(res, "meta", 5000)
+        cb = e["calibration_builder_inputs"]
+        self.assertAlmostEqual(e["incremental_conversions"]["value"], 60, places=6)
+        self.assertAlmostEqual(cb["point_estimate"], 0.012, places=6)
+        self.assertAlmostEqual(cb["standard_error"], e["incremental_conversions"]["standard_error"] / 5000, places=6)
+        self.assertEqual(cb["kpi_type"], "non_revenue")
+        r = mb.export_priors(res, "meta", 5000, value_per_conversion=40)["calibration_builder_inputs"]
+        self.assertAlmostEqual(r["point_estimate"], 0.48, places=6)
+        self.assertEqual(r["kpi_type"], "revenue")
+
+    def test_ratio_metric_is_refused(self):
+        rows = []
+        for arm, clicks in (("holdout", 2), ("exposed", 3)):
+            for u in range(300):
+                rows.append({"variant": arm, "user_id": f"{arm}{u}", "clicks": clicks + u % 3, "impressions": 100})
+        res = AB.analyze(rows)
+        self.assertEqual(res["input"]["kind"], "ratio")
+        with self.assertRaises(ValueError) as cm:
+            mb.export_priors(res, "meta", 5000, allow_null=True)
+        self.assertIn("ratio", str(cm.exception))
+
+    def test_step_too_small_is_refused(self):
+        curves = {"a": {"type": "hill", "ec": 100, "slope": 1, "max_response": 1}}
+        with self.assertRaises(ValueError) as cm:
+            mb.allocate(curves, 1000000, 1e-12)
+        self.assertIn("too small", str(cm.exception))
+
+
 class CLI(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()

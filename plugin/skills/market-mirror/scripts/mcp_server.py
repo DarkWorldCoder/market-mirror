@@ -1105,6 +1105,8 @@ TOOLS = [
          "ads": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
                  "description": "absolute paths of the CSV / JSON exports (one platform per file)"},
          "platform": {"type": "string", "enum": ["auto", "meta", "tiktok", "google"]},
+         "date_order": {"type": "string", "enum": ["dmy", "mdy"],
+                        "description": "only when every date could be day-first or month-first (e.g. 03/04/2026)"},
          "run": {"type": "string", "description": "optional run under mirofish_runs to write into"},
          "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
          "required": ["ads"]}},
@@ -2008,7 +2010,11 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         platform = a.get("platform") or "auto"
         if platform not in ("auto", "meta", "tiktok", "google"):
             return {"error": "platform must be auto, meta, tiktok or google"}
-        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out], timeout=300))
+        order = a.get("date_order")
+        if order not in (None, "", "dmy", "mdy"):
+            return {"error": "date_order must be dmy or mdy"}
+        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out]
+                              + (["--date-order", order] if order else []), timeout=300))
     if name == "bass":
         try:
             run_dir = _contained_run(a.get("run"))

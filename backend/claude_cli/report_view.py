@@ -754,10 +754,13 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
                      f'none chosen {pct(cj.get("none_share"))})</h3>' + ui.table(["Attribute", "Importance"], imp, sortable=True)
                      + wtp_txt + f'<details class="tv"><summary>Part-worths</summary>{ui.table(["Attribute", "Level", "Part-worth"], pw)}</details></div>')
     cc = bundle.get("calibration_conjoint") if isinstance(bundle.get("calibration_conjoint"), dict) else None
+    if cc and cj and cc.get("conjoint_fingerprint") != _conjoint_fingerprint(cj):
+        cc = None                      # made for another conjoint (an earlier design): never shown beside this one
     if cj and cc and cc.get("part_worths"):
         f2 = lambda v: "–" if ui.num(v) is None else f"{float(v):+.2f}"
         rows = [[a, lv, f2(v.get("simulated")), f2(v.get("estimate")),
-                 "reference" if v.get("reference") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
+                 "reference" if v.get("reference") else
+                 "not identified by the real answers" if not v.get("ci") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
                  "–" if not v.get("real_only_ci") else f'{f2(v["real_only_ci"][0])} to {f2(v["real_only_ci"][1])}']
                 for a, lvs in cc["part_worths"].items() for lv, v in lvs.items()]
         pr = cc.get("price") or {}
@@ -846,6 +849,15 @@ def page_tests_section(bundle: Dict[str, Any], insight: Optional[str] = None) ->
                            "answered by simulated people. A cheap screen before a real panel (page_*_plan.csv sets up the "
                            "same test in Lyssna or Maze), not a measured result.", insight)
     return ("pagetests", "Page tests", head + "".join(parts))
+
+
+def _conjoint_fingerprint(choice: Dict[str, Any]) -> str:
+    """Same as ppi_regression.design_fingerprint (kept in step by test_ppi_regression)."""
+    import hashlib
+    fitd = choice.get("fit") or {}
+    blob = json.dumps({"design": choice.get("design") or [], "part_worths": fitd.get("part_worths") or {},
+                       "none": fitd.get("none")}, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def focus_group_section(fg: Optional[Dict[str, Any]], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:

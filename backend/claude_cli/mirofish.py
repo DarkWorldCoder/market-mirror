@@ -34,7 +34,7 @@ import sys
 import tempfile
 import time
 from datetime import datetime
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1635,7 +1635,7 @@ def cmd_creative_metrics(c: Optional[Client], a) -> Any:
         out_path = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ads[0])), "creative_metrics.json")
         if any(os.path.realpath(p) == os.path.realpath(out_path) for p in a.ads):
             raise ValueError("the output is an input export; pass --out to write elsewhere")
-        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform)
+        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform, getattr(a, "date_order", None))
         paths = cmx.write(res, out_path)
     except (ValueError, OSError) as e:
         raise CLIError(f"creative-metrics: {e}")
@@ -2582,7 +2582,10 @@ def cmd_geo(c: Optional[Client], a) -> Any:
             res = gm.analyze(hist, treated, a.start, a.end, controls=a.controls)
             default = os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_analysis.json")
         out = a.out or default
-        if os.path.realpath(out) == os.path.realpath(a.history):
+        if not out.lower().endswith(".json"):
+            raise ValueError("the output must be a .json file; the Markdown report is written beside it")
+        md = os.path.splitext(out)[0] + ".md"
+        if os.path.realpath(a.history) in (os.path.realpath(out), os.path.realpath(md)):
             raise ValueError("the output is the history file; pass --out to write elsewhere")
         paths = gm.write(res, out)
     except (ValueError, OSError) as e:
@@ -3032,17 +3035,32 @@ def calibrate_conjoint(run_dir: str, real_path: str, price_attribute: Optional[s
             choice = json.load(f)
     except (OSError, ValueError) as e:
         raise ValueError(f"no readable conjoint at {path} ({e}); run choice-test --kind conjoint first")
+    out = out or os.path.join(run_dir, "calibration_conjoint.json")
+    _check_ppi_outputs(out, [real_path, path])                 # before any work, so nothing is read in vain
     with open(real_path, encoding="utf-8-sig") as f:
         rows = list(csv.DictReader(f))
     tasks, shape = pr.real_conjoint_tasks(rows, choice)
-    res = pr.conjoint(choice, tasks, price_attribute=price_attribute)
+    who = shape.pop("respondents", None)
+    res = pr.conjoint(choice, tasks, price_attribute=price_attribute, respondents=who)
     res["real_file"] = os.path.abspath(real_path)
     res["real_shape"] = shape
     res["evidence"] = "real answers, made more precise by the simulated panel"
-    return _write_ppi_regression(res, out or os.path.join(run_dir, "calibration_conjoint.json"), pr)
+    return _write_ppi_regression(res, out, pr, [real_path, path])
 
 
-def _write_ppi_regression(res: Dict[str, Any], out: str, pr) -> Dict[str, Any]:
+def _check_ppi_outputs(out: str, inputs: Sequence[Optional[str]]) -> None:
+    """The JSON and its Markdown twin must be two new paths, neither of them an input (the real CSV, the conjoint)."""
+    md = os.path.splitext(out)[0] + ".md"
+    if os.path.realpath(md) == os.path.realpath(out):
+        raise ValueError(f"--out {out} must be a .json path; the Markdown report is written next to it")
+    for target in (out, md):
+        for src in inputs:
+            if src and os.path.realpath(target) == os.path.realpath(src):
+                raise ValueError(f"refusing to write {target}: it is an input ({src}); choose another --out")
+
+
+def _write_ppi_regression(res: Dict[str, Any], out: str, pr, inputs: Sequence[Optional[str]] = ()) -> Dict[str, Any]:
+    _check_ppi_outputs(out, inputs)
     os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(res, f, ensure_ascii=False, indent=2)
@@ -3064,6 +3082,8 @@ def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
         if a.model == "conjoint":
             res = calibrate_conjoint(a.run_dir, a.real, a.price_attribute, a.choice, a.out)
         else:
+            out = a.out or os.path.join(a.run_dir, "calibration_logistic.json")
+            _check_ppi_outputs(out, [a.real, getattr(a, "split", None)])
             cal = market_cli.load_service("calibration")
             bundle = exporter.load_run_dir(a.run_dir)
             synthetic = _survey_synthetic(bundle, a.field)
@@ -3077,7 +3097,7 @@ def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
             res = pr.logistic(real, synthetic, cal.panel_predictor(synthetic), by=a.by or ["segment"])
             res.update({"field": a.field, "holdout": holdout, "real_file": os.path.abspath(a.real),
                         "evidence": "real answers, made more precise by the simulated panel"})
-            res = _write_ppi_regression(res, a.out or os.path.join(a.run_dir, "calibration_logistic.json"), pr)
+            res = _write_ppi_regression(res, out, pr, [a.real, getattr(a, "split", None)])
     except (ValueError, OSError, KeyError) as e:
         raise CLIError(f"calibrate-regression: {e}")
     log("calibrate-regression: " + res["reading"])
@@ -3823,6 +3843,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--platform", choices=["auto", "meta", "tiktok", "google"], default="auto",
                    help="the exports' platform (default: told from the column names)")
     s.add_argument("--out", help="JSON path (default creative_metrics.json next to the first export); Markdown next to it")
+    s.add_argument("--date-order", choices=["dmy", "mdy"], help="day-first or month-first, needed only when every "
+                                                                "date in a column could be either (e.g. 03/04/2026)")
 
     s = sub.add_parser("actuals-import", help="normalize ads, email, website, CRM or survey export with provenance and validation errors")
     s.add_argument("file", help="CSV or JSON export")

@@ -127,6 +127,47 @@ class Fatigue(unittest.TestCase):
         self.assertEqual(res["status"], "too few days")
 
 
+class ReviewFixes(unittest.TestCase):
+    """CodeRabbit review of #937: one date convention per column, real total rows only, no summed reach."""
+
+    def meta_rows(self, dates, names=None, reach=None):
+        names = names or ["Hook A"] * len(dates)
+        return [{"Day": d, "Ad name": n, "Impressions": "1000", "Reach": str((reach or [800] * len(dates))[i]),
+                 "Link clicks": "20", "Amount spent (USD)": "10"} for i, (d, n) in enumerate(zip(dates, names))]
+
+    def test_one_date_convention_per_column(self):
+        us = ["11/28/2026", "11/29/2026", "11/30/2026", "12/01/2026", "12/02/2026", "12/03/2026", "12/04/2026"]
+        rows, info = cm.canonical_rows(self.meta_rows(us), "meta")
+        self.assertEqual(info["date_format"], "%m/%d/%Y")
+        self.assertEqual([r["date"] for r in rows][2:4], ["2026-11-30", "2026-12-01"])   # not January
+        self.assertEqual([r["date"] for r in rows], sorted(r["date"] for r in rows))
+        ambiguous = ["03/04/2026", "04/04/2026", "05/04/2026"]
+        with self.assertRaises(ValueError) as ctx:
+            cm.canonical_rows(self.meta_rows(ambiguous), "meta")
+        self.assertIn("--date-order", str(ctx.exception))
+        rows, _ = cm.canonical_rows(self.meta_rows(ambiguous), "meta", "dmy")
+        self.assertEqual(rows[0]["date"], "2026-04-03")
+        rows, _ = cm.canonical_rows(self.meta_rows(ambiguous), "meta", "mdy")
+        self.assertEqual(rows[0]["date"], "2026-03-04")
+        rows, info = cm.canonical_rows(self.meta_rows(["2026-11-02", "2026-11-03"]), "meta")
+        self.assertEqual((rows[1]["date"], info["date_format"]), ("2026-11-03", "%Y-%m-%d"))
+
+    def test_only_real_total_rows_are_dropped(self):
+        rows, _ = cm.canonical_rows(self.meta_rows(["2026-11-02"] * 3, ["Total Fitness", "Total: Account", "Totals"]),
+                                    "meta")
+        self.assertEqual([r["creative"] for r in rows], ["Total Fitness"])
+
+    def test_overlapping_rows_give_no_frequency(self):
+        days = [f"2026-11-0{i}" for i in range(1, 6)]
+        raw = []
+        for i, d in enumerate(days):               # two placements a day: reach falls, unique reach does not
+            raw += self.meta_rows([d, d], ["Hook A", "Hook A"], [1000 - 100 * i, 1000 - 100 * i])
+        rows, info = cm.canonical_rows(raw, "meta")
+        res = cm.fatigue(rows, info["columns"])
+        self.assertTrue(all(p["frequency"] is None for p in res["series"]))
+        self.assertNotIn("frequency_trend", res)
+
+
 class Paths(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp()
@@ -136,6 +177,20 @@ class Paths(unittest.TestCase):
         res = market_cli.ads_import(os.path.join(FIX, "meta.csv"), os.path.join(self.d, "past_ads.md"))
         self.assertTrue(os.path.isfile(res["creative_metrics"]))
         self.assertEqual(res["fatigued"], ["Hook A"])
+
+    def test_ads_import_metrics_are_named_after_the_seed(self):
+        a = market_cli.ads_import(os.path.join(FIX, "meta.csv"), os.path.join(self.d, "meta_ads.md"))
+        b = market_cli.ads_import(os.path.join(FIX, "tiktok.csv"), os.path.join(self.d, "tiktok_ads.md"))
+        self.assertEqual(a["creative_metrics"], os.path.join(self.d, "meta_ads.creative_metrics.json"))
+        self.assertNotEqual(a["creative_metrics"], b["creative_metrics"])
+        with open(a["creative_metrics"]) as f:
+            self.assertEqual(json.load(f)["sources"][0]["platform"], "meta")      # not overwritten by the second
+        # a seed called creative_metrics.md keeps its own Markdown and JSON
+        c = market_cli.ads_import(os.path.join(FIX, "meta.csv"), os.path.join(self.d, "creative_metrics.md"))
+        for p in (c["seed"], c["json"]):
+            self.assertNotIn(p, (c["creative_metrics"], os.path.splitext(c["creative_metrics"])[0] + ".md"))
+        with open(c["json"]) as f:
+            self.assertIn("benchmarks", json.load(f))
 
     def test_cli(self):
         out = os.path.join(self.d, "cm.json")

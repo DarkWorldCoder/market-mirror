@@ -12,6 +12,7 @@ Pure functions on saved JSON, stdlib only, so the CLI exporter and the Flask rep
 from __future__ import annotations
 
 import copy
+import re
 from typing import Any, Dict, List, Optional
 
 SIGNAL = "Real A/B test guardrail"
@@ -97,3 +98,36 @@ def cap_report(sections: Any, material: Any) -> None:
         ex["decision"] = "iterate"
     bullets = [b for b in ex.get("bullets") or [] if b != h["line"]] if isinstance(ex.get("bullets"), list) else []
     ex["bullets"] = [h["line"]] + bullets
+
+
+_DECISION_LINE = re.compile(r"^\*\*Decision: ([A-Za-z\- ]*)\.\*\*", re.M)
+
+
+def cap_saved_report(report: Any, decision: Any) -> Any:
+    """A market report saved before the hold (market_report.json) is republished by the dashboard and its download:
+    with a hold, a copy gets the capped executive summary and Markdown (go -> iterate, the line as the first
+    bullet). Without a hold, or without a report, it is returned unchanged."""
+    h = decision.get("guardrail_hold") if isinstance(decision, dict) else None
+    if not h or not isinstance(report, dict):
+        return report
+    out = copy.deepcopy(report)
+    if isinstance(out.get("sections"), dict):
+        cap_report(out["sections"], {"decision": decision})
+    md = out.get("markdown")
+    if isinstance(md, str) and md.strip():
+        m = _DECISION_LINE.search(md)
+        if m and m.group(1).strip().lower() == "go":
+            md = md[:m.start(1)] + "ITERATE" + md[m.end(1):]
+            m = _DECISION_LINE.search(md)
+        if h["line"] not in md:
+            bullet = f"- {h['line']}\n"
+            if m:
+                end = md.find("\n", m.end())
+                end = len(md) if end < 0 else end + 1
+                if md[end:end + 1] == "\n":                  # the blank line before the bullets
+                    end += 1
+                md = md[:end] + bullet + md[end:]
+            else:
+                md = bullet + "\n" + md
+        out["markdown"] = md
+    return out

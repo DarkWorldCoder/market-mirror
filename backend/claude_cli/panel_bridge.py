@@ -28,6 +28,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -42,7 +43,15 @@ _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _PHONE = re.compile(r"(?<!\w)\+?\d[\d ()./-]{6,}\d(?!\w)")
 _AGE = re.compile(r"^\d{1,3}(?:\s*-\s*\d{1,3}|\+)?$")
 MAX_TEXT = 1000
-CALIBRATE = "python backend/claude_cli/mirofish.py calibrate --run-dir {run} --real {real}"
+CALIBRATE = ["python", "backend/claude_cli/mirofish.py", "calibrate", "--run-dir", "{run}", "--real", "{real}"]
+# Qualtrics Status: 1 preview, 2 test, 8 spam, 9 preview spam, 12 imported spam, 16/17 offline (preview),
+# 256 synthetic (a Qualtrics synthetic panel response, not a person)
+NOT_A_PERSON = {"1", "2", "8", "9", "12", "17", "256"}
+
+
+def calibrate_command(run: str, real: str, extra: Optional[List[str]] = None) -> str:
+    """The calibrate command as one shell line, every argument quoted (a folder such as "My Runs" stays one)."""
+    return shlex.join([a.format(run=run, real=real) for a in CALIBRATE] + list(extra or []))
 
 
 def _now() -> str:
@@ -209,8 +218,13 @@ def _choice(value: str, choices: List[str]) -> Optional[str]:
     for c in choices:
         if v.casefold() == c.casefold():
             return c
-    if v.isdigit() and 1 <= int(v) <= len(choices):        # Qualtrics "export choice numbers"
-        return choices[int(v) - 1]
+    if v.isascii() and v.isdigit():                        # Qualtrics "export choice numbers" ("²" is no code)
+        try:
+            k = int(v)
+        except ValueError:
+            return None
+        if 1 <= k <= len(choices):
+            return choices[k - 1]
     return None
 
 
@@ -253,15 +267,16 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
             drop("not finished")
             continue
         status = r.get(lower_all.get("status", ""), "").strip().lower()
-        if status in ("1", "2", "8") or "preview" in status or "test" in status or "spam" in status:
+        if status == "256" or "synthetic" in status:
+            drop("synthetic response (Qualtrics synthetic panel)")
+            continue
+        if status in NOT_A_PERSON or "preview" in status or "test" in status or "spam" in status:
             drop("preview, test or spam response")
             continue
         rid = r.get(keymap.get("respondent", ""), "").strip()
-        if rid:
-            if rid in seen:
-                drop("duplicate respondent")
-                continue
-            seen.add(rid)
+        if rid and rid in seen:                     # an id is taken only by a kept answer (below)
+            drop("duplicate respondent")
+            continue
         y = YES_NO.get(r.get(keymap[main["column"]], "").strip().lower())
         if y is None and main["choices"]:
             c = _choice(r.get(keymap[main["column"]], ""), main["choices"])
@@ -284,7 +299,8 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
                 invalid[col] = invalid.get(col, 0) + 1
                 v = ""
             if col in ("segment", "country") and v:
-                v, hit = _scrub(v[:120])
+                v, hit = _scrub(v)                  # scrub the whole value first, then shorten it
+                v = v[:120]
                 scrubbed += hit
             row[col] = v
         for q in spec["questions"][1:]:
@@ -299,6 +315,8 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
                 scrubbed += hit
             row[q["column"]] = v
         kept.append(row)
+        if rid:
+            seen.add(rid)
     if not kept:
         raise ValueError("no usable answers: " + (", ".join(f"{k}: {n}" for k, n in dropped.items()) or "the file has "
                                                   "no rows"))
@@ -309,8 +327,6 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
     w.writeheader()
     for row in kept:
         w.writerow({c: row.get(c, "") for c in cols})
-    with open(real, "w", encoding="utf-8", newline="") as f:
-        f.write(buf.getvalue())
     counts = {}
     for q in spec["questions"]:
         vals = [row.get(q["column"]) for row in kept if row.get(q["column"])]
@@ -318,7 +334,7 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
                                if q["choices"] else {"answered": len(vals)})
     yes = sum(1 for row in kept if row[main["column"]] == "yes")
     run_abs = os.path.abspath(run_dir)
-    cmd = CALIBRATE.format(run=run_abs, real=real) + ("" if main["column"] == "y" else f" --map y={main['column']}")
+    cmd = calibrate_command(run_abs, real, [] if main["column"] == "y" else ["--map", f"y={main['column']}"])
     report = {"kind": "panel_import", "version": VERSION, "evidence": "real", "run": spec["run"],
               "source": os.path.basename(answers), "read_as": "Qualtrics export" if qualtrics else "one row per person",
               "imported_at": _now(), "rows_read": len(rows), "kept": len(kept), "dropped": dropped,
@@ -327,11 +343,56 @@ def import_answers(run_dir: str, answers: str, mapping: Optional[Dict[str, str]]
               "calibrate_command": cmd,
               "note": ("Real answers from your panel. calibrate compares them with the run's simulated survey answers."
                        + (" Fewer than 30 real answers: the comparison will be very wide." if len(kept) < 30 else ""))}
-    with open(os.path.join(run_dir, "panel_import.json"), "w", encoding="utf-8") as f:
-        json.dump(report, f, ensure_ascii=False, indent=2)
-    with open(os.path.join(run_dir, "panel_import.md"), "w", encoding="utf-8") as f:
-        f.write(markdown(report))
+    _publish([(real, buf.getvalue()),
+              (os.path.join(run_dir, "panel_import.json"), json.dumps(report, ensure_ascii=False, indent=2)),
+              (os.path.join(run_dir, "panel_import.md"), markdown(report))])
     return report
+
+
+def _publish(files: List[Tuple[str, str]]) -> None:
+    """Write the answers and their report together: every file is staged next to its target first, then moved into
+    place; if any step fails, the files already replaced get their old contents back, so real_answers.csv and
+    panel_import.json never describe different imports."""
+    staged: List[Tuple[str, str]] = []
+    try:
+        for path, text in files:
+            tmp = f"{path}.{secrets.token_hex(4)}.tmp"
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            staged.append((tmp, path))
+    except OSError:
+        for tmp, _ in staged:
+            _remove(tmp)
+        raise
+    done: List[Tuple[str, Optional[bytes]]] = []
+    try:
+        for tmp, path in staged:
+            old = None
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    old = f.read()
+            os.replace(tmp, path)
+            done.append((path, old))
+    except OSError:
+        for path, old in reversed(done):
+            try:
+                if old is None:
+                    _remove(path)
+                else:
+                    with open(path, "wb") as f:
+                        f.write(old)
+            except OSError:
+                pass
+        for tmp, _ in staged:
+            _remove(tmp)
+        raise
+
+
+def _remove(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def markdown(r: Dict[str, Any]) -> str:

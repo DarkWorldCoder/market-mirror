@@ -675,11 +675,16 @@ def ads_import(path: str, out_md: str, out_json: Optional[str] = None, title: st
     try:                                       # per-creative hook, hold, CTR, CPA and fatigue when the export allows
         import creative_metrics as cmx
         cm_out = cmx.analyze([path])
-        res["creative_metrics"] = cmx.write(cm_out, os.path.join(os.path.dirname(os.path.abspath(out_md)),
-                                                                 "creative_metrics.json"))["json"]
+        # named after the seed, so two imports in one folder keep their own metrics and neither overwrites the seed
+        cm_json = os.path.splitext(os.path.abspath(out_md))[0] + ".creative_metrics.json"
+        cm_md = os.path.splitext(cm_json)[0] + ".md"
+        taken = {os.path.realpath(p) for p in (out_md, out_json, path)}
+        if os.path.realpath(cm_json) in taken or os.path.realpath(cm_md) in taken:
+            raise ValueError(f"the creative metrics would overwrite {out_md} or {out_json}")
+        res["creative_metrics"] = cmx.write(cm_out, cm_json)["json"]
         res["fatigued"] = cm_out["fatigued"]
-    except ValueError:                         # not a per-creative export (no ad names): nothing to add
-        pass
+    except ValueError as e:                    # not a per-creative export (no ad names), or dates to clarify
+        res["creative_metrics_note"] = str(e)
     except Exception as e:  # noqa: BLE001 - the import itself must not fail on the optional extra
         res["creative_metrics_error"] = str(e)
     return res
@@ -1102,6 +1107,12 @@ def choice_test(c, simulation_id: str, kind: str, spec: Dict[str, Any], out_dir:
     path = os.path.join(out_dir, f"choice_{kind}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
+    if kind == "conjoint":                  # a calibration of the conjoint this one replaces no longer applies
+        for old in ("calibration_conjoint.json", "calibration_conjoint.md"):
+            try:
+                os.remove(os.path.join(out_dir, old))
+            except FileNotFoundError:
+                pass
     top = ([r["item"] for r in result.get("ranking") or []][:3] if kind == "maxdiff" else
            list((result.get("fit") or {}).get("importance") or {})[:3] if kind == "conjoint" else
            result.get("revenue_max_price"))
