@@ -181,3 +181,76 @@ export function liveProgress(status, fallback = {}) {
 export function runSignature(runs) {
   return (runs || []).map((run) => `${run.name}:${run.status || ''}`).join('|')
 }
+
+/** A saved decision in one shape: trimmed, lower case, 'unrecorded' when missing. */
+export const normalizedDecision = (value) => (typeof value === 'string' && value.trim() ? value.trim().toLowerCase() : 'unrecorded')
+/** "no_go" -> "No go"; a missing decision -> "No decision". */
+export function decisionLabel(value) {
+  const text = normalizedDecision(value)
+  return text === 'unrecorded' ? 'No decision' : text.replaceAll('_', ' ').replaceAll('-', ' ').replace(/^./, (c) => c.toUpperCase())
+}
+/** Tone class for a decision: positive, negative, neutral, or '' when none was recorded. */
+export function decisionClass(value) {
+  const d = normalizedDecision(value)
+  return /^(go|launch|proceed|test|test_small)$/.test(d) ? 'positive' : /^(no_go|no-go|stop|reject)$/.test(d) ? 'negative' : d === 'unrecorded' ? '' : 'neutral'
+}
+
+/** ECharts option for "What your experiments concluded": saved runs per recorded decision, runs without one included. */
+export function decisionChartOption(runs, colors, { animate = true } = {}) {
+  const counts = new Map()
+  for (const run of arr(runs)) { const key = normalizedDecision(run?.decision); counts.set(key, (counts.get(key) || 0) + 1) }
+  const rows = [...counts.entries()].sort((a, b) => a[1] - b[1])
+  const tone = (d) => (d === 'unrecorded' ? colors.data : decisionClass(d) === 'positive' ? colors.yes : decisionClass(d) === 'negative' ? colors.no : colors.maybe)
+  return {
+    animation: animate,
+    textStyle: { fontFamily: 'inherit', color: colors.text },
+    grid: { left: 0, right: 32, top: 10, bottom: 4, containLabel: true },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' }, confine: true },
+    xAxis: { type: 'value', minInterval: 1, axisLabel: { color: colors.muted }, splitLine: { lineStyle: { color: colors.line } } },
+    yAxis: { type: 'category', data: rows.map(([d]) => decisionLabel(d)), axisLabel: { color: colors.text, width: 140, overflow: 'truncate' }, axisLine: { show: false }, axisTick: { show: false } },
+    series: [{ name: 'Saved runs', type: 'bar', barMaxWidth: 24, label: { show: true, position: 'right', color: colors.text }, itemStyle: { color: colors.accent, borderRadius: [0, 4, 4, 0] }, data: rows.map(([d, count]) => ({ value: count, itemStyle: { color: tone(d) } })) }]
+  }
+}
+
+const BUSY = /^(running|preparing|processing|pending|queued|in_progress)$/i
+/** A saved run whose last recorded status still says it was working. Saved status is not live: it may have stopped. */
+export const isUnfinished = (run) => BUSY.test(String(run?.status || ''))
+/** Muted status text for an unfinished run, worded so it never reads as live. */
+export function unfinishedText(run) {
+  const state = String(run?.status || '').replaceAll('_', ' ').trim().toLowerCase()
+  return state ? `Last saved: ${state}` : ''
+}
+
+/**
+ * What the export button does (#712): the label says how many runs go in the file, and the file name says
+ * when a filter cut the list. `filters` is { search, decision, day } as the toolbar holds them.
+ */
+export function exportPlan(filters, total, shown) {
+  const f = obj(filters)
+  const slug = (v) => String(v).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30)
+  const parts = []
+  if (String(f.search || '').trim()) parts.push(`search-${slug(f.search) || 'text'}`)
+  if (f.decision) parts.push(`decision-${slug(f.decision)}`)
+  if (f.day) parts.push(`day-${f.day}`)
+  const filtered = parts.length > 0
+  const n = filtered ? shown : total
+  const runs = plural(n, { one: 'run', other: 'runs' })
+  return {
+    filtered,
+    label: filtered ? `Export ${n} shown` : `Export all ${n}`,
+    title: filtered ? `Download the ${n} ${runs} shown by the filters as CSV` : `Download all ${n} ${runs} as CSV`,
+    filename: `marketmirror-run-index${filtered ? `-filtered-${parts.join('-')}` : ''}.csv`
+  }
+}
+
+/** Reports page summary in one line: "20 runs · 5,841 simulated people · 12 with a decision". */
+export function runsLine(runs, format = (n) => n.toLocaleString('en-US')) {
+  const list = arr(runs)
+  const people = list.filter((r) => finite(r?.people))
+  const total = people.reduce((sum, r) => sum + r.people, 0)
+  const decided = list.filter((r) => normalizedDecision(r?.decision) !== 'unrecorded').length
+  const parts = [`${format(list.length)} ${plural(list.length, { one: 'run', other: 'runs' })}`]
+  if (people.length) parts.push(`${format(total)} simulated ${plural(total, { one: 'person', other: 'people' })}`)
+  parts.push(`${format(decided)} with a decision`)
+  return parts.join(' · ')
+}
