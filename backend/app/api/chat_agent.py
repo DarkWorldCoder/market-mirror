@@ -9,7 +9,7 @@ import threading
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
 from .setup import _guard
-from ..services.chat_agent import loop, tools as T
+from ..services.chat_agent import guides, loop, tools as T  # [routing] guides
 from ..services.chat_agent.bridge import Executor
 
 chat_agent_bp = Blueprint("chat_agent", __name__)
@@ -172,7 +172,8 @@ def job(job_id):
 
 @chat_agent_bp.get("/api/workspace/agent/tools")
 def tool_list():
-    rows = [{"name": name, "label": T.LABELS.get(name, name), "cost": T.classify(name, {})["cost"],
+    rows = [{"name": name, "label": T.LABELS.get(name, name), "title": guides.title(name),  # [routing] title
+             "cost": T.classify(name, {})["cost"],
              "phases": [p for p in T.PHASES if name in T.phase_tools(p)], "simulated": name in T.SIMULATED,
              "source": "app" if name in T.APP_TOOLS else "mcp"} for name in T.all_tools()]
     return ok({"tools": rows, "max_steps": loop.MAX_STEPS})
