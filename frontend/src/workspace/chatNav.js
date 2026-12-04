@@ -1,7 +1,8 @@
 /**
  * Chat navigator: lets anything rendered inside a chat message open things in the chat instead of leaving it.
  *
- * ChatWorkspace.vue calls `provideChatNav(handlers)` once. Any component below it calls `useChatNav()`:
+ * ChatWorkspace.vue calls `provideChatNav(handlers)` once, under the key 'chatNav'. Any component below it calls
+ * `useChatNav()` (or `inject('chatNav', null)`):
  *   - inside the chat it gets the navigator object below;
  *   - on a normal page (no provider) it gets `null`, and the component keeps its RouterLink.
  *
@@ -30,7 +31,8 @@
  */
 import { inject, provide } from 'vue'
 
-export const CHAT_NAV_KEY = Symbol('mm-chat-nav')
+// the plain string key: components on other branches call inject('chatNav') directly
+export const CHAT_NAV_KEY = 'chatNav'
 
 const text = (v) => (typeof v === 'string' ? v.trim() : typeof v === 'number' && Number.isFinite(v) ? String(v) : '')
 

@@ -65,7 +65,7 @@ test('app links to a run are recognised for the chat; other links are not', () =
 
 test('the chat provides the navigator and in-chat components use it', () => {
   const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8')
-  assert.equal(typeof CHAT_NAV_KEY, 'symbol')
+  assert.equal(CHAT_NAV_KEY, 'chatNav')
   assert.match(read('../../components/workspace/ChatWorkspace.vue'), /provideChatNav\(\{/)
   for (const file of ['overview/IntentPanel.vue', 'overview/SpendPanel.vue', 'overview/TrustPanel.vue', 'overview/LiveNow.vue']) {
     const src = read(`../../components/workspace/${file}`)
