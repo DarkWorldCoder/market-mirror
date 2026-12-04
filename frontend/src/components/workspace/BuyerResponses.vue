@@ -51,7 +51,7 @@
           <header>
             <b>{{ r.name }}</b>
             <small>{{ [r.segment, r.city || r.country].filter(Boolean).join(' · ') }}</small>
-            <span v-if="r.verdict" :class="['br-pill', r.verdict]">{{ verdictLabel[r.verdict] }}</span>
+            <Badge v-if="r.verdict" :variant="r.verdict">{{ verdictLabel[r.verdict] }}</Badge>
             <span class="br-src">{{ sourceLabel[r.source] }}<template v-if="r.detail"> · {{ r.detail }}</template></span>
           </header>
           <p class="br-text">{{ r.text }}</p>
@@ -75,6 +75,7 @@
 import { computed, ref, watch } from 'vue'
 import { MessageCircle, Search, X } from 'lucide-vue-next'
 import WorkspacePager from './WorkspacePager.vue'
+import { Badge } from '../ui/badge'
 import { SEGMENT_COLORS } from '../../workspace/geoPlace'
 import { buildResponses, filterResponses, plainLabel, summarizeResponses } from '../../workspace/responses'
 
@@ -169,8 +170,6 @@ function clear() { q.value = ''; verdict.value = ''; source.value = ''; segment.
 .br-body { min-width: 0; display: grid; gap: 4px; }
 .br-body header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
 .br-body header small, .br-src { color: var(--muted); font-size: 12px; }
-.br-pill { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
-.br-pill.yes { color: var(--yes); } .br-pill.maybe { color: var(--maybe); } .br-pill.no { color: var(--no); }
 .br-text { margin: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .br-meta { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .br-meta b { color: var(--text); font-weight: 600; }
