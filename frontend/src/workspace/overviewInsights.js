@@ -1,4 +1,5 @@
 import { plural } from './plural.js'
+import { savedStatus } from './runCard.js'
 // Pure helpers for the workspace overview panels fed by GET /api/runs/insights. No DOM, no fetch: the components
 // call these and the unit tests cover them. Every number is about simulated people; the panels say so.
 
@@ -215,11 +216,19 @@ export function decisionChartOption(runs, colors, { animate = true } = {}) {
 const BUSY = /^(running|preparing|processing|pending|queued|in_progress)$/i
 /** A saved run whose last recorded status still says it was working. Saved status is not live: it may have stopped. */
 export const isUnfinished = (run) => BUSY.test(String(run?.status || ''))
-/** Muted status text for an unfinished run, worded so it never reads as live. */
-export function unfinishedText(run) {
+/**
+ * Muted status text for an unfinished run. The same rule as the run card and run page (runCard.savedStatus): "Running
+ * now" only when the run is on this backend or its files changed recently, "Not running now" for a stale running
+ * status, and the saved status for anything else (pending, queued without a fresh write).
+ */
+export function unfinishedText(run, now = Date.now()) {
+  const saved = savedStatus(run, now)
+  if (saved.label) return saved.label
   const state = String(run?.status || '').replaceAll('_', ' ').trim().toLowerCase()
   return state ? `Last saved: ${state}` : ''
 }
+/** An unfinished run that is live by the savedStatus rule (shown under Live now, not as "didn't record a finish"). */
+export const isLiveRun = (run, now = Date.now()) => savedStatus(run, now).live
 
 /**
  * What the export button does (#712): the label says how many runs go in the file, and the file name says

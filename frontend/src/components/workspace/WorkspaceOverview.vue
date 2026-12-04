@@ -123,7 +123,7 @@ import LiveNow from './overview/LiveNow.vue'
 import { api } from '../../workspace/api.js'
 import { palette } from '../../workspace/charts.js'
 import { formatDate, formatNumber as number } from '../../workspace/format.js'
-import { decisionChartOption, decisionClass, decisionLabel, exportPlan, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
+import { decisionChartOption, decisionClass, decisionLabel, exportPlan, isLiveRun, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
 import { plural } from '../../workspace/plural.js'
 const AudienceWorldMap = defineAsyncComponent(() => import('./overview/AudienceWorldMap.vue'))
 
@@ -176,7 +176,8 @@ watch(() => runSignature(props.runs), (next, previous) => {
 })
 defineExpose({ geography })
 const finite = value => typeof value === 'number' && Number.isFinite(value)
-const activeRuns = computed(() => props.runs.filter(isUnfinished))
+// saved as running but not live by the run card's rule: they may have stopped (live ones read "Running now" in the table)
+const activeRuns = computed(() => props.runs.filter(r => isUnfinished(r) && !isLiveRun(r)))
 const knownPeople = computed(() => props.runs.filter(r => finite(r.people)))
 const totalPeople = computed(() => knownPeople.value.reduce((sum, r) => sum + r.people, 0))
 const timestamp = run => { const iso = run.updated_at ? new Date(run.updated_at).getTime() : NaN; return Number.isFinite(iso) ? iso : finite(run.mtime) ? run.mtime * 1000 : 0 }
