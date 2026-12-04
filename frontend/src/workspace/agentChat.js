@@ -104,7 +104,7 @@ export function reduceAgentEvent(state, name, data = {}) {
     Object.assign(card, { status: data.status || 'completed', duration_ms: data.duration_ms ?? card.duration_ms, error: data.error ? truncate(data.error, 800) : undefined, preview: data.preview ? truncate(data.preview, 2000) : data.result?.message ? truncate(data.result.message, 400) : card.preview })
     if (data.simulated != null) card.simulated = !!data.simulated
   } else if (name === 'artifact') {
-    state.cards.push({ type: 'artifact', ...data })
+    state.cards.push({ type: 'artifact', ...(data.kind === 'advice' ? slimAdvice(data) : data) })   // [advisor]
   } else if (name === 'approval_request') {
     state.pending = data
     state.cards.push({ type: 'approval', card: data, answered: null })
@@ -115,9 +115,24 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.status = data.status || 'complete'
     state.message = data.message || ''
     state.suggestions = data.suggestions || []
+    state.chips = Array.isArray(data.chips) ? data.chips.slice(0, 3) : []   // [advisor] follow-up chips
     if (data.status !== 'waiting') state.pending = null
   }
   return state
+}
+
+/** [advisor] An advice card without the parts the card never shows (chats live in localStorage). */
+export function slimAdvice(data) {
+  const advice = { ...(data.advice || {}) }
+  for (const key of ['sources', 'missing', 'label', 'chips']) delete advice[key]
+  const strip = (i) => {
+    if (!i || typeof i !== 'object') return i
+    const { args, ...rest } = i
+    return { ...rest, ...(i.autopilot ? { autopilot: { available: !!i.autopilot.available } } : {}) }
+  }
+  if (advice.best_next) advice.best_next = strip(advice.best_next)
+  if (Array.isArray(advice.ideas)) advice.ideas = advice.ideas.map(strip)
+  return { ...data, advice }
 }
 
 /** Mark the card a user answered, so it shows what they chose and cannot be answered twice. */

@@ -11,8 +11,10 @@
       <template v-else-if="c.type === 'artifact'">
         <AgentViewCard v-if="c.kind === 'view'" :artifact="c" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
         <ResultsCard v-else-if="c.kind === 'results'" :artifact="c" @open="(run) => emit('open-run', run)" />
+        <AdviceCard v-else-if="c.kind === 'advice'" :advice="c.advice" :busy="busy" @act="(i) => advisorAct(i, c.run)" /><!-- [advisor] -->
       </template>
     </template>
+    <SuggestionChips v-if="turn.status === 'complete' && turn.chips?.length" :chips="turn.chips" :busy="busy" @chip="(c) => advisorAct(c, c.run)" /><!-- [advisor] -->
     <LoadingSkeleton v-if="turn.status === 'working' && !turn.cards.length" class="agent-turn-skeleton" :lines="2" label="Working on your answer" />
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
       <p><CircleAlert :size="15" aria-hidden="true" />{{ turn.error.message }}</p>
@@ -31,6 +33,9 @@ import AudienceDesignCard from './AudienceDesignCard.vue'
 import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
+import AdviceCard from '../advisor/AdviceCard.vue' // [advisor]
+import SuggestionChips from '../advisor/SuggestionChips.vue' // [advisor]
+import { chipRunAction } from '../../../workspace/advisor.js' // [advisor]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)
@@ -39,6 +44,9 @@ function answeredLabel(c) {
   return props.turn.pending?.id === c.card.id ? null : 'No longer open'
 }
 function answer(payload) { emit('resume', payload) }
+// [advisor] a chip or idea that needs more words fills the message box; a complete one goes to the chat agent,
+// which shows the approval card before anything spends
+function advisorAct(item, run) { const a = chipRunAction(item, run); if (a) emit('run-action', a) }
 </script>
 <style scoped src="./agent-cards.css"></style>
 <style scoped>
