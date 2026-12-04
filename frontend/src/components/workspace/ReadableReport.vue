@@ -57,12 +57,12 @@ const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFr
 <style scoped>
 .rr { display: grid; gap: 16px; font-size: 13.5px; line-height: 1.6; min-width: 0; }
 .rr-intro { margin: 0; color: var(--muted); display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.rr-sim { font-size: 10.5px; color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; flex: none; }
+.rr-sim { font-size: var(--text-caption); color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; flex: none; }
 .rr-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
 .rr-cards article { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); min-width: 0; }
-.rr-cards span { display: block; font-size: 11.5px; color: var(--muted); }
+.rr-cards span { display: block; font-size: var(--text-caption); color: var(--muted); }
 .rr-cards strong { display: block; font-size: 20px; font-weight: 600; line-height: 1.3; margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rr-cards small { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+.rr-cards small { display: block; font-size: var(--text-caption); color: var(--muted); margin-top: 2px; }
 .rr-section h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
 .rr-section.highlight { padding: 12px 14px; border-radius: 12px; background: var(--accent-2); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
 .rr-summary { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
@@ -74,23 +74,22 @@ const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFr
 .rr-bar { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
 .rr-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .rr-bar-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; white-space: nowrap; }
-.rr-bar-value small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+.rr-bar-value small { display: block; font-weight: 400; font-size: var(--text-caption); color: var(--muted); }
 .rr-more-row { display: block !important; }
 .rr-more-row button, .rr-more { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 6px 0; min-height: 32px; font-size: 12.5px; }
 .rr-quotes { display: grid; gap: 8px; }
 .rr-quotes blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 8px; }
 .rr-quotes p { margin: 0; font-style: italic; overflow-wrap: anywhere; }
-.rr-quotes footer { margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+.rr-quotes footer { margin-top: 4px; font-size: var(--text-caption); color: var(--muted); }
 .rr-item-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .rr-item-cards article { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; }
 .rr-item-cards header { display: flex; justify-content: space-between; gap: 8px; align-items: flex-start; }
 .rr-item-cards b { font-size: 13.5px; overflow-wrap: anywhere; }
-.rr-badge { flex: none; font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
-.rr-item-cards small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.rr-badge { flex: none; font-size: var(--text-caption); border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); }
+.rr-item-cards small { display: block; color: var(--muted); font-size: var(--text-caption); margin-top: 2px; }
 .rr-item-cards p { margin: 6px 0 0; overflow-wrap: anywhere; }
 .rr-item-cards ul { margin: 6px 0 0; padding-left: 16px; font-size: 12.5px; color: var(--muted); }
 .rr-item-cards li { overflow-wrap: anywhere; }
 .rr-more { grid-column: 1 / -1; justify-self: start; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 @media (max-width: 600px) { .rr-bars li { grid-template-columns: 1fr auto; } .rr-bar { grid-column: 1 / -1; grid-row: 2; } }
 </style>

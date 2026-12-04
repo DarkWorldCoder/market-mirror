@@ -634,11 +634,9 @@ async function openDashboard() {
 .run-tabs [role='tab']:hover { color: var(--text); }
 .run-tabs [role='tab'][aria-selected='true'] { color: var(--text); font-weight: 600; }
 .run-tabs [role='tab'][aria-selected='true']::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.run-tabs [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
 
 .run-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .run-panel { padding: 22px var(--run-pad) 36px; min-width: 0; }
-.run-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .run-none { margin: 0; padding: 24px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center; }
 .run-summary { margin: 0 0 14px; max-width: 760px; font-size: 15px; line-height: 1.6; color: var(--text); }
 .run-kpis { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-width: 920px; }
@@ -650,7 +648,6 @@ async function openDashboard() {
 .run-step { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; overflow: hidden; }
 .run-step > summary, .ws-run-questions > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; font-size: 14px; font-weight: 600; list-style: none; cursor: pointer; }
 .run-step > summary::-webkit-details-marker, .ws-run-questions > summary::-webkit-details-marker { display: none; }
-.run-step > summary:focus-visible, .ws-run-questions > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; }
 .run-step-chevron { flex-shrink: 0; color: var(--muted); transition: transform .15s; }
 details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 .run-step-body { padding: 0 16px 16px; }
@@ -673,7 +670,6 @@ details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 .run-toggle { display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
 .run-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
 .run-toggle button[aria-pressed='true'] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
-.run-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .run-panel :deep(.persona-viewport) { height: clamp(330px, 55vh, 600px); }
 
 @media (max-width: 760px) {
@@ -692,4 +688,8 @@ details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 }
 @media (pointer: coarse) { .run-step > summary, .ws-run-questions > summary { min-height: 52px; } }
 @media (prefers-reduced-motion: reduce) { .run-step-chevron { transition: none; } }
+/* the shared ring, drawn inside where the tab row and cards clip their edges */
+.run-tabs [role='tab']:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.run-panel:focus-visible { outline-offset: -2px; }
+.run-step > summary:focus-visible, .ws-run-questions > summary:focus-visible { outline-offset: -2px; border-radius: 12px; }
 </style>

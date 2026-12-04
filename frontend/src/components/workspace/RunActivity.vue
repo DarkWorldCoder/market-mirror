@@ -156,7 +156,7 @@ const activeGroups = computed(() => {
 .ra-analysts { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
 .ra-analyst { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; display: grid; gap: 8px; align-content: start; }
 .ra-analyst header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13px; }
-.ra-pill { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
+.ra-pill { font-size: var(--text-caption); font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
 .ra-pill.yes { color: var(--yes); } .ra-pill.maybe { color: var(--maybe); } .ra-pill.no { color: var(--no); }
 .ra-conf { margin-left: auto; font-size: 12px; color: var(--muted); }
 .ra-headline { margin: 0; font-size: 13px; line-height: 1.5; }
@@ -173,14 +173,13 @@ const activeGroups = computed(() => {
 .ra-people li { display: grid; grid-template-columns: minmax(90px, 240px) minmax(0, 1fr) 40px; gap: 10px; align-items: center; font-size: 12.5px; }
 .ra-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ra-name-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.ra-kind { flex-shrink: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; color: var(--muted); }
+.ra-kind { flex-shrink: 0; padding: 0 6px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--text-caption); color: var(--muted); }
 .ra-stack { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--line); }
 .ra-stack i { display: block; height: 100%; }
 .ra-n { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
 .ra-key { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); }
 .ra-key li { display: inline-flex; align-items: center; gap: 5px; }
 .ra-key i { width: 9px; height: 9px; border-radius: 3px; }
-.ra summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) { .ra-people li { grid-template-columns: 120px minmax(0, 1fr) 34px; } .ra-card { padding: 12px; } }
 .ra-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .ra-title-row h3 { flex: 1; min-width: 0; }

@@ -359,9 +359,9 @@ async function save() {
 .run-chat-card > .ws-skeleton, .run-chat-card > .rcc-error { padding: 18px; }
 .rcc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 0; }
 .rcc-title { min-width: 0; }
-.rcc-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550; color: var(--muted); }
+.rcc-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
 .rcc-title h3 { margin: 4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.1px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.rcc-verdict { flex-shrink: 0; margin-top: 2px; font-size: 11.5px; font-weight: 550; line-height: 1.7; padding: 1px 10px; white-space: nowrap; }
+.rcc-verdict { flex-shrink: 0; margin-top: 2px; font-size: var(--text-caption); font-weight: 550; line-height: 1.7; padding: 1px 10px; white-space: nowrap; }
 .rcc-verdict b { font-weight: 700; }
 .rcc-verdict-badge { padding: 0; line-height: 1; }
 .rcc-summary { margin: 8px 18px 0; font-size: 13px; line-height: 1.6; color: var(--text); }
@@ -369,7 +369,7 @@ async function save() {
 .rcc-numbers li { display: grid; gap: 1px; padding: 9px 12px; border-radius: 11px; background: var(--panel-2); min-width: 0; }
 .rcc-numbers b { font-size: 17px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rcc-numbers span { font-size: 12px; color: var(--text); }
-.rcc-numbers small { font-size: 11px; color: var(--warm); }
+.rcc-numbers small { font-size: var(--text-caption); color: var(--warm); }
 /* line tabs, the same look as the run page; the first tab's text lines up with the title above */
 .rcc-tabs { display: flex; flex-wrap: nowrap; gap: 20px; margin-top: 14px; padding: 0 18px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .rcc-tabs::-webkit-scrollbar { display: none; }
@@ -377,11 +377,9 @@ async function save() {
 .rcc-tabs [role='tab']:hover { color: var(--text); }
 .rcc-tabs [role='tab'][aria-selected='true'] { color: var(--text); font-weight: 600; }
 .rcc-tabs [role='tab'][aria-selected='true']::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.rcc-tabs [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
-.rcc-kicker code { font-size: 11px; color: var(--muted); }
+.rcc-kicker code { font-size: var(--text-caption); color: var(--muted); }
 .rcc-inline-error { margin: 10px 18px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); }
 .rcc-panel { padding: 16px 18px; min-width: 0; max-height: 640px; overflow: auto; overscroll-behavior: contain; }
-.rcc-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .rcc-panel :deep(.report-browser) { margin-top: 12px; }
 .rcc-audience { margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; }
 .rcc-panel :deep(.social-feed-platform), .rcc-panel :deep(.social-feed-card) { padding: 0; }
@@ -390,7 +388,7 @@ async function save() {
 .rcc-link:hover { text-decoration: underline; }
 .rcc-empty { margin: 0; padding: 18px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 12.5px; line-height: 1.6; text-align: center; }
 .rcc-error { margin: 0; font-size: 12.5px; color: var(--text); }
-.rcc-note { margin: 12px 0 0; font-size: 11px; line-height: 1.6; color: var(--muted); }
+.rcc-note { margin: 12px 0 0; font-size: var(--text-caption); line-height: 1.6; color: var(--muted); }
 .rcc-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 18px 0; border-top: 1px solid var(--line); }
 .rcc-actions > button, .rcc-actions > a { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
 .rcc-actions > button:hover:not(:disabled), .rcc-actions > a:hover { background: var(--panel-2); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
@@ -398,7 +396,7 @@ async function save() {
 .rcc-actions svg { color: var(--muted); flex-shrink: 0; }
 .rcc-foot { padding: 0 18px 14px; margin-top: 8px; }
 :global(.rcc-compare-menu.ws-overlay) { width: 300px !important; max-width: calc(100vw - 32px); padding: 6px !important; background: var(--panel) !important; color: var(--text) !important; border-color: var(--line) !important; border-radius: 12px !important; }
-:global(.rcc-compare-menu > p) { margin: 4px 8px 6px; font-size: 11px; color: var(--muted); }
+:global(.rcc-compare-menu > p) { margin: 4px 8px 6px; font-size: var(--text-caption); color: var(--muted); }
 :global(.rcc-compare-menu > button > span:has(svg)) { display: inline-flex; align-items: center; gap: 8px; }
 :global(.rcc-compare-menu > button:disabled) { opacity: .5; cursor: not-allowed; }
 :global(.rcc-compare-menu > button) { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
@@ -420,4 +418,7 @@ async function save() {
 }
 .rcc-actions { padding-bottom: 14px; }
 .rcc-empty-row { display: flex; align-items: center; gap: 6px; }
+/* the shared ring, drawn inside where the tab row clips its edges */
+.rcc-tabs [role='tab']:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.rcc-panel:focus-visible { outline-offset: -2px; }
 </style>

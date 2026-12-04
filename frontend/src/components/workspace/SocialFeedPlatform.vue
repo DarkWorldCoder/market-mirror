@@ -162,7 +162,6 @@ const fmt = value => new Intl.NumberFormat().format(value)
 .sf-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); color: var(--text) !important; font-size: 13px !important; }
 .sf-alert span { flex: 1 1 200px; }
 .sf-retry { min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; cursor: pointer; }
-.sf-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sf-none { margin: 0; padding: 24px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center; }
 .sf-count { margin: 0; padding: 4px 0; font-size: 12px; color: var(--muted); }
 .social-rounds { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
@@ -179,16 +178,14 @@ const fmt = value => new Intl.NumberFormat().format(value)
 .social-feed-search { display: flex; align-items: center; flex: 1 1 240px; min-width: 0; gap: 8px; padding: 0 12px; color: var(--muted); }
 .social-feed-search:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
 .social-feed-search input { flex: 1; align-self: stretch; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 13px; }
-.social-feed-controls select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .social-posts { display: grid; gap: 12px; min-width: 0; }
 .social-posts :deep(.ws-result-pager) { padding: 0; }
 .sf-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .sf-head p, .sf-note { margin: 0; font-size: 12.5px; color: var(--muted); max-width: 60ch; }
 .sf-mode { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
 .sf-mode button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; border: 0; background: none; border-radius: 7px; padding: 0 12px; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; }
-.sf-mode button span { font-size: 11.5px; }
+.sf-mode button span { font-size: var(--text-caption); }
 .sf-mode button[aria-pressed='true'] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
-.sf-mode button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) {
   .social-feed-search, .social-feed-controls select { min-height: 44px; }
   .social-feed-search { flex-basis: 100%; }

@@ -205,7 +205,7 @@ const intentCharts = computed(() => {
 .compare-verdict { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 14px; line-height: 1.55; color: var(--text); }
 .compare-verdict > svg { flex: none; margin-top: 3px; color: var(--accent); }
 .compare-verdict > span { flex: 1; min-width: 0; }
-.compare-verdict small, .compare-table thead small { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+.compare-verdict small, .compare-table thead small { font-size: var(--text-caption); font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
 .compare-table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
 .compare-table-wrap :deep(.compare-table) { width: 100%; border-collapse: collapse; table-layout: fixed; line-height: 1.5; }
 .compare-row:hover { background: none; }
@@ -219,7 +219,7 @@ const intentCharts = computed(() => {
 .compare-table tr.section th { padding: 7px 14px; background: var(--panel-2); font-size: 12px; font-weight: 650; color: var(--text); }
 .compare-table tbody th[scope='row'] { font-weight: 400; color: var(--muted); }
 .compare-table td.lead { font-weight: 650; }
-.compare-higher { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
+.compare-higher { display: inline-block; margin-left: 6px; font-size: var(--text-caption); font-weight: 500; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
 .compare-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 .compare-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 .compare-chart { margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--panel); min-width: 0; }
@@ -235,7 +235,6 @@ const intentCharts = computed(() => {
 .compare-alert p { margin-top: 3px; font-size: 12px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
 .compare-alert > button { flex-shrink: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 1100px) { .compare { padding: 26px 24px 32px; } }
 @media (max-width: 760px) {
   .compare { padding: 24px 16px 32px; }

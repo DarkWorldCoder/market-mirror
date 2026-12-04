@@ -38,6 +38,6 @@ const lag = computed(() => rows.value.find((r) => r.summary?.lag_note)?.summary.
 .ws-brain h3 { margin: 0 0 4px; }
 .ws-brain h4 { margin: 0 0 6px; font-size: 13px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .ws-brain-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; margin: 10px 0; }
-.ws-brain .pill { font-size: 11px; font-weight: 500; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+.ws-brain .pill { font-size: var(--text-caption); font-weight: 500; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .ws-brain-title-row { display: flex; align-items: center; gap: 6px; }
 </style>

@@ -175,6 +175,5 @@ function clear() { q.value = ''; verdict.value = ''; source.value = ''; segment.
 .br-meta b { color: var(--text); font-weight: 600; }
 .br-ask { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin: 0 0 -4px -6px; border: 0; border-radius: 8px; background: none; padding: 0 6px; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .br-ask:hover { text-decoration: underline; }
-.br button:focus-visible, .br select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (max-width: 600px) { .br-chips button, .br-reasons button, .br-tools select { min-height: 40px; } .br-search { height: 44px; flex-basis: 100%; } .br-ask { min-height: 40px; } .br-item { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 12px; } .br-avatar { width: 28px; height: 28px; font-size: 11px; } }
+@media (max-width: 600px) { .br-chips button, .br-reasons button, .br-tools select { min-height: 40px; } .br-search { height: 44px; flex-basis: 100%; } .br-ask { min-height: 40px; } .br-item { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 12px; } .br-avatar { width: 28px; height: 28px; font-size: var(--text-caption); } }
 </style>
