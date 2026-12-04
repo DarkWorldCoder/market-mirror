@@ -62,6 +62,11 @@ test('called X', () => {
   assert.equal(f.country, 'India')
   assert.equal(f.region, 'Bengaluru')
   assert.equal(f.audience, 'Office workers')
+  assert.equal(extractFields("it's called Kitab Club").name, 'Kitab Club')
+  // a mascot's name is not the product's name
+  const mascot = extractFields('the mascot is a purple fox called Zip')
+  assert.equal(mascot.name, undefined)
+  assert.ok(mascot.unplaced.includes('Zip'))
 })
 
 test('rupees with lakh, and an ad budget is kept apart from the spend limit', () => {

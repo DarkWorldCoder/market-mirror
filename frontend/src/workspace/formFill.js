@@ -414,7 +414,10 @@ export function extractFields(input) {
   const stops = '(?=\\s*(?:[,;.\\n!?]|$|\\s(?:link|url|at https?|test(?:ing)?|compare|budget|called|named|with \\d)\\b))'
   if (!out.name) {
     const called = /\b(?:called|named)\s+["“']?([\p{Lu}0-9][\p{L}\p{N}&'.+-]*(?:\s+[\p{Lu}0-9][\p{L}\p{N}&'.+-]*){0,3})/u.exec(text)
-    if (called && free(called.index, called[0].length)) { out.name = clean(called[1].replace(/["”']$/, '')); use(called.index, called[0].length) }
+    // only a product's name: "a meal kit called X", "it's called X"; never "a mascot called X"
+    const subject = called ? text.slice(Math.max(0, called.index - 40), called.index).toLowerCase() : ''
+    const product = /\b(?:app|apps|product|brand|company|startup|service|tool|platform|shop|store|kit|course|game|business|site|website|newsletter|drink|snack|it(?:'s| is)?|we(?:'re| are)?|i(?:'m| am)? (?:building|selling|launching)|subscription|box|label|line|range|studio|agency|clinic|gym|cafe|café|restaurant)\s*$/
+    if (called && free(called.index, called[0].length) && product.test(subject.replace(/\s+(?:is|was)\s*$/, ''))) { out.name = clean(called[1].replace(/["”']$/, '')); use(called.index, called[0].length) }
   }
   const pronoun = /^(?:it|this|that|we|our|my|they|he|she|there|here|i)$/i
   const isA = new RegExp(`(?:^|[.!?\\n]\\s*)([\\p{Lu}][\\p{L}\\p{N}&'+-]*(?:\\s+[\\p{Lu}][\\p{L}\\p{N}&'+-]*){0,2})\\s+(?:is|are)\\s+((?:an?|the)\\s+[^,;.\\n!?]+?)${stops}`, 'u')
@@ -486,7 +489,7 @@ export function blankIdea(i) { return { id: ideaId(i), label: `Version ${LETTERS
  * Returns { form, changed: [field keys], dropped: number of ideas over the limit }.
  */
 export function applyFill(form, found, { setRecipe = true } = {}) {
-  const next = structuredClone(form)
+  const next = JSON.parse(JSON.stringify(form))  // plain copy: the form may be a Vue proxy
   next.auto = { language: true, currency: true, ...(form.auto || {}) }
   const changed = new Set()
   const set = (key, value) => { if (value === undefined || value === null || value === '') return; if (next[key] !== value) { next[key] = value; changed.add(key) } }
