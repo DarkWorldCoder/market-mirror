@@ -16,12 +16,9 @@
     </div>
     <template v-else>
     <div v-if="error" class="ms-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><Button variant="ghost" size="sm" @click="error = ''">Dismiss</Button></div>
-    <div v-if="!connectors.length" class="mm-empty ms-empty">
-      <Plug aria-hidden="true" />
-      <b>No MCP servers yet</b>
-      <span>Add one by pasting its https address, or start from a preset.</span>
+    <FxEmptyState v-if="!connectors.length" class="ms-empty" :icon="Plug" :heading-level="3" compact title="No MCP servers yet" description="Add one by pasting its https address, or start from a preset.">
       <span class="ms-empty-actions"><Button variant="outline" size="sm" @click="openAdd('Meta Ads')"><BrandIcon brand="meta" :size="15" />Meta Ads</Button><Button variant="outline" size="sm" @click="openAdd('Google Analytics')"><BrandIcon brand="googleanalytics" :size="15" />Google Analytics</Button></span>
-    </div>
+    </FxEmptyState>
     <div v-else class="mm-conn-list">
       <article v-for="c in connectors" :key="c.id" class="mm-conn-card" :aria-labelledby="`mcp-${c.id}-name`">
         <div class="mm-conn-card-top">
@@ -88,6 +85,7 @@ import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import BrandIcon from '../BrandIcon.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import FxEmptyState from '../fx/FxEmptyState.vue'
 import { api } from '../../workspace/api.js'
 import { connectorStatus, relativeTime, tokenMoveError, toolHint, transportLabel, validateServerDraft } from '../../workspace/connections.js'
 
@@ -234,10 +232,7 @@ defineExpose({ openAdd, load, connectors })
 .ms-alert > svg { color: var(--no); flex-shrink: 0; }
 .ms-alert > span { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
 .ms-alert-tight { margin: 0; }
-.ms-empty { display: grid; justify-items: center; gap: 4px; }
-.ms-empty svg { margin-bottom: 4px; }
-.ms-empty b { margin-bottom: 0; }
-.ms-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+.ms-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 /* Card actions on a phone: the switch gets its own row, the buttons share the next one. */
 @media (max-width: 560px) {
