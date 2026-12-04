@@ -100,7 +100,7 @@ def session_state():
             return jsonify(success=True, data=_payload(conn, row))
         first = repo.count_people(conn) == 0
     return jsonify(success=True, data={"mode": "accounts", "account": None, "signups": auth.signup_policy(),
-                                       "first_account": first})
+                                       "first_account": first, "bootstrap_required": first and auth.bootstrap_needed()})
 
 
 @accounts_bp.post("/api/auth/signup")
@@ -127,6 +127,11 @@ def signup():
         if not first and not (policy == "open" or (policy == "invite" and invite)):
             return jsonify(success=False, error="Sign-up needs an invitation from a workspace owner.",
                            code="invite_required"), 403
+        bootstrapping = first and not invite and auth.bootstrap_needed()
+        if bootstrapping and not auth.bootstrap_matches(value.get("bootstrap_token")):
+            return jsonify(success=False, error="The first account needs the setup code from the server "
+                           "(MM_BOOTSTRAP_TOKEN, or the bootstrap.token file named in the server log).",
+                           code="bootstrap_required"), 403
         if invite and invite["email"] and invite["email"] != email:
             return jsonify(success=False, error="This invitation is for another email address."), 403
         user = repo.create_user(conn, email, name, password_hash)
@@ -137,6 +142,8 @@ def signup():
                                     "Workspace name")
             chosen = repo.create_workspace(conn, label, user["id"])["id"]
         repo.touch_login(conn, user["id"])
+        if first:
+            auth.consume_bootstrap()                  # the code works once
         return _signed_in_response(conn, user, chosen, 201)
 
 
@@ -192,10 +199,20 @@ def change_password():
     value = _body()
     with get_db().transaction() as conn:
         user = repo.user_by_id(conn, row["user_id"])
+        # the sign-in limits apply: a stolen session cookie must not allow unlimited password guesses
+        if auth.too_many(conn, user["email"]):
+            repo.delete_session(conn, request.cookies.get(auth.COOKIE, ""))   # and that session ends
+            response = jsonify(success=False, error="Too many attempts. Sign in again in 15 minutes.")
+            response.delete_cookie(auth.COOKIE, path="/", samesite="Lax", secure=auth.secure_cookies(), httponly=True)
+            return response, 429
+        repo.record_attempt(conn, auth.client_key(), "auth")
     if not auth.verify_password(user["password_hash"], value.get("current_password"))[0]:
+        with get_db().transaction() as conn:
+            repo.record_attempt(conn, "email:" + user["email"], "login_failure")
         return jsonify(success=False, error="Your current password is wrong."), 403
     new_hash = auth.hash_password(value.get("new_password"))
     with get_db().transaction() as conn:
+        repo.clear_attempts(conn, "email:" + user["email"], "login_failure")
         repo.set_password(conn, user["id"], new_hash)     # signs out every other browser too
         return _signed_in_response(conn, user, row["workspace_id"])
 

@@ -2,7 +2,7 @@
 // Team mode (MM_ACCOUNTS=on on the server): a session cookie, a CSRF token for writes and the chosen workspace.
 import { computed, ref } from 'vue'
 
-const empty = { mode: 'unknown', account: null, workspace: null, workspaces: [], csrf: '', signups: 'closed', first_account: false }
+const empty = { mode: 'unknown', account: null, workspace: null, workspaces: [], csrf: '', signups: 'closed', first_account: false, bootstrap_required: false }
 export const account = ref({ ...empty })
 // Set only when the server ends a session; a normal sign-out leaves it false.
 export const sessionEnded = ref(false)

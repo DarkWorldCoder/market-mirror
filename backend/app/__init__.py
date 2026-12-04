@@ -128,6 +128,8 @@ def create_app(config_class=Config):
     app.register_blueprint(workspace_data_bp)
     from .api.jobs import jobs_bp
     app.register_blueprint(jobs_bp)
+    from .api.abtest import abtest_bp
+    app.register_blueprint(abtest_bp)
 
     # Team mode fails at start, not at the first sign-in, when its password hasher or database is missing.
     from . import auth
@@ -135,6 +137,7 @@ def create_app(config_class=Config):
         auth._hasher()
         from .db import get_db
         get_db()
+        auth.prepare_bootstrap()      # the first owner needs a one-time code (see docs/ACCOUNTS.md)
     
     # 健康检查
     @app.route('/health')

@@ -753,6 +753,22 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
         parts.append(f'<div class="card"><h3>What drives the choice (conjoint, {cj.get("answered")} people, '
                      f'none chosen {pct(cj.get("none_share"))})</h3>' + ui.table(["Attribute", "Importance"], imp, sortable=True)
                      + wtp_txt + f'<details class="tv"><summary>Part-worths</summary>{ui.table(["Attribute", "Level", "Part-worth"], pw)}</details></div>')
+    cc = bundle.get("calibration_conjoint") if isinstance(bundle.get("calibration_conjoint"), dict) else None
+    if cj and cc and cc.get("part_worths"):
+        f2 = lambda v: "–" if ui.num(v) is None else f"{float(v):+.2f}"
+        rows = [[a, lv, f2(v.get("simulated")), f2(v.get("estimate")),
+                 "reference" if v.get("reference") else f'{f2(v["ci"][0])} to {f2(v["ci"][1])}',
+                 "–" if not v.get("real_only_ci") else f'{f2(v["real_only_ci"][0])} to {f2(v["real_only_ci"][1])}']
+                for a, lvs in cc["part_worths"].items() for lv, v in lvs.items()]
+        pr = cc.get("price") or {}
+        price_txt = (f'<p class="small">Price sensitivity ({_e(pr.get("attribute"))}): {pr["utility_per_unit"]:+.4f} utility per unit, '
+                     f'95% interval {pr["ci"][0]:+.4f} to {pr["ci"][1]:+.4f}'
+                     + (" (falls with price)." if pr.get("falls_with_price") else " (not clearly falling with price).") + "</p>"
+                     if pr.get("ci") else "")
+        parts.append(f'<div class="card"><h3>Calibrated with {cc.get("n_real")} real choices (PPI++)</h3>'
+                     f'<p class="small">{_e(cc.get("reading") or "")}</p>'
+                     + ui.table(["Attribute", "Level", "Simulated", "Calibrated", "95% interval", "Real only"], rows)
+                     + price_txt + f'<p class="small">{_e(cc.get("label") or "")}</p></div>')
     if gg and gg.get("curve"):
         rows = [[r["price"], r.get("n"), pct(r.get("share_buy")), r.get("revenue_index") if r.get("revenue_index") is not None else "–"]
                 for r in gg["curve"]]
@@ -838,6 +854,67 @@ def _allocation_html(alloc: Any) -> str:
             + (f'<p class="small">{_e(alloc.get("reading"))}</p>' if alloc.get("reading") else "") + table
             + '<p class="muted small">Planned from today\'s answers: more go where the simulated panel predicts least, and '
               'segments with fewer than 10 real answers are topped up first. A plan, not a guarantee.</p>')
+
+
+def track_record_section(sc: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, str]]:
+    """'Track record': scorecard.json next to the dashboard (built by `mirofish.py scorecard`). Earlier simulated
+    results against real ones, with n on every rate and "too few to judge" where n is small."""
+    if not isinstance(sc, dict) or not isinstance(sc.get("types"), dict):
+        return None
+    m = sc.get("misses") if isinstance(sc.get("misses"), dict) else None
+    tiles = [("Comparisons", sc.get("n_comparisons", 0), f'{sc.get("n_runs", 0)} runs, {sc.get("preregistered", 0)} locked first'),
+             ("Misses", f'{m["k"]} of {m["n"]}' if m else "–", "kept in the record")]
+    rows = []
+    for t in sc["types"].values():
+        if not isinstance(t, dict):
+            continue
+        w = t.get("winner_hit") if isinstance(t.get("winner_hit"), dict) else None
+        err = t.get("median_abs_error_points")
+        rows.append([t.get("label"), t.get("n"),
+                     (f'{w["k"]} of {w["n"]} ({w["lo"]:g}–{w["hi"]:g}%)' if w else "–") if t.get("judged") else t.get("reading"),
+                     err if t.get("judged") and err is not None else "–"])
+    bias = [b.get("reading") for b in (sc.get("bias") or {}).values() if isinstance(b, dict) and b.get("reading")]
+    body = ('<div class="kpis">' + "".join(ui.kpi(v, k, hint=h) for k, v, h in tiles) + "</div>"
+            + ui.table(["Test type", "Comparisons", "Simulated winner = real winner (95%)", "Median error, points"], rows,
+                       sortable=False)
+            + "".join(f'<p class="small">{_e(x)}</p>' for x in bias)
+            + "".join(f'<p class="muted small">{_e(x)}</p>' for x in (sc.get("cannot_show") or [])[:3])
+            + f'<p class="muted small">Scorecard made {_e(str(sc.get("made_at") or "")[:10])}.</p>')
+    head = ui.section_head("Track record", "How earlier simulated results compared with real ones, misses included. "
+                           "It covers earlier runs only.")
+    return ("track-record", "Track record", head + body)
+
+
+def norms_section(pos: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str, str]]:
+    """'Category norms': norms_position.json in the run (built by `mirofish.py norms show`). Each simulated score
+    with a percentile badge among earlier runs' simulated scores, its n, and real norms beside it for reference."""
+    if not isinstance(pos, dict) or not isinstance(pos.get("rows"), list) or not pos["rows"]:
+        return None
+    rows = []
+    for r in pos["rows"]:
+        if not isinstance(r, dict):
+            continue
+        unit = r.get("unit") or ""
+        val = f'{r.get("value"):g}{unit}' if isinstance(r.get("value"), (int, float)) else "–"
+        if r.get("shown") and isinstance(r.get("percentile"), (int, float)):
+            p = r["percentile"]
+            cls = "pos" if p >= 75 else "neg" if p <= 25 else "neutral"
+            badge = ui.Raw(ui.pill(f"{int(round(p))}th percentile", cls) + f' <span class="muted small">n={r.get("n")}, '
+                           f'{_e(r.get("group") or "")}</span>')
+        else:
+            badge = r.get("note") or "No norm yet"
+        rn = r.get("real_norm") if isinstance(r.get("real_norm"), dict) else None
+        real = f'median {rn["median"]:g}{unit}, n={rn["n"]}' if rn else "–"
+        plat = r.get("platform")
+        rows.append([r.get("label"), ui.PLATFORM_LABEL.get(plat, "All" if plat in ("*", None) else str(plat)), val,
+                     badge, real])
+    body = (ui.table(["Score (simulated)", "Platform", "This run", "Among earlier runs (simulated)",
+                      "Real norm (reference)"], rows, sortable=False)
+            + f'<p class="muted small">{_e(pos.get("label") or "")} A norm needs at least {pos.get("min_runs", 5)} '
+              'earlier runs.</p>')
+    head = ui.section_head("Category norms", "Where this run's simulated scores sit among earlier simulated runs of the "
+                           "same category, platform and market.")
+    return ("category-norms", "Category norms", head + body)
 
 
 def calibration_section(cal: Optional[Dict[str, Any]], insight: Optional[str] = None) -> Optional[Tuple[str, str, str]]:

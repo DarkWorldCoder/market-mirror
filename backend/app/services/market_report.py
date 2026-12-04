@@ -17,6 +17,8 @@ from typing import Any, Dict, List, Optional
 
 from ..utils.logger import get_logger
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
+from .guardrail_rule import apply as apply_guardrail_rule
+from .guardrail_rule import cap_report
 from .persona_planner import parse_json_block
 
 logger = get_logger('mirofish.market_report')
@@ -81,7 +83,8 @@ def compact_material(bundle: Dict[str, Any]) -> Dict[str, Any]:
     """A fact sheet small enough for one call (~8-10k tokens)."""
     summary = bundle.get("summary") or {}
     mk = summary.get("marketing") or {}
-    decision = summary.get("decision") or {}
+    # a real A/B test held by a guardrail is never a go, whether or not the dashboard was exported after it
+    decision = apply_guardrail_rule(summary.get("decision") or {}, bundle.get("abtest")) or {}
     project = bundle.get("project") or {}
     cfg = bundle.get("config") or {}
     index = [r for r in cfg.get("persona_index") or [] if r.get("kind") == "persona"]
@@ -159,7 +162,8 @@ def compact_material(bundle: Dict[str, Any]) -> Dict[str, Any]:
             social.setdefault("herding", {})["probe"] = {"verdict": probe["verdict"], "reading": probe.get("reading")}
     return {
         "brand": _brand_name(bundle), "question": (project.get("simulation_requirement") or summary.get("simulation_requirement") or "")[:1200],
-        "decision": {k: decision.get(k) for k in ("decision", "confidence", "summary", "signals", "fixes") if decision.get(k) is not None},
+        "decision": {k: decision.get(k) for k in ("decision", "confidence", "summary", "signals", "fixes", "guardrail_hold")
+                     if decision.get(k) is not None},
         "verdicts": mk.get("verdicts") or [], "who": who, "people_total": len(index),
         "offer": survey.get("offer"), "goal": survey.get("goal"), "split_test": mk.get("split_test"), "currency": survey.get("currency"),
         "survey": {"answered": mk.get("answered"), "would_convert_pct": _n(o.get("convert_yes")), "maybe_pct": _n(o.get("convert_maybe")),
@@ -431,6 +435,7 @@ def generate(client, model: str, material: Dict[str, Any], brand: Optional[str] 
     if sections is None:
         number_guard = []
         sections = fallback_sections(material)
+    cap_report(sections, material)        # a real guardrail hold is never reported as go
     md = render_markdown(sections, material)
     logger.info("Number guard removed %d sentence(s) or table cell(s)", len(number_guard))
     return {"sections": sections, "action_plan": sections.get("action_plan") or {}, "markdown": md,

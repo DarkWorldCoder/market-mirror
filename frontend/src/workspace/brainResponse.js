@@ -6,6 +6,9 @@ export const BRAIN_LABEL = "Predicted for an average viewer by Meta's TRIBE v2 r
 
 const GROUPS = [['visual', 0], ['hearing', 1], ['language', 2], ['cortex', null]]
 
+// One line pattern per group, so the lines can be told apart without colour too.
+const DASH = { visual: 'solid', hearing: 'dotted', language: 'dashed', cortex: [6, 3, 1, 3] }
+
 export function clock(s) {
   const v = Math.max(0, Math.round(Number(s) || 0))
   return `${Math.floor(v / 60)}:${String(v % 60).padStart(2, '0')}`
@@ -40,7 +43,7 @@ export function brainOption(summary) {
     showSymbol: false,
     smooth: false,
     data: seconds.map((t, i) => [t, groups[key].z[i]]),
-    lineStyle: { width: slot === null ? 1.2 : 2, type: slot === null ? 'dashed' : 'solid', color: slot === null ? p.muted : p.series[slot] },
+    lineStyle: { width: slot === null ? 1.2 : 2, type: DASH[key], color: slot === null ? p.muted : p.series[slot] },
     itemStyle: { color: slot === null ? p.muted : p.series[slot] }
   }))
   if (seconds.length < 2 || !series.length) return null

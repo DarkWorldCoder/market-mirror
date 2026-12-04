@@ -47,7 +47,7 @@ Or copy `plugin/skills/mirofish/` into `~/.claude/skills/`. The skill needs a sh
 - **CLI**: `python backend/claude_cli/mirofish.py run --seed brief.md --requirement "What happens if ...?" --max-rounds 5` runs the whole pipeline: ontology, graph, agents, simulation, report. Each step is also a subcommand: `upload`, `build-graph`, `create-sim`, `prepare`, `start`, `status`, `report`, `chat`, `interview`, `list`, `export`. Output is JSON.
 - **Dashboard**: `mirofish.py export --simulation sim_x --out dashboard.html` writes one self-contained HTML file with no JavaScript dependencies and light/dark support. It contains the knowledge graph, agent personas, the activity timeline, top posts and the rendered report, and can be shared or published as-is.
 
-See [CLAUDE.md](./CLAUDE.md) for the full agent operating guide and cost tips.
+See [CLAUDE.md](../CLAUDE.md) for the full agent operating guide and cost tips.
 
 ## ⚡ Overview
 
@@ -221,8 +221,8 @@ MiroFish's simulation engine is powered by **[OASIS (Open Agent Social Interacti
 
 <a href="https://github.com/666ghj/MiroFish">
  <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="static/image/star-history-dark.svg" />
-   <source media="(prefers-color-scheme: light)" srcset="static/image/star-history-light.svg" />
-   <img alt="666ghj/MiroFish Star History Chart" src="static/image/star-history-light.svg" />
+   <source media="(prefers-color-scheme: dark)" srcset="../static/image/star-history-dark.svg" />
+   <source media="(prefers-color-scheme: light)" srcset="../static/image/star-history-light.svg" />
+   <img alt="666ghj/MiroFish Star History Chart" src="../static/image/star-history-light.svg" />
  </picture>
 </a>

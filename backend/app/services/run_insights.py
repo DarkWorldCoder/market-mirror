@@ -18,7 +18,7 @@ import threading
 from collections import Counter, defaultdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$")
 MAX_JSON = 25 * 1024 * 1024
@@ -328,7 +328,8 @@ def _cached(path: Path) -> Optional[Dict[str, Any]]:
 
 # ---------------------------------------------------------------- forecast ledger
 
-def _ledger(root: Path, run_locks: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+def _ledger(root: Path, run_locks: Iterable[Dict[str, Any]],
+            allowed: Optional[Callable[[str], bool]] = None) -> Dict[str, Any]:
     entries: List[Dict[str, Any]] = []
     path = root / "forecast_ledger.jsonl"
     try:
@@ -339,7 +340,8 @@ def _ledger(root: Path, run_locks: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
                         e = json.loads(line)
                     except ValueError:
                         continue
-                    if isinstance(e, dict) and isinstance(e.get("sha256"), str):
+                    if isinstance(e, dict) and isinstance(e.get("sha256"), str) and \
+                            (allowed is None or (isinstance(e.get("run"), str) and allowed(e["run"]))):
                         entries.append(e)
     except OSError:
         pass
@@ -381,14 +383,20 @@ def _ledger(root: Path, run_locks: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
 
 # ---------------------------------------------------------------- aggregate
 
-def collect(root: Path, now: Optional[float] = None) -> Dict[str, Any]:
+def collect(root: Path, now: Optional[float] = None, allowed: Optional[Callable[[str], bool]] = None) -> Dict[str, Any]:
+    """The aggregate over the runs `allowed(name)` accepts (every run when None), and only their forecast ledger
+    rows. Per-run digests are shared across callers; the aggregate is built per call, so one workspace never sees
+    another's runs."""
     now = datetime.now().timestamp() if now is None else now
-    runs = [d for d in (_cached(p) for p in _run_dirs(root)) if d]
-    runs.sort(key=lambda r: (r.get("at") or r.get("date") or "", r["name"]), reverse=True)
+    dirs = _run_dirs(root)
     with _lock:                                        # forget runs that were deleted
-        live = {str(root / r["name"]) for r in runs}
+        live = {str(p) for p in dirs}
         for key in [k for k in _cache if k.startswith(str(root)) and k not in live]:
             _cache.pop(key, None)
+    if allowed is not None:
+        dirs = [p for p in dirs if allowed(p.name)]
+    runs = [d for d in (_cached(p) for p in dirs) if d]
+    runs.sort(key=lambda r: (r.get("at") or r.get("date") or "", r["name"]), reverse=True)
 
     activity: Dict[str, List[str]] = defaultdict(list)
     decisions = Counter({"go": 0, "iterate": 0, "no_go": 0, "unrecorded": 0})
@@ -488,6 +496,6 @@ def collect(root: Path, now: Optional[float] = None) -> Dict[str, Any]:
                   "grades": dict(Counter(t["grade"] for t in graded))},
         "spend": {"runs": spend_rows, "total_usd": round(sum(s["spent_usd"] for s in spend_rows), 4),
                   "estimate": True},
-        "forecasts": _ledger(root, (r.get("lock") for r in runs)),
+        "forecasts": _ledger(root, (r.get("lock") for r in runs), allowed),
         "running": running,
     }

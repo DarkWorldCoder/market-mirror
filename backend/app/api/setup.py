@@ -11,7 +11,6 @@ it, so it cannot change keys or start processes. Keys are written to .env (owner
 from __future__ import annotations
 
 import hmac
-import ipaddress
 import json
 import os
 import secrets
@@ -71,10 +70,10 @@ SETUP_TOKEN = _token()
 
 
 def _loopback() -> bool:
-    try:
-        return ipaddress.ip_address(request.remote_addr or "").is_loopback
-    except ValueError:
-        return False
+    """This computer: a loopback peer, and no forwarded client unless MM_TRUST_PROXY says the proxy is trusted
+    (behind a reverse proxy on the same host every request arrives from 127.0.0.1)."""
+    from ..utils.production import is_local_request
+    return is_local_request()
 
 
 def _guard(write: bool = True):

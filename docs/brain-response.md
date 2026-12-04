@@ -110,8 +110,11 @@ $C brain-response --run-dir mirofish_runs/x          # the ads of the run's feed
   only in the creatives file, not in `feed_test.json`, so pass `--creatives` for video ads.
 - In `market_test.json`, `"brain_response": true` runs it right after the feed test when the URL is set, and
   logs a skip otherwise.
-- API: `POST /api/simulation/brain-response {simulation_id, creatives?}` (background task; paths are files on the
-  backend's machine), then `GET /api/simulation/<id>/brain-response`.
+- API: `POST /api/simulation/brain-response {simulation_id, creatives?}` (background task), then
+  `GET /api/simulation/<id>/brain-response`. Video and audio paths are read only from the simulation's folder,
+  `scenarios/` and the folders in `MM_BRAIN_RESPONSE_MEDIA_DIRS` (separated by `:`), and paths sent in the request
+  only for a caller on this computer. A refused path and a missing file get the same skip reason. The CLI reads the
+  files you name, as before.
 - MCP: the `brain_response` tool (`run`, optional `creatives`). In the in-app chat it is an "outside" tool, so you
   get a Go / Skip notice because it sends your ads to your sidecar.
 

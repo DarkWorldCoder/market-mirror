@@ -1,0 +1,33 @@
+{
+ "verdict": "correct",
+ "n_real": 120,
+ "n_synthetic": 60,
+ "calibration": {
+  "by_group": {
+   "North": {
+    "mean_syn": 0.3,
+    "mean_real": 0.22,
+    "gap": 0.08,
+    "verdict": "correct"
+   },
+   "South": {
+    "mean_syn": 0.14,
+    "mean_real": 0.18,
+    "gap": 0.04,
+    "verdict": "correct"
+   }
+  }
+ },
+ "ppi": {
+  "overall": {
+   "panel_mean": 0.22,
+   "real_only": {
+    "estimate": 0.2
+   },
+   "n_real": 120
+  }
+ },
+ "spread": {
+  "verdict": "similar"
+ }
+}

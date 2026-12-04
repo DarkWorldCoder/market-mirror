@@ -691,12 +691,20 @@ def start_brain_response():
     if not brain_response.enabled(cfg):
         return jsonify({"success": False, "error": "brain response is off: set MM_BRAIN_RESPONSE_URL (see docs/brain-response.md)"}), 400
     creatives = data.get("creatives")
-    if creatives is None:
+    from_run = creatives is None
+    if from_run:
         creatives = brain_response.creatives_from_run(root)
     if not isinstance(creatives, list) or not creatives or not all(isinstance(c, dict) for c in creatives):
         return jsonify({"success": False, "error": "creatives must be a non-empty list of objects (or run a feed test first)"}), 400
     creatives = creatives[:50]
-    task_id = _start("brain-response", sid, lambda progress: brain_response.run(creatives, root, root, progress, cfg))
+    # Media files are read only from the simulation's folder, scenarios/ and MM_BRAIN_RESPONSE_MEDIA_DIRS; file paths
+    # in creatives sent with the request are read only for a caller on this computer.
+    from ..utils.production import is_local_request
+    scenarios = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+                             "scenarios")
+    roots = [root, scenarios, *brain_response.media_dirs_from_env()] if (from_run or is_local_request()) else []
+    task_id = _start("brain-response", sid, lambda progress: brain_response.run(creatives, root, root, progress, cfg,
+                                                                                 allowed_roots=roots))
     return jsonify({"success": True, "data": {"task_id": task_id, "simulation_id": sid, "creatives": len(creatives),
                                               "label": brain_response.LABEL}})
 
