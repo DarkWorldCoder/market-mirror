@@ -25,9 +25,9 @@ test('report categories are tabs, not pressed buttons styled as tabs (RE2)', () 
 
 test('compare is a real table with row groups, without ARIA roles on divs (CO3)', () => {
   const source = read('CompareRuns.vue')
-  assert.match(source, /<table class="compare-table">/)
-  assert.match(source, /<th scope="rowgroup" colspan="3">/)
-  assert.match(source, /<th scope="row">/)
+  assert.match(source, /<Table class="compare-table">/)
+  assert.match(source, /<TableHead scope="rowgroup" colspan="3"/)
+  assert.match(source, /<TableHead scope="row"/)
   assert.doesNotMatch(source, /role="(table|row|rowheader|cell|columnheader)"/)
   assert.doesNotMatch(source, /aria-level/)
 })

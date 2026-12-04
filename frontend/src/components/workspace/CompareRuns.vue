@@ -36,30 +36,30 @@
     <template v-else-if="A && B">
       <p v-if="verdict" class="compare-verdict"><Scale :size="15" aria-hidden="true" /><span>{{ verdict }}</span><InfoHint v-if="gapNote" label="How big the gap is">{{ gapNote }}</InfoHint></p>
       <div class="compare-table-wrap">
-        <table class="compare-table">
-          <caption class="sr-only">Every measure for both runs, simulated</caption>
+        <Table class="compare-table">
+          <TableCaption class="sr-only">Every measure for both runs, simulated</TableCaption>
           <colgroup><col class="compare-col-measure" /><col /><col /></colgroup>
-          <thead>
-            <tr>
-              <th scope="col">Measure</th>
-              <th v-for="(r, i) in [A, B]" :key="i" scope="col">
+          <TableHeader>
+            <TableRow class="compare-row">
+              <TableHead scope="col" class="compare-cell">Measure</TableHead>
+              <TableHead v-for="(r, i) in [A, B]" :key="i" scope="col" class="compare-cell">
                 <RouterLink :to="runLink(r.name)" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
-              </th>
-            </tr>
-          </thead>
-          <tbody v-for="section in sections" :key="section.title">
-            <tr class="section"><th scope="rowgroup" colspan="3">{{ section.title }}</th></tr>
-            <tr v-for="row in section.rows" :key="`${section.title}-${row.label}`">
-              <th scope="row">{{ row.label }}</th>
-              <td v-for="(v, i) in row.values" :key="i" :class="{ lead: row.lead === i }">
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody v-for="section in sections" :key="section.title">
+            <TableRow class="compare-row section"><TableHead scope="rowgroup" colspan="3" class="compare-cell">{{ section.title }}</TableHead></TableRow>
+            <TableRow v-for="row in section.rows" :key="`${section.title}-${row.label}`" class="compare-row">
+              <TableHead scope="row" class="compare-cell">{{ row.label }}</TableHead>
+              <TableCell v-for="(v, i) in row.values" :key="i" class="compare-cell" :class="{ lead: row.lead === i }">
                 <VerdictBadge v-if="v && v.pill" :decision="v.tone === 'stop' ? 'no_go' : v.tone" :label="v.pill" size="sm" />
                 <ol v-else-if="v && v.list" class="compare-list"><li v-for="item in v.list" :key="item">{{ item }}</li></ol>
                 <template v-else>{{ v ?? '—' }}</template>
                 <small v-if="row.lead === i" class="compare-higher">higher</small>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+              </TableCell>
+            </TableRow>
+          </TableBody>
+        </Table>
       </div>
       <div class="compare-charts">
         <figure v-for="(r, i) in [A, B]" :key="i" class="compare-chart">
@@ -78,6 +78,7 @@ import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeftRight, ArrowUpRight, CircleAlert, GitCompare, RefreshCw, Scale } from 'lucide-vue-next'
 import { Button } from '../ui/button'
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '../ui/table'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import InfoHint from './InfoHint.vue'
@@ -206,7 +207,9 @@ const intentCharts = computed(() => {
 .compare-verdict > span { flex: 1; min-width: 0; }
 .compare-verdict small, .compare-table thead small { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
 .compare-table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
-.compare-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; line-height: 1.5; }
+.compare-table-wrap :deep(.compare-table) { width: 100%; border-collapse: collapse; table-layout: fixed; line-height: 1.5; }
+.compare-row:hover { background: none; }
+.compare-cell { white-space: normal; height: auto; }
 .compare-col-measure { width: 26%; }
 .compare-table th, .compare-table td { padding: 10px 14px; text-align: left; vertical-align: top; border-top: 1px solid var(--line); overflow-wrap: anywhere; min-width: 0; }
 .compare-table th + th, .compare-table th + td, .compare-table td + td { border-left: 1px solid var(--line); }
@@ -237,7 +240,7 @@ a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outlin
 @media (max-width: 760px) {
   .compare { padding: 24px 16px 32px; }
   .compare.embedded { padding: 0; }
-  .compare-table { font-size: 12px; }
+  .compare-table-wrap :deep(.compare-table) { font-size: var(--text-caption); }
   .compare-col-measure { width: 30%; }
   .compare-table th, .compare-table td { padding: 8px 9px; }
   .compare-charts { grid-template-columns: 1fr; }
