@@ -7,6 +7,8 @@
 <template>
   <component :is="as" class="fx-card" :class="{ 'fx-card--lit': lit }" :style="style" @pointermove="move" @pointerleave="leave">
     <span class="fx-card__glow" aria-hidden="true"></span>
+    <!-- Edge decorations such as BorderBeam or ShineBorder, positioned against the card itself. -->
+    <slot name="decor" />
     <div class="fx-card__body"><slot /></div>
   </component>
 </template>
