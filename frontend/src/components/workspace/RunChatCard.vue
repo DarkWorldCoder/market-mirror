@@ -8,7 +8,7 @@
           <span class="rcc-kicker"><FileChartColumn :size="13" aria-hidden="true" />Saved run<template v-if="stats.folder && stats.folder !== stats.title"> · <code>{{ stats.folder }}</code></template><template v-if="status.label"> · {{ status.label }}</template></span>
           <h3 :title="stats.title || name">{{ stats.title || name }}</h3>
         </div>
-        <span v-if="stats.decision" class="dw-decision rcc-verdict" :class="stats.tone">Simulated verdict: <b>{{ stats.decisionLabel }}</b></span>
+        <span v-if="stats.decision" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Verdict: </span><VerdictBadge :decision="stats.decision" :label="stats.decisionLabel" size="sm" simulated /></span>
         <span v-else class="dw-decision rcc-verdict">No verdict saved</span>
       </header>
       <p v-if="stats.summary" class="rcc-summary">{{ stats.summary }}</p>
@@ -113,6 +113,7 @@ import { RouterLink } from 'vue-router'
 import { Download, Ellipsis, ExternalLink, FileChartColumn, GitCompare, Link2, MessageCircleQuestion, UsersRound } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import VerdictBadge from '../fx/VerdictBadge.vue'
 import ReadableReport from './ReadableReport.vue'
 import { api, download } from '../../workspace/api.js'
 import { canEdit, signedIn } from '../../workspace/account.js'
@@ -351,6 +352,7 @@ async function save() {
 .rcc-title h3 { margin: 4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.1px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .rcc-verdict { flex-shrink: 0; margin-top: 2px; font-size: 11.5px; font-weight: 550; line-height: 1.7; padding: 1px 10px; white-space: nowrap; }
 .rcc-verdict b { font-weight: 700; }
+.rcc-verdict-badge { padding: 0; line-height: 1; }
 .rcc-summary { margin: 8px 18px 0; font-size: 13px; line-height: 1.6; color: var(--text); }
 .rcc-numbers { list-style: none; margin: 12px 0 0; padding: 0 18px; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .rcc-numbers li { display: grid; gap: 1px; padding: 9px 12px; border-radius: 11px; background: var(--panel-2); min-width: 0; }

@@ -16,16 +16,11 @@
       <Button type="button" variant="outline" size="icon" class="compare-swap" aria-label="Swap A and B" title="Swap A and B" :disabled="!picks.a || !picks.b" @click="swap"><ArrowLeftRight :size="16" aria-hidden="true" /></Button>
     </div>
 
-    <div v-if="!runs.length && !picks.a && !picks.b" class="compare-empty big">
-      <GitCompare :size="30" aria-hidden="true" />
-      <b>No saved experiments yet</b>
-      <span>Run a market test from the chat. Once two runs are saved you can compare them here.</span>
+    <FxEmptyState v-if="!runs.length && !picks.a && !picks.b" class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="No saved experiments yet" description="Run a market test from the chat. Once two runs are saved you can compare them here.">
       <Button as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: 'Help me plan a market test. Ask about my product, target audience, and decision.' } }">Plan a test in chat</RouterLink></Button>
-    </div>
-    <div v-else-if="same" class="compare-empty big" role="status">
-      <GitCompare :size="30" aria-hidden="true" />
-      <b>Choose two different runs</b>
-      <span>Experiment A and B are the same run, so every gap would be zero.</span>
+    </FxEmptyState>
+    <div v-else-if="same" role="status">
+      <FxEmptyState class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" compact :pattern="false" title="Choose two different runs" description="Experiment A and B are the same run, so every gap would be zero." />
     </div>
     <LoadingSkeleton v-else-if="loading" variant="cards" :lines="6" label="Loading both experiments" />
     <div v-else-if="loadError" class="compare-alert" role="alert">
@@ -52,7 +47,7 @@
             <tr v-for="row in section.rows" :key="`${section.title}-${row.label}`">
               <th scope="row">{{ row.label }}</th>
               <td v-for="(v, i) in row.values" :key="i" :class="{ lead: row.lead === i }">
-                <span v-if="v && v.pill" class="compare-pill" :class="v.tone">{{ v.pill }}</span>
+                <VerdictBadge v-if="v && v.pill" :decision="v.tone === 'stop' ? 'no_go' : v.tone" :label="v.pill" size="sm" />
                 <ol v-else-if="v && v.list" class="compare-list"><li v-for="item in v.list" :key="item">{{ item }}</li></ol>
                 <template v-else>{{ v ?? '—' }}</template>
                 <small v-if="row.lead === i" class="compare-higher">higher</small>
@@ -70,12 +65,7 @@
         </figure>
       </div>
     </template>
-    <div v-else class="compare-empty big">
-      <GitCompare :size="30" aria-hidden="true" />
-      <b>Choose two experiments</b>
-      <span v-if="embedded">Your choice is saved with this chat.</span>
-      <span v-else>The choice stays in the page address, so you can share or return to it.</span>
-    </div>
+    <FxEmptyState v-else class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="Choose two experiments" :description="embedded ? 'Your choice is saved with this chat.' : 'The choice stays in the page address, so you can share or return to it.'" />
   </div>
 </template>
 
@@ -86,6 +76,7 @@ import { ArrowLeftRight, ArrowUpRight, CircleAlert, GitCompare, RefreshCw, Scale
 import { Button } from '../ui/button'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import { FxEmptyState, VerdictBadge } from '../fx'
 import { api } from '../../workspace/api'
 import { intentOption, sharedIntentMax } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
@@ -195,10 +186,6 @@ const intentCharts = computed(() => {
 .compare-table tbody th[scope='row'] { font-weight: 400; color: var(--muted); }
 .compare-table td.lead { font-weight: 650; }
 .compare-higher { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
-.compare-pill { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 1px 10px; border: 1px solid var(--line); }
-.compare-pill.go { color: var(--yes); border-color: color-mix(in srgb, var(--yes) 45%, var(--line)); }
-.compare-pill.iterate { color: var(--maybe); border-color: color-mix(in srgb, var(--maybe) 50%, var(--line)); }
-.compare-pill.stop { color: var(--no); border-color: color-mix(in srgb, var(--no) 45%, var(--line)); }
 .compare-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 .compare-note { display: flex; gap: 6px; align-items: flex-start; color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 10px; }
 .compare-note svg { flex: none; margin-top: 3px; }
@@ -208,11 +195,7 @@ const intentCharts = computed(() => {
 .compare-chart figcaption span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .compare-chart small { color: var(--muted); font-weight: 400; flex: none; }
 .compare-empty { color: var(--muted); font-size: 13px; padding: 16px 4px; }
-.compare-empty.big { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 20px; text-align: center; border: 1px dashed var(--line); border-radius: 12px; background: var(--panel); }
-.compare-empty.big > span { max-width: 440px; line-height: 1.6; }
-.compare-empty.big > a { margin-top: 6px; text-decoration: none; }
-.compare.embedded .compare-empty.big { padding: 28px 16px; }
-.compare-empty.big b { color: var(--text); font-size: 14px; }
+.compare-fx-empty :deep(.fx-empty__actions) a { text-decoration: none; }
 .compare-alert { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--no) 6%, var(--panel)); color: var(--text); }
 .compare-alert > svg { flex-shrink: 0; margin-top: 2px; color: var(--no); }
 .compare-alert > div { flex: 1; min-width: 0; }
