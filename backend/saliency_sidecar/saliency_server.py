@@ -194,9 +194,23 @@ def handler_for(state: State):
                                         "loaded": state.predictor is not None, "auth": bool(state.token)})
             return self._send(404, {"ok": False, "error": "not found"})
 
+        def _cross_site(self) -> bool:
+            """A browser page on another site: an Origin other than this server's own, or Sec-Fetch-Site cross-site.
+            MarketMirror's client sends neither. Same check as the TRIBE sidecar."""
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/").lower()
+            host = (self.headers.get("Host") or "").strip().lower()
+            if origin and origin not in (f"http://{host}", f"https://{host}"):
+                return True
+            return (self.headers.get("Sec-Fetch-Site") or "").strip().lower() == "cross-site"
+
         def do_POST(self):  # noqa: N802
             if self.path.rstrip("/") != "/saliency":
                 return self._send(404, {"ok": False, "error": "not found"})
+            if self._cross_site():
+                return self._send(403, {"ok": False, "error": "cross-site request refused"})
+            content_type = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if content_type != "application/json":
+                return self._send(415, {"ok": False, "error": "send the body as JSON (Content-Type: application/json)"})
             if not self._authorised():
                 return self._send(401, {"ok": False, "error": "token required"})
             try:

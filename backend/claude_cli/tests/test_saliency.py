@@ -124,6 +124,31 @@ class Sidecar(unittest.TestCase):
         self.assertTrue(os.path.isfile(s["heatmap"]))
         self.assertIn("not measure", s["label"])
 
+    def test_browser_pages_are_refused(self):
+        """A page the user visits cannot make the sidecar run the model: other origins, cross-site fetches and
+        non-JSON bodies (a text/plain 'simple request') are refused before the body is read."""
+        import urllib.error
+        import urllib.request
+        httpd, url = serve()
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        body = json.dumps({"image_b64": "aGVsbG8="}).encode()
+
+        def post(headers):
+            req = urllib.request.Request(url + "/saliency", data=body, method="POST", headers=headers)
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        host = url.split("//", 1)[1]
+        self.assertEqual(post({"Content-Type": "application/json", "Origin": "https://evil.example"}), 403)
+        self.assertEqual(post({"Content-Type": "application/json", "Sec-Fetch-Site": "cross-site"}), 403)
+        self.assertEqual(post({"Content-Type": "text/plain"}), 415)
+        self.assertEqual(post({}), 415)
+        # its own origin and plain JSON pass the checks (then fail on the tiny non-image body, not on origin)
+        self.assertNotIn(post({"Content-Type": "application/json", "Origin": f"http://{host}"}), (403, 415))
+
     def test_token_and_failures(self):
         httpd, url = serve(token="secret")
         self.addCleanup(httpd.server_close)
