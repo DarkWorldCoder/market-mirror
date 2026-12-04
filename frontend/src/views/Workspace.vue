@@ -25,7 +25,7 @@
         <section v-if="!search.trim() && (pinnedChats.length || pinnedRuns.length)" class="ws-side-section" aria-labelledby="ws-pinned-heading">
           <div class="ws-section-heading"><span id="ws-pinned-heading">Pinned</span></div>
           <div class="ws-history">
-            <div v-for="c in pinnedChats" :key="`pin-${c.id}`" class="ws-chat-row"><RouterLink :to="chatLink(c)" :class="{active:route.query.chat === c.id}" :aria-current="route.query.chat === c.id ? 'page' : undefined" :title="c.title" @click="menuOpen = false"><Pin :size="14" /><span>{{ c.title }}</span><LoaderCircle v-if="workingChats.has(c.id)" class="ws-chat-working" :size="13" aria-label="Response in progress" /></RouterLink><ChatRowMenu v-if="canEdit" :chat="c" /></div>
+            <div v-for="c in pinnedChats" :key="`pin-${c.id}`" class="ws-chat-row"><form v-if="editingChat === c.id" class="ws-chat-inline-form" @submit.prevent="finishInlineRename"><input v-model="renameTitle" data-inline-chat-name aria-label="Rename chat" maxlength="120" @blur="finishInlineRename" @keydown.esc="editingChat = ''" /><span v-if="renameError" role="alert">{{ renameError }}</span></form><RouterLink v-else :to="chatLink(c)" :class="{active:route.query.chat === c.id}" :aria-current="route.query.chat === c.id ? 'page' : undefined" :title="c.title" @click="menuOpen = false"><Pin :size="14" /><span>{{ c.title }}</span><LoaderCircle v-if="workingChats.has(c.id)" class="ws-chat-working" :size="13" aria-label="Response in progress" /></RouterLink><ChatRowMenu v-if="canEdit && editingChat !== c.id" :chat="c" /></div>
             <div v-for="r in pinnedRuns" :key="r.name" class="ws-chat-row"><RouterLink :to="runLink(r.name)" :class="{ active: isOpenRun(r.name) }" :title="r.title" @click="menuOpen = false"><Pin :size="14" /><span>{{ r.title }}</span></RouterLink><button class="ws-chat-move ws-pin-run" aria-pressed="true" :aria-label="`Unpin ${r.title}`" title="Unpin" @click="togglePin(r.name)"><PinOff :size="14" /></button></div>
           </div>
         </section>
@@ -33,7 +33,7 @@
           <div class="ws-section-heading"><button id="ws-projects-heading" class="ws-section-toggle" :aria-expanded="sectionOpen('projects')" aria-controls="ws-projects-list" @click="toggleSection('projects')">Projects<ChevronDown :size="13" aria-hidden="true" /></button><button v-if="canEdit" aria-label="Create project" title="Create project" @click="createProject"><Plus :size="15" /></button></div>
           <div v-show="sectionOpen('projects')" id="ws-projects-list" class="ws-history">
             <RouterLink v-for="p in shownProjects" :key="p.id" :to="{path:'/',query:{project:p.id}}" :class="{active: route.query.project === p.id}" :aria-current="route.query.project === p.id && !route.query.chat ? 'page' : undefined" :title="p.name" @click="menuOpen = false"><FolderOpen :size="14" /><span>{{ p.name }}</span></RouterLink>
-            <RouterLink v-if="!search.trim() && projects.length > SIDEBAR_LIMIT" class="ws-show-all" to="/workspace/projects" @click="menuOpen = false"><span>All projects ({{ projects.length }})</span></RouterLink>
+            <RouterLink v-if="!search.trim() && projects.length" class="ws-show-all" to="/workspace/projects" :aria-current="view === 'projects' ? 'page' : undefined" @click="menuOpen = false"><span>{{ projects.length > SIDEBAR_LIMIT ? `All projects (${projects.length})` : 'Manage projects' }}</span></RouterLink>
             <div v-if="projectsError && !search.trim()" class="ws-side-alert" role="alert"><CircleAlert :size="14" aria-hidden="true" /><span>Projects could not load.</span><button class="ws-retry" @click="loadProjects">Retry</button></div>
             <button v-else-if="!projects.length && !search.trim() && canEdit" class="ws-empty-project" @click="createProject"><Plus :size="14" />Create your first project</button>
             <p v-else-if="!projects.length && !search.trim()" class="ws-side-empty">No projects yet.</p>
@@ -140,7 +140,7 @@
       </section>
     </main>
     <CustomSkillDialog v-model:open="customSkillOpen" :skill="customSkillEditing" :theme="theme" />
-    <WorkspaceSettings v-if="view !== 'chat'" v-model:open="shellSettingsOpen" :theme="theme" @saved="onShellSettingsSaved" @models="shellSettingsOpen = false; openChatAction('mm-open-settings')" />
+    <WorkspaceSettings v-if="view !== 'chat'" v-model:open="shellSettingsOpen" :theme="theme" @saved="onShellSettingsSaved" />
     <OnboardingDialog v-model:open="onboardingOpen" :theme="theme" :latest-run="runs[0]?.name || ''" @settings="onboardingOpen = false; openSettings()" />
     <Dialog v-model:open="shortcutsOpen">
       <DialogContent class="ws-overlay ws-shortcuts" :data-theme="theme">
@@ -215,6 +215,7 @@ function saveRename() {
  } catch (err) { renameError.value = err.message }
 }
 function toggleChatPin(chat) {
+  if (editingChat.value === chat.id) editingChat.value = ''
   try { updateStoredChat(chat.id, item => { item.pinned = !item.pinned; item.updated = Date.now() }) }
   catch (err) { error.value = err.message }
 }
