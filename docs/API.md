@@ -188,6 +188,127 @@ The tools the chat agent may call, with their cost class (free, outside, spend),
 
 Returns: {tools: [{name, label, cost, phases, simulated, source}], max_steps}
 
+### `GET /api/workspace/autopilot/plans`
+
+Autopilot plans of this workspace, newest first (`?session_id=` for one chat). Reads need a member; plans of other workspaces are never listed.
+
+Query parameters:
+
+- `session_id`: the chat's session id
+
+Returns: {plans: [plan]}
+
+### `POST /api/workspace/autopilot/plans`
+
+Draft an Autopilot plan from one goal: one model step proposes ordered tool calls across the phases; the app checks each one (known, non-interactive, not refused), sets its cost class (free, outside, spend) and estimates calls and dollars with the approval cards' own estimate. Missing inputs come back as one form (status needs_input); nothing runs until the plan is approved.
+
+Request body:
+
+```json
+{
+  "session_id": "chat id",
+  "goal": "Test these two ads with 200 buyers in India and the Philippines and tell me which to run",
+  "model": "server catalog ID",
+  "run": "saved run"
+}
+```
+
+Returns: plan {id, status: needs_input|awaiting_approval, revision, steps [{id, phase, tool, label, cost, estimate {calls, usd, people}, status}], inputs [form fields], estimate {usd, calls, complete}, default_cap, notes}
+
+### `GET /api/workspace/autopilot/plans/{plan_id}`
+
+One plan with its live timeline: each step's status (waiting, running, done, failed, skipped) and note, spent vs cap, the pause question and the final summary. With `?since=<revision>` an unchanged plan answers {changed: false}.
+
+Query parameters:
+
+- `since`: the revision the browser already has
+
+Returns: plan {status: running|paused|stopped|done|..., steps, spent_usd, cap_usd, pause {kind: user|cap|out_of_plan|failed|restart, message, options}, events, summary {verdict, did, spent_usd, could_not, next_step, run, text, simulated}}
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/inputs`
+
+Fill the plan's missing inputs (one form); the estimate is recomputed and the plan waits for approval.
+
+Request body:
+
+```json
+{
+  "values": {
+    "input.ad_a": "Headline A",
+    "s1:config.auto_personas": 200
+  }
+}
+```
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/approve`
+
+Approve the whole plan once: the spending cap (default the estimate plus 25%) and whether outside sites may be contacted are stored server-side with a fingerprint of every listed step. A step outside the approved plan, or spend that would cross the cap, pauses and asks again; spend steps run under the spend cap armed at what is left.
+
+Request body:
+
+```json
+{
+  "revision": 3,
+  "cap_usd": 1.6,
+  "allow_outside": false
+}
+```
+
+Returns: plan (status running)
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/pause`
+
+Pause: nothing new starts (a step already running finishes first).
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/resume`
+
+Answer a pause: resume, retry a failed step, skip it, approve a step outside the plan (or an interrupted spend step), or raise the cap.
+
+Request body:
+
+```json
+{
+  "decision": "raise_cap",
+  "cap_usd": 3
+}
+```
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/stop`
+
+Stop for good: cancels the queue job and the running tool job, stops new model calls under the step's cap, skips the remaining steps and writes the summary.
+
+Returns: plan (status stopped)
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/change`
+
+Replace the steps that have not run yet. A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.
+
+Request body:
+
+```json
+{
+  "revision": 5,
+  "steps": [
+    {
+      "id": "s3",
+      "tool": "results",
+      "phase": "review",
+      "args": {
+        "run": "my_run"
+      }
+    }
+  ]
+}
+```
+
+Returns: plan
+
 ### `POST /api/workspace/chat/stream`
 
 Stream actual public model/tool/reviewer progress then result or error; same validated chat inputs; no private reasoning or implicit execution.
