@@ -32,7 +32,7 @@ export function useReducedMotion() {
 }
 
 /** True once the element has been seen (or immediately where IntersectionObserver is missing). */
-export function useInView(target, { once = true, rootMargin = '0px 0px -10% 0px', threshold = 0.1 } = {}) {
+export function useInView(target, { once = true, rootMargin = '0px 0px -24px 0px', threshold = 0.05 } = {}) {
   const inView = ref(false)
   let observer = null
   onMounted(() => {

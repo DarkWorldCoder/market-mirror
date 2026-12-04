@@ -39,7 +39,7 @@ const beamColor = computed(() => ({ go: 'var(--yes, #347556)', stop: 'var(--no, 
   --fx-v: var(--maybe, #906d1c);
   position: relative; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; white-space: nowrap;
   border-radius: 999px; padding: 0 10px 0 8px; height: 26px; font-size: 13px; font-weight: 650;
-  color: color-mix(in srgb, var(--fx-v) 72%, var(--text, #242536));
+  color: color-mix(in srgb, var(--fx-v) 66%, var(--text, #242536));
   background: color-mix(in srgb, var(--fx-v) 11%, var(--panel, #fff));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fx-v) 30%, transparent);
 }
@@ -49,5 +49,5 @@ const beamColor = computed(() => ({ go: 'var(--yes, #347556)', stop: 'var(--no, 
 .fx-verdict--lg { height: 38px; font-size: 17px; padding: 0 16px 0 12px; gap: 8px; }
 .fx-verdict__icon { width: 1.05em; height: 1.05em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .fx-verdict__text { position: relative; }
-.fx-verdict__note { position: relative; font-size: .78em; font-weight: 500; opacity: .85; }
+.fx-verdict__note { position: relative; font-size: max(11px, .78em); font-weight: 500; }
 </style>

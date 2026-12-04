@@ -11,7 +11,7 @@
       <circle class="fx-gauge__track" cx="50" cy="50" r="45" :stroke-width="thickness" />
       <circle class="fx-gauge__arc" :class="{ 'fx-gauge__arc--still': reduced }" cx="50" cy="50" r="45" :stroke-width="thickness" :stroke-dasharray="dash" transform="rotate(-90 50 50)" />
     </svg>
-    <div class="fx-gauge__centre" aria-hidden="true"><slot :percent="percent">{{ percent }}<small>%</small></slot></div>
+    <div class="fx-gauge__centre" aria-hidden="true"><span><slot :percent="percent">{{ percent }}<small>%</small></slot></span></div>
   </div>
 </template>
 
