@@ -238,7 +238,10 @@ function queueDonuts() { if (!donutQueued) { donutQueued = true; requestAnimatio
 const OUR_LAYERS = ['mm-heat', 'mm-arcs-past', 'mm-arcs-now', 'mm-heads', 'mm-pulses', 'mm-clusters', 'mm-cluster-n', 'mm-sel', 'mm-dots', 'mm-dot-core']
 const OUR_SOURCES = ['mm-arcs', 'mm-heads', 'mm-pulses', 'mm-people', 'mm-heat-src']
 function rebuild() {
-  if (!m || !m.isStyleLoaded()) return
+  // the cluster donuts count by colour key, so a new key (segment or answer) needs the source rebuilt. isStyleLoaded()
+  // stays false while tiles stream in, which used to skip this and keep the old colours; layers can be added as soon
+  // as the style itself has loaded, and before that the style.load handler adds them with the current keys.
+  if (!m || !m.style?._loaded) return
   clearDonuts()
   for (const l of OUR_LAYERS) if (m.getLayer(l)) m.removeLayer(l)
   for (const src of OUR_SOURCES) if (m.getSource(src)) m.removeSource(src)
