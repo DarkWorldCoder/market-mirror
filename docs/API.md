@@ -200,7 +200,7 @@ Returns: {plans: [plan]}
 
 ### `POST /api/workspace/autopilot/plans`
 
-Draft an Autopilot plan from one goal: one model step proposes ordered tool calls across the phases; the app checks each one (known, non-interactive, not refused), sets its cost class (free, outside, spend) and estimates calls and dollars with the approval cards' own estimate. Missing inputs come back as one form (status needs_input); nothing runs until the plan is approved.
+Draft an Autopilot plan from one goal: one planning model call (before any approval, no tool runs) proposes ordered tool calls across the phases; the app checks each one (known, non-interactive, not refused), sets its cost class (free, outside, spend) and estimates calls and dollars with the approval cards' own estimate. Missing inputs come back as one form (status needs_input); nothing runs until the plan is approved.
 
 Request body:
 
@@ -223,7 +223,7 @@ Query parameters:
 
 - `since`: the revision the browser already has
 
-Returns: plan {status: running|paused|stopped|done|..., steps, spent_usd, cap_usd, pause {kind: user|cap|out_of_plan|failed|restart, message, options}, events, summary {verdict, did, spent_usd, could_not, next_step, run, text, simulated}}
+Returns: plan {status: running|paused|stopped|done|..., steps, spent_usd, cap_usd, pause {kind: user|cap|out_of_plan|grew|failed|restart|team_cap, message, options}, events, summary {verdict, did, spent_usd, could_not, next_step, run, text, simulated}}
 
 ### `POST /api/workspace/autopilot/plans/{plan_id}/inputs`
 
@@ -244,7 +244,7 @@ Returns: plan
 
 ### `POST /api/workspace/autopilot/plans/{plan_id}/approve`
 
-Approve the whole plan once: the spending cap (default the estimate plus 25%) and whether outside sites may be contacted are stored server-side with a fingerprint of every listed step. A step outside the approved plan, or spend that would cross the cap, pauses and asks again; spend steps run under the spend cap armed at what is left.
+Approve the whole plan once (`revision` is required: the approval covers the plan as the user saw it): the spending cap (default the estimate plus 25%) and whether outside sites may be contacted are stored server-side with a fingerprint of every listed step. A step outside the approved plan, or spend that would cross the cap, pauses and asks again; spend steps run under the spend cap armed at what is left.
 
 Request body:
 
@@ -266,7 +266,7 @@ Returns: plan
 
 ### `POST /api/workspace/autopilot/plans/{plan_id}/resume`
 
-Answer a pause: resume, retry a failed step, skip it, approve a step outside the plan (or an interrupted spend step), or raise the cap.
+Answer a pause: resume, retry a failed step, skip it, approve a step outside the plan, a step that grew once earlier results were filled in, or one a restart interrupted (a held queue job is cancelled and replaced), or raise the cap.
 
 Request body:
 
@@ -287,7 +287,7 @@ Returns: plan (status stopped)
 
 ### `POST /api/workspace/autopilot/plans/{plan_id}/change`
 
-Replace the steps that have not run yet. A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.
+Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.
 
 Request body:
 

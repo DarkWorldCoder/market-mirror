@@ -23,6 +23,7 @@
               <SimulatedBadge v-if="s.simulated" />
             </div>
             <p class="ap-note">{{ [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} simulated people` : '', s.why].filter(Boolean).join(' · ') }}</p>
+            <p v-if="s.fallback" class="ap-note">If it fails, the second try changes: <code class="ap-code">{{ s.fallback }}</code></p>
             <p v-for="n in s.outside_notes" :key="n" class="ap-note"><Globe :size="12" aria-hidden="true" /> {{ capitalize(n) }}.</p>
           </li>
         </ol>

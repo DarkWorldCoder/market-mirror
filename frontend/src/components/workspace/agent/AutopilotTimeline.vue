@@ -8,9 +8,9 @@
     <p class="ap-goal">{{ plan.goal }}</p>
 
     <div class="ap-meter" :data-tone="spend.tone">
-      <div class="ap-meter-head"><span>Spent</span><b>{{ spend.label }}</b></div>
+      <div class="ap-meter-head"><span>Estimated spend</span><b>{{ spend.label }}</b></div>
       <div class="ap-meter-bar" role="progressbar" :aria-valuenow="Number(spend.value.toFixed(2))" aria-valuemin="0"
-           :aria-valuemax="spend.max" :aria-valuetext="spend.label" aria-label="Spent against the cap">
+           :aria-valuemax="spend.max" :aria-valuetext="spend.label" aria-label="Estimated spend against the cap">
         <span :style="{ width: spend.pct + '%' }" />
       </div>
     </div>
@@ -33,6 +33,7 @@
             <span class="ap-sr">{{ stepLabel(s.status) }}</span>
           </div>
           <p v-if="s.note" class="ap-note">{{ s.note }}</p>
+          <p v-if="s.used_fallback" class="ap-note">Second try used the approved fallback.</p>
           <p v-if="s.added_by === 'adapt'" class="ap-note ap-adapt">Added by Autopilot from an earlier result, within your cap.</p>
         </div>
       </li>
