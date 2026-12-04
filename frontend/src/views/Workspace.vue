@@ -101,7 +101,7 @@
 
         <ChatWorkspace v-else-if="view === 'chat'" :runs="runs" :provider="provider" :theme="theme" />
         <ConnectionsPage v-else-if="view === 'connectors'" :runs="runs" :theme="theme" />
-        <CompareRuns v-else-if="view === 'compare'" :runs="runs" :theme="theme" />
+        <CompareRuns v-else-if="view === 'compare'" :runs="runs" :list-loading="!loaded" :list-error="error" :theme="theme" @refresh="refresh" />
         <TeamPanel v-else-if="view === 'team'" />
         <GuidedSetup v-else-if="view === 'start'" in-shell @settings="openSettings" />
 
