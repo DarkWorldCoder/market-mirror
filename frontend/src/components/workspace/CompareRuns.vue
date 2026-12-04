@@ -199,7 +199,8 @@ const gapNote = computed(() => compareGapNote(A.value, B.value))
 .compare-head h1 { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 650; letter-spacing: -0.3px; }
 .compare-head h1 svg { color: var(--accent); flex-shrink: 0; }
 .compare-head p { color: var(--muted); font-size: 13px; line-height: 1.6; margin-top: 6px; }
-.compare-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 20px 0; }
+.compare-head { margin-bottom: 20px; }
+.compare-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 0 0 20px; }
 .compare.embedded .compare-pick { margin: 0 0 14px; }
 .compare-pick label { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 200px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .compare-pick select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
