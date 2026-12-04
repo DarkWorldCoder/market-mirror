@@ -191,9 +191,6 @@ class FlagTests(unittest.TestCase):
         self.assertIn("answer_flags", mk.summary_block(a))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class MarketTestBlindingTests(unittest.TestCase):
     """market-test blinds the requirement and the text seeds before upload and records it in run_manifest.json.
@@ -284,3 +281,60 @@ class CopyUnderTestTests(unittest.TestCase):
             for k, v in old.items():
                 setattr(mirofish, k, v)
         self.assertEqual(seen, {"offer": offer, "goal": goal})
+
+
+class ReviewFixTests(unittest.TestCase):
+    """CodeRabbit review of #947."""
+
+    def test_seeds_with_the_same_name_get_distinct_blinded_copies(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        paths = []
+        for sub, extra in (("a", "Sessions are 15 minutes."), ("b", "Sessions are 20 minutes.")):
+            os.makedirs(os.path.join(tmp, sub))
+            p = os.path.join(tmp, sub, "brief.md")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(f"We believe parents will love it. {extra}")
+            paths.append(p)
+        out, removed = flattery.blind_files(paths, os.path.join(tmp, "run"))
+        self.assertEqual(len(set(out)), 2)
+        self.assertEqual([os.path.basename(p) for p in out], ["brief.md", "brief_1.md"])
+        texts = []
+        for p in out:
+            with open(p, encoding="utf-8") as f:
+                texts.append(f.read())
+        self.assertEqual(texts, ["Sessions are 15 minutes.", "Sessions are 20 minutes."])
+        self.assertEqual(len(removed), 2)
+
+    def test_native_script_verdicts_use_the_ssr_rating_or_are_noted(self):
+        hindi = [{"would_convert": ["yes", "maybe", "no"][i % 3],
+                  "texts": {"purchase": "\u0928\u0939\u0940\u0902: \u0915\u0940\u092e\u0924 \u092c\u0939\u0941\u0924 \u0905\u0927\u093f\u0915 \u0939\u0948"},
+                  "ssr": {"purchase": {"mean": 1.2}}} for i in range(30)]
+        out = flattery.near_uniform(hindi)
+        self.assertTrue(out["flag"])                       # 30 identical "No" answers are flagged as in English
+        self.assertEqual(out["purchase_verdicts"]["from_ssr"], 30)
+        self.assertIn("read from their SSR rating", out["reading"])
+        no_ssr = [{k: v for k, v in r.items() if k != "ssr"} for r in hindi]
+        out = flattery.near_uniform(no_ssr)
+        self.assertEqual(out["purchase_verdicts"]["unread"], 30)
+        self.assertIn("could not be read", out["reading"])
+
+    def test_explicit_percent_keeps_its_units(self):
+        r = rows(["yes"] * 4 + ["no"] * 6)
+        self.assertEqual(flattery.positivity_lean(r, {"yes_maybe_pct": 0.5}, min_n=5)["gap_points"], 39.5)
+        self.assertEqual(flattery.positivity_lean(r, {"rate": 0.35}, min_n=5)["benchmark_pct"], 35.0)
+        self.assertEqual(flattery.positivity_lean(r, {"yes_maybe_pct": 35}, min_n=5)["benchmark_pct"], 35.0)
+
+    def test_click_wording_is_checked_too(self):
+        r = rows(["yes", "no"] * 12, wordings=[{"convert": i // 12} for i in range(24)])
+        for i, x in enumerate(r):
+            x["would_click"] = "yes" if i < 12 else "no"
+        out = flattery.wording_sensitivity(r)
+        self.assertTrue(out["flag"])
+        self.assertEqual(out["worst"], "would_click")
+        self.assertFalse(out["questions"]["would_convert"]["flag"])
+        self.assertIn("would-click", out["reading"])
+
+
+if __name__ == "__main__":
+    unittest.main()

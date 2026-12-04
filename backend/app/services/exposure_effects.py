@@ -235,6 +235,7 @@ def apply_feed_dwell(ad_act: Dict[str, Any], dw: Dict[str, Any], seed: Any, agen
     f = float(dw["multiplier"])
     before = _outcome(ad_act)
     ad_act["dwell_stated"] = ad_act.get("dwell")
+    ad_act["stopped_stated"] = bool(ad_act.get("stopped"))       # the person's own call, kept for reference
     ad_act["dwell"] = round(float(dw["dwell_seconds"]), 1)
     ad_act["stopped"] = float(dw["dwell_seconds"]) >= STOP_SECONDS
     for k in ("p_click", "p_react", "p_comment", "p_share"):

@@ -772,7 +772,7 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
             notice = min(1.0, NOTICE_RATE.get(platform, 0.3) * (1 - 0.6 * traits[aid]["ad_avoidance"])
                          * repeat * fx[aid]["notice"])
             jobs.append({"person": person, "platform": platform, "creative": creative, "items": items, "k": k,
-                         "wearout": wear_fx,
+                         "wearout": wear_fx, "repeat": repeat,
                          "hour": rng.choice([7, 9, 12, 13, 18, 20, 21, 22, 23]),
                          "noticed": (rng.random() < notice) if attention_gate else True,
                          "opens_comments": rng.random() < COMMENT_OPEN_RATE, "order": rng.random()})
@@ -856,6 +856,7 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 "agent_id": person["agent_id"], "name": person["name"], "segment": person["segment"],
                 "country": person["country"], "platform": platform, "creative_id": creative["id"], "hour": job["hour"],
                 "wave": w + 1, "exposure": job["k"], "saw_proof": bool(proof[creative["id"]]["reactions"]),
+                "notice_multiplier": round(job["repeat"], 4),     # the repeat multiplier this exposure really had
                 "opened_comments": job["opens_comments"], "ad": ad_act, "organic": organic,
                 "traits": traits[person["agent_id"]],
                 # the provider that answered this session's call (after any pool failover), not the one that wrote
@@ -1220,26 +1221,44 @@ def feelings_summary(ads: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 def frequency_curve(creatives: List[Dict[str, Any]], sessions: List[Dict[str, Any]],
                     wearout: Optional[Dict[str, Any]] = None, exposures: Optional[int] = None) -> Dict[str, Any]:
     """Response by exposure number, per creative and for all ads: noticed, thumb-stop, expected and stated CTR,
-    the response index against the first exposure, and the wear-out multiplier the run used (#925)."""
+    the response index against the first exposure, and the notice multiplier the sessions really had (the mean of
+    each session's applied repeat multiplier, emotion coupling and creative overrides included). Per creative the
+    nominal curve of its resolved settings is kept apart as `reference_multiplier` (#925)."""
     ks = sorted({s.get("exposure", 1) for s in sessions})
     n_exp = max(ks + [int(exposures or 1)])
+    resolved = {c["id"]: exposure_effects.creative_params(wearout, c) for c in creatives}
 
-    def rows(ss: List[Dict[str, Any]], params: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        model = {r["exposure"]: r for r in exposure_effects.curve(params, n_exp)}
+    def rows(ss: List[Dict[str, Any]], params: Any = False) -> List[Dict[str, Any]]:
+        ref = {r["exposure"]: r for r in exposure_effects.curve(params, n_exp)} if params is not False else {}
         out = []
         for k in ks:
-            m = _metrics([s["ad"] for s in ss if s.get("exposure", 1) == k])
+            at_k = [s for s in ss if s.get("exposure", 1) == k]
+            m = _metrics([s["ad"] for s in at_k])
             if not m["impressions"]:
                 continue
-            out.append({"exposure": k, **{kk: m[kk] for kk in ("impressions", "noticed", "thumb_stop", "expected_ctr", "ctr")},
-                        "notice_multiplier": model[k]["multiplier"]})
+            applied = [float(s["notice_multiplier"]) for s in at_k if isinstance(s.get("notice_multiplier"), (int, float))]
+            row = {"exposure": k, **{kk: m[kk] for kk in ("impressions", "noticed", "thumb_stop", "expected_ctr", "ctr")},
+                   "notice_multiplier": round(sum(applied) / len(applied), 3) if len(applied) == len(at_k) else None}
+            if ref:
+                row["reference_multiplier"] = ref[k]["multiplier"]
+            out.append(row)
         exposure_effects.response_index(out)
         return out
-    by_c = {c["id"]: rows([s for s in sessions if s["creative_id"] == c["id"]], exposure_effects.creative_params(wearout, c))
-            for c in creatives if any(s["creative_id"] == c["id"] for s in sessions)}
-    return {"by_creative": by_c, "all": rows(sessions, wearout),
-            "model": "wear-out (build-up, decay, recovery)" if wearout else "flat: each repeat x0.8",
-            "note": "Simulated response by exposure. response_index = expected CTR at that exposure / at the first."}
+    used = [c for c in creatives if any(s["creative_id"] == c["id"] for s in sessions)]
+    by_c = {c["id"]: rows([s for s in sessions if s["creative_id"] == c["id"]], resolved[c["id"]]) for c in used}
+    worn = [c["id"] for c in used if resolved[c["id"]]]
+    flat = [c["id"] for c in used if not resolved[c["id"]]]
+    if worn and flat:
+        model = f"mixed: wear-out (build-up, decay, recovery) for {', '.join(worn)}; flat x0.8 per repeat for {', '.join(flat)}"
+    elif worn:
+        model = "wear-out (build-up, decay, recovery)"
+    else:
+        model = "flat: each repeat x0.8"
+    return {"by_creative": by_c, "all": rows(sessions), "model": model,
+            "models_by_creative": {cid: ("wear-out" if resolved[cid] else "flat") for cid in by_c},
+            "note": ("Simulated response by exposure. notice_multiplier = the mean multiplier the sessions had; "
+                     "reference_multiplier = the nominal curve of that creative's settings; response_index = expected "
+                     "CTR at that exposure / at the first.")}
 
 
 def summarize(creatives: List[Dict[str, Any]], sessions: List[Dict[str, Any]],

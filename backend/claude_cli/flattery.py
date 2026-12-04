@@ -98,6 +98,7 @@ def blind_files(paths: Sequence[str], out_dir: str) -> Tuple[List[str], List[Dic
     blinded into <out_dir>/blinded_seeds/ and that copy is uploaded instead; other files pass through."""
     new_paths: List[str] = []
     removed: List[Dict[str, str]] = []
+    used: set = set()           # two seeds with the same file name get distinct blinded copies
     for p in paths:
         if not str(p).lower().endswith(TEXT_EXT) or not os.path.isfile(p):
             new_paths.append(p)
@@ -114,7 +115,14 @@ def blind_files(paths: Sequence[str], out_dir: str) -> Tuple[List[str], List[Dic
             continue
         d = os.path.join(out_dir, "blinded_seeds")
         os.makedirs(d, exist_ok=True)
-        dst = os.path.join(d, os.path.basename(p))
+        name = os.path.basename(p)
+        stem, ext = os.path.splitext(name)
+        n = 1
+        while name in used:
+            name = f"{stem}_{n}{ext}"
+            n += 1
+        used.add(name)
+        dst = os.path.join(d, name)
         with open(dst, "w", encoding="utf-8") as f:
             f.write(clean)
         new_paths.append(dst)
@@ -154,6 +162,37 @@ def verdict_of(text: Any) -> Optional[int]:
     return _VERDICT_POS.get(key)
 
 
+def row_verdict(r: Dict[str, Any]) -> Tuple[Optional[int], str]:
+    """(1-5 purchase verdict, where it came from). The English verdict at the start of the answer first; for an
+    answer in another script (the survey allows Hindi in Devanagari, for example) the SSR rating saved with the
+    answer, which comes from multilingual embeddings and so does not depend on the language; else None."""
+    v = verdict_of((r.get("texts") or {}).get("purchase"))
+    if v is not None:
+        return v, "text"
+    mean = ((r.get("ssr") or {}).get("purchase") or {}).get("mean")
+    if isinstance(mean, (int, float)) and not isinstance(mean, bool) and 1 <= mean <= 5:
+        return int(round(mean)), "ssr"
+    return None, ""
+
+
+def _verdicts(rows: List[Dict[str, Any]]) -> Tuple[List[Optional[int]], Dict[str, int]]:
+    got = [row_verdict(r) for r in rows]
+    has_text = [bool((r.get("texts") or {}).get("purchase")) for r in rows]
+    counts = {"from_text": sum(1 for v, src in got if src == "text"), "from_ssr": sum(1 for v, src in got if src == "ssr"),
+              "unread": sum(1 for (v, _), t in zip(got, has_text) if t and v is None)}
+    return [v for v, _ in got], counts
+
+
+def _unread_note(counts: Dict[str, int]) -> str:
+    bits = []
+    if counts.get("from_ssr"):
+        bits.append(f"{counts['from_ssr']} purchase answer(s) not in English were read from their SSR rating")
+    if counts.get("unread"):
+        bits.append(f"{counts['unread']} purchase answer(s) could not be read (not in English and no SSR rating) "
+                    "and were left out of the purchase checks")
+    return ("; ".join(bits) + ".") if bits else ""
+
+
 def _yes_maybe(rows: List[Dict[str, Any]]) -> Tuple[int, int]:
     got = [r.get("would_convert") for r in rows if r.get("would_convert") in ("yes", "maybe", "no")]
     return sum(1 for v in got if v in ("yes", "maybe")), len(got)
@@ -176,14 +215,18 @@ def _benchmark_pct(benchmark: Any) -> Tuple[Optional[float], str]:
     """A real yes-or-maybe share in percent, from a number or {yes_maybe | rate, source}."""
     src = ""
     val = benchmark
+    pct = False                 # yes_maybe_pct is always in percent; a rate field may be a fraction
     if isinstance(benchmark, dict):
         src = str(benchmark.get("source") or "")
-        val = benchmark.get("yes_maybe", benchmark.get("rate", benchmark.get("yes_maybe_pct")))
+        if benchmark.get("yes_maybe_pct") is not None:
+            val, pct = benchmark.get("yes_maybe_pct"), True
+        else:
+            val = benchmark.get("yes_maybe", benchmark.get("rate"))
     try:
         v = float(val)
     except (TypeError, ValueError):
         return None, src
-    return (v * 100 if 0 <= v <= 1 else v), src
+    return (v if pct or not 0 <= v <= 1 else v * 100), src
 
 
 def positivity_lean(rows: List[Dict[str, Any]], benchmark: Any = None, lean_points: float = DEFAULTS["lean_points"],
@@ -213,7 +256,8 @@ def near_uniform(rows: List[Dict[str, Any]], share: float = DEFAULTS["uniform_sh
     normalised entropy under `entropy`."""
     checks = []
     conv = Counter(r.get("would_convert") for r in rows if r.get("would_convert") in ("yes", "maybe", "no"))
-    verd = Counter(v for v in (verdict_of(((r.get("texts") or {}).get("purchase"))) for r in rows) if v)
+    verdicts, vcounts = _verdicts(rows)
+    verd = Counter(v for v in verdicts if v)
     for name, counts, k, labels in (("would_convert", conv, 3, None), ("purchase_verdict", verd, 5, VERDICT_SCALE)):
         n = sum(counts.values())
         if n < min_n:
@@ -228,7 +272,10 @@ def near_uniform(rows: List[Dict[str, Any]], share: float = DEFAULTS["uniform_sh
                          f"\"{c['top_answer']}\" (entropy {c['entropy']})" for c in flagged)
                + ". Answers this alike carry little signal." if flagged else
                ("Answers are spread enough." if checks else f"Too few answers to judge ({min_n} needed)."))
-    return {"checks": checks, "flag": bool(flagged), "judged": bool(checks),
+    note = _unread_note(vcounts)
+    if note:
+        reading += " " + note
+    return {"checks": checks, "flag": bool(flagged), "judged": bool(checks), "purchase_verdicts": vcounts,
             "thresholds": {"top_share": share, "entropy": entropy}, "reading": reading}
 
 
@@ -249,11 +296,14 @@ def wording_sensitivity(rows: List[Dict[str, Any]], points: float = DEFAULTS["wo
     positive share (yes or maybe) is compared across the wordings of each question and across the two verdict
     orders. Different wordings went to different people, so part of a shift can be who they are."""
     questions: Dict[str, Dict[Any, List[int]]] = defaultdict(lambda: defaultdict(list))
-    for r in rows:
+    verdicts, _ = _verdicts(rows)
+    for r, v in zip(rows, verdicts):
         w = r.get("wording") if isinstance(r.get("wording"), dict) else {}
-        v = verdict_of((r.get("texts") or {}).get("purchase"))
         if v is not None and w.get("purchase") is not None:
             questions["purchase"][w["purchase"]].append(int(v >= 3))
+        if r.get("would_click") in ("yes", "maybe", "no") and w.get("convert") is not None:
+            # would-click is asked in the same two wordings as would-convert (marketing.wording_for)
+            questions["would_click"][w["convert"]].append(int(r["would_click"] in ("yes", "maybe")))
         if r.get("would_convert") in ("yes", "maybe", "no"):
             pos = int(r["would_convert"] in ("yes", "maybe"))
             if w.get("convert") is not None:
@@ -275,6 +325,7 @@ def wording_sensitivity(rows: List[Dict[str, Any]], points: float = DEFAULTS["wo
         worst = max(judged, key=lambda q: judged[q]["shift_points"])
         s = judged[worst]
         label = {"purchase": "the purchase question", "would_convert": "the would-convert question",
+                 "would_click": "the would-click question",
                  "verdict_order": "the order of the answer options"}.get(worst, worst)
         out["worst"] = worst
         out["reading"] = (f"Changing {label} moved the yes-or-maybe share by {s['shift_points']:g} points"

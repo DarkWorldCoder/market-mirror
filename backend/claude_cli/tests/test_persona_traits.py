@@ -99,9 +99,6 @@ class SpreadTests(unittest.TestCase):
         self.assertEqual(same["ratio"], 1.0)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class ManifestTests(unittest.TestCase):
     """market-test writes the trait check into run_manifest.json once the people are prepared."""
@@ -141,3 +138,26 @@ class ManifestTests(unittest.TestCase):
         with open(os.path.join(tmp, "run", "run_manifest.json"), encoding="utf-8") as f:
             man = json.load(f)
         self.assertEqual(man["trait_check"]["traits"]["openness"]["n"], 20)
+
+
+class ReviewFixTests(unittest.TestCase):
+    """CodeRabbit review of #947."""
+
+    def test_an_impossible_correlation_matrix_is_refused_up_front(self):
+        t = pt.parse_targets({k: {"mean": 3, "sd": 1} for k in ("a", "b", "c")})
+        with self.assertRaises(ValueError):
+            pt.parse_correlations({"a~b": 0.9, "a~c": 0.9, "b~c": -0.9}, t)
+        ok = pt.parse_correlations({"a~b": 0.5, "a~c": 0.4, "b~c": 0.3}, t)
+        vals, info = pt.sample(100, t, 3, ok)
+        self.assertEqual(info["correlation"], {"a~b": 0.5, "a~c": 0.4, "b~c": 0.3})
+
+    def test_target_sd_zero_needs_no_spread(self):
+        t = pt.parse_targets({"openness": {"mean": 3, "sd": 0}})
+        spread = [{"openness": 2.0 if i % 2 else 4.0} for i in range(20)]
+        self.assertEqual(pt.check(spread, t)["verdict"], "off target")
+        flat = [{"openness": 3.0} for _ in range(20)]
+        self.assertEqual(pt.check(flat, t)["verdict"], "matches")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -582,4 +582,7 @@ def test_trait_spec_validation():
     with pytest.raises(ValueError):
         pp.PersonaSpec.from_dict({"segments": [seg()], "traits": TRAITS,
                                   "trait_correlations": {"openness~risk_taking": 0.3}})
+    with pytest.raises(ValueError):    # each pair is fine, the matrix they make is not (CodeRabbit review of #947)
+        pp.PersonaSpec.from_dict({"segments": [seg()], "traits": {k: {"mean": 3, "sd": 1} for k in ("a", "b", "c")},
+                                  "trait_correlations": {"a~b": 0.9, "a~c": 0.9, "b~c": -0.9}})
     assert pp.PersonaSpec.from_dict({"segments": [seg()]}).traits == {}

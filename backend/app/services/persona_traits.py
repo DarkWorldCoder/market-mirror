@@ -97,7 +97,19 @@ def parse_correlations(raw: Any, targets: Dict[str, Dict[str, Any]]) -> Dict[Tup
         if (targets.get(a) or {}).get("kind") != "scale" or (targets.get(b) or {}).get("kind") != "scale":
             raise ValueError(f"persona_spec.trait_correlations.{pair}: both traits need a mean and sd target")
         out[tuple(sorted((a, b)))] = rv
+    if out:     # the pairs one by one can all be fine while the matrix they make is impossible
+        scale = sorted({t for pair in out for t in pair})
+        if _cholesky(_matrix(scale, out)) is None:
+            raise ValueError("persona_spec.trait_correlations do not form a valid correlation matrix (it must be "
+                             "positive semi-definite); loosen the conflicting pairs, for example "
+                             + ", ".join(f"{a}~{b}: {r:g}" for (a, b), r in sorted(out.items())))
     return out
+
+
+def _matrix(scale: Sequence[str], corr: Dict[Tuple[str, str], float]) -> List[List[float]]:
+    """Correlation matrix over `scale` traits; a tiny ridge lets a positive semi-definite matrix factorise."""
+    return [[1.0 + 1e-6 if i == j else corr.get(tuple(sorted((a, b))), 0.0) for j, b in enumerate(scale)]
+            for i, a in enumerate(scale)]
 
 
 def _stratified_normals(n: int, rng: random.Random) -> List[float]:
@@ -149,8 +161,7 @@ def sample(n: int, targets: Dict[str, Dict[str, Any]], seed: int,
         draws[k] = [round(min(HI, max(LO, t["mean"] + t["sd"] * z)), 1) for z in _stratified_normals(n, rng)]
     corr = correlations or {}
     if corr and len(scale) >= 2 and n >= 3:
-        m = [[1.0 if i == j else corr.get(tuple(sorted((a, b))), 0.0) for j, b in enumerate(scale)] for i, a in enumerate(scale)]
-        low = _cholesky(m)
+        low = _cholesky(_matrix(scale, corr))
         if low is None:
             info["correlation"] = "not applied: the asked correlations are not a valid correlation matrix"
         else:
@@ -223,7 +234,8 @@ def check(people: List[Dict[str, Any]], targets: Dict[str, Dict[str, Any]]) -> D
                 ratio = (sd / t["sd"]) if t["sd"] > 0 else None
                 row["mean_gap"] = round(m - t["mean"], 2)
                 row["sd_ratio"] = round(ratio, 2) if ratio is not None else None
-                ok = abs(m - t["mean"]) <= MEAN_TOL and (ratio is None or SD_RATIO[0] <= ratio <= SD_RATIO[1])
+                spread_ok = (SD_RATIO[0] <= ratio <= SD_RATIO[1]) if ratio is not None else sd <= 1e-9   # SD 0 asks for no spread
+                ok = abs(m - t["mean"]) <= MEAN_TOL and spread_ok
                 row["verdict"] = "too few to judge" if len(xs) < MIN_CHECK_N else ("matches" if ok else "off target")
             else:
                 row["verdict"] = "missing"

@@ -452,7 +452,7 @@ def test_wearout_and_dwell_off_change_nothing():
 
 def test_wearout_is_seeded_recorded_and_declines_with_exposures():
     cs = ft.normalize_creatives([{**c, "wearout": {"decay": 0.9}} if c["id"] == "rd1" else c for c in CREATIVES])
-    kw = dict(waves=2, exposures=5, parallel=1, seed=9, wearout={"decay": 0.4}, landing={"load_seconds": 2})
+    kw = dict(waves=2, exposures=5, parallel=1, seed=9, wearout={"decay": 0.4}, landing=ft.normalize_landing({"load_seconds": 2}))
     a = ft.run_feed_test(FakeLLM(), "m", cs, people(16), **kw)
     b = ft.run_feed_test(FakeLLM(), "m", cs, people(16), **kw)
     assert _strip(a["sessions"]) == _strip(b["sessions"])
@@ -468,7 +468,7 @@ def test_wearout_is_seeded_recorded_and_declines_with_exposures():
 
 def test_dwell_scales_stated_chances_and_times_the_landing_page():
     cs = ft.normalize_creatives(CREATIVES)
-    landing = {"load_seconds": 1, "form_fields": ["name", "phone", "email", "school"], "steps": 2}
+    landing = ft.normalize_landing({"load_seconds": 1, "form_fields": ["name", "phone", "email", "school"], "steps": 2})
     base = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=1, exposures=2, parallel=1, seed=4, landing=landing)
     res = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=1, exposures=2, parallel=1, seed=4, landing=landing,
                            dwell=True)
@@ -506,3 +506,48 @@ def test_bad_wearout_settings_are_refused():
         ft.normalize_creatives([{**CREATIVES[0], "wearout": {"decay": -2}}])
     with pytest.raises(ValueError):
         ft.run_feed_test(FakeLLM(), "m", ft.normalize_creatives(CREATIVES), people(4), wearout="sometimes")
+
+
+class CompletingLLM(FakeLLM):
+    """Like FakeLLM, but every visitor who reaches the landing page finishes the form (FakeLLM's check matches
+    "phone" in the fixed landing text, so nobody ever completes there)."""
+
+    def create(self, **kw):
+        if kw["messages"][0]["content"] == ft.LANDING_SYSTEM:
+            msg = SimpleNamespace(content=json.dumps({"read": True, "started_form": True, "completed": True,
+                                                      "drop_reason": "", "thought": "fine"}))
+            return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason="stop")])
+        return super().create(**kw)
+
+
+def test_dwell_on_the_landing_page_makes_some_finishers_leave_early():
+    """CodeRabbit review of #947: the early-departure path must really be exercised."""
+    cs = ft.normalize_creatives(CREATIVES)
+    landing = ft.normalize_landing({"load_seconds": 0.5, "form_fields": ["name", "phone", "email", "school"], "steps": 2})
+    dwell = {"feed": {"shape": 2.0, "scale": 60}, "landing": {"shape": 0.8, "scale": 20}}   # read the ad, rush the page
+    res = ft.run_feed_test(CompletingLLM(), "m", cs, people(24), waves=1, exposures=2, parallel=1, seed=4,
+                           landing=landing, dwell=dwell)
+    landed = [s for s in res["sessions"] if (s.get("landing") or {}).get("loaded")]
+    early = [s for s in landed if s["landing"]["friction_gate"] == "left_early"]
+    assert early, "no visitor left early: the dwell gate was not exercised"
+    for s in early:
+        assert not s["landing"]["completed"] and "simulated dwell" in s["landing"]["drop_reason"]
+        ld = s["exposure_effects"]["landing_dwell"]
+        assert ld["time_on_page"] < ld["needed_seconds"] == 39.0
+    assert all(s["landing"]["time_on_page"] >= 39.0 for s in landed if s["landing"]["completed"])
+
+
+def test_frequency_curve_reports_applied_multipliers_and_mixed_models():
+    """CodeRabbit review of #947: a creative-only wear-out is reported as applied, and the label says mixed."""
+    cs = ft.normalize_creatives([{**c, "wearout": {"decay": 0.6}} if c["id"] == "rd1" else c for c in CREATIVES])
+    res = ft.run_feed_test(FakeLLM(), "m", cs, people(16), waves=1, exposures=3, parallel=1, seed=9)   # run-level off
+    fc = res["summary"]["frequency_curve"]
+    assert fc["model"].startswith("mixed:") and "rd1" in fc["model"] and "ig1" in fc["model"]
+    assert fc["models_by_creative"]["rd1"] == "wear-out" and fc["models_by_creative"]["ig1"] == "flat"
+    rd = {r["exposure"]: r for r in fc["by_creative"]["rd1"]}
+    ig = {r["exposure"]: r for r in fc["by_creative"]["ig1"]}
+    assert rd[2]["notice_multiplier"] == rd[2]["reference_multiplier"] > 1.0          # the build-up really applied
+    assert ig[2]["notice_multiplier"] == ig[2]["reference_multiplier"] == 0.8
+    assert all(isinstance(s["notice_multiplier"], float) for s in res["sessions"])
+    allrow = {r["exposure"]: r for r in fc["all"]}[2]
+    assert "reference_multiplier" not in allrow and 0.8 < allrow["notice_multiplier"] < rd[2]["notice_multiplier"]
