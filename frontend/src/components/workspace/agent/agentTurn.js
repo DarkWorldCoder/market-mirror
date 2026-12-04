@@ -1,6 +1,7 @@
 // Runs one chat-agent turn into an assistant message of ChatWorkspace. The message must be the reactive copy
 // (messages.value.at(-1)) so every event re-renders its cards.
 import { agentHistory, compareFromCards, newTurnState, reduceAgentEvent, streamAgent } from '../../../workspace/agentChat.js'
+import { latestContext, toolOverrides } from '../../../workspace/routing.js' // [routing]
 
 export { agentChatEnabled, markAnswered } from '../../../workspace/agentChat.js'
 
@@ -8,10 +9,15 @@ export function agentReply(id) {
   return { id, role: 'assistant', content: '', agent: newTurnState() }
 }
 
-export function agentBody({ sessionId, messages, model, run, project, files, resume }) {
+export function agentBody({ sessionId, messages, model, run, project, files, resume, tools, scope }) {
+  const context = latestContext(messages) // [routing] the chat's context state, kept in the conversation record
+  const overrides = toolOverrides(tools)
   return {
     session_id: sessionId,
     messages: agentHistory(messages),
+    ...(context ? { context_state: context } : {}),
+    ...(overrides.pin.length || overrides.block.length ? { tools: overrides } : {}),
+    ...(scope ? { scope } : {}),
     ...(model ? { model } : {}),
     ...(run ? { run } : {}),
     ...(project ? { project } : {}),
@@ -25,6 +31,8 @@ export async function runAgentTurn({ message, body, signal, onChange }) {
     const done = await streamAgent(body, { signal, onEvent: (name, data) => { reduceAgentEvent(message.agent, name, data); onChange?.() } })
     if (done.message) message.content = done.message
     if (done.suggestions?.length) message.suggestions = done.suggestions
+    if (done.context_state) message.context_state = done.context_state // [routing]
+    if (done.route) message.route = done.route
     const compare = compareFromCards(message.agent.cards)
     if (compare) message.compare = compare      // rendered by the chat's embedded CompareRuns
     return done

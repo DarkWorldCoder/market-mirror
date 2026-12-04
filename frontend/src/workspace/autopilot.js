@@ -12,8 +12,8 @@ const path = (id, action = '') => `${PLANS}/${encodeURIComponent(id)}${action ? 
 
 // ---- client --------------------------------------------------------------------------------------------------
 
-export function createPlan({ sessionId, goal, model, run }, request = api) {
-  return request(PLANS, { method: 'POST', body: { session_id: sessionId, goal, ...(model ? { model } : {}), ...(run ? { run } : {}) } })
+export function createPlan({ sessionId, goal, model, run, budget }, request = api) {
+  return request(PLANS, { method: 'POST', body: { session_id: sessionId, goal, ...(model ? { model } : {}), ...(run ? { run } : {}), ...(budget ? { budget_usd: Number(budget) } : {}) } }) // [routing] budget
 }
 export function getPlan(id, since, request = api) {
   return request(path(id) + (since != null ? `?since=${encodeURIComponent(since)}` : ''))

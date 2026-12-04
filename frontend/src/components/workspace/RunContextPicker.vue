@@ -1,22 +1,22 @@
 <template>
   <Popover v-model:open="open">
-    <PopoverTrigger as-child><Button variant="ghost" size="sm" :disabled="disabled" role="combobox" :aria-expanded="open" aria-label="Choose saved run context" class="run-context-trigger"><Database /><span>{{ selected?.title || 'All workspace' }}</span><ChevronDown /></Button></PopoverTrigger>
+    <PopoverTrigger as-child><Button variant="ghost" size="sm" :disabled="disabled" role="combobox" :aria-expanded="open" aria-label="Choose saved run context" class="run-context-trigger"><Database /><span>{{ selected?.title || (scope === 'workspace' ? 'All workspace' : 'Auto') }}</span><ChevronDown /></Button></PopoverTrigger>
     <PopoverContent align="start" side="top" :collision-padding="12" :side-offset="8" :avoid-collisions="true" class="ws-overlay run-context-popup w-80 p-0" :data-theme="theme">
-      <Command><CommandInput placeholder="Search saved runs…" aria-label="Search saved runs" /><CommandList aria-label="Saved run choices" tabindex="0"><CommandEmpty>No matching runs.</CommandEmpty><CommandGroup heading="Conversation context"><CommandItem value="All workspace" @select="choose('')"><FolderOpen />All workspace<Check v-if="!modelValue" class="ml-auto" /></CommandItem></CommandGroup><CommandGroup heading="Saved experiments"><CommandItem v-for="r in runs" :key="r.name" :value="`${r.title} ${r.name}`" @select="choose(r.name)"><FileChartColumn /><span class="run-choice"><b>{{ r.title || r.name }}</b><small>{{ r.people == null ? 'Saved results' : `${r.people} simulated participants` }}</small></span><Check v-if="modelValue === r.name" class="ml-auto" /></CommandItem></CommandGroup></CommandList></Command>
+      <Command><CommandInput placeholder="Search saved runs…" aria-label="Search saved runs" /><CommandList aria-label="Saved run choices" tabindex="0"><CommandEmpty>No matching runs.</CommandEmpty><CommandGroup heading="Conversation context"><CommandItem value="Auto follows this chat" @select="choose('', 'auto')"><Wand2 /><span class="run-choice"><b>Auto</b><small>Follows the run this chat is about</small></span><Check v-if="!modelValue && scope !== 'workspace'" class="ml-auto" /></CommandItem><CommandItem value="All workspace" @select="choose('', 'workspace')"><FolderOpen />All workspace<Check v-if="!modelValue && scope === 'workspace'" class="ml-auto" /></CommandItem></CommandGroup><CommandGroup heading="Saved experiments"><CommandItem v-for="r in runs" :key="r.name" :value="`${r.title} ${r.name}`" @select="choose(r.name)"><FileChartColumn /><span class="run-choice"><b>{{ r.title || r.name }}</b><small>{{ r.people == null ? 'Saved results' : `${r.people} simulated participants` }}</small></span><Check v-if="modelValue === r.name" class="ml-auto" /></CommandItem></CommandGroup></CommandList></Command>
     </PopoverContent>
   </Popover>
 </template>
 <script setup>
 import { computed, ref } from 'vue'
-import { Database, ChevronDown, FolderOpen, FileChartColumn, Check } from 'lucide-vue-next'
+import { Database, ChevronDown, FolderOpen, FileChartColumn, Check, Wand2 } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from '../ui/command'
-const props = defineProps({ modelValue: { type: String, default: '' }, runs: { type: Array, default: () => [] }, disabled: Boolean, theme: { type:String, default:'light' } })
-const emit = defineEmits(['update:modelValue']), open = ref(false)
+const props = defineProps({ modelValue: { type: String, default: '' }, scope: { type: String, default: 'auto' }, runs: { type: Array, default: () => [] }, disabled: Boolean, theme: { type:String, default:'light' } }) // [routing] scope
+const emit = defineEmits(['update:modelValue', 'update:scope']), open = ref(false)
 const selected = computed(() => props.runs.find(r => r.name === props.modelValue))
 defineExpose({openPicker: () => { open.value = true }})
-function choose(name) { emit('update:modelValue', name); open.value = false }
+function choose(name, scope = 'run') { emit('update:modelValue', name); emit('update:scope', name ? 'run' : scope); open.value = false }
 </script>
 <style scoped>
 .run-context-trigger{max-width:260px}.run-context-trigger>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:190px}.run-choice{min-width:0;display:flex;flex-direction:column;gap:3px;white-space:normal;line-height:1.5}.run-choice b{font-weight:500;font-size:13px}.run-choice small{font-size:11px;color:var(--muted)}

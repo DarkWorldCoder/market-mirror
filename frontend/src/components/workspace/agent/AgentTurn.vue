@@ -13,6 +13,7 @@
         <ResultsCard v-else-if="c.kind === 'results'" :artifact="c" @open="(run) => emit('open-run', run)" />
       </template>
     </template>
+    <UsedLine v-if="turn.status !== 'working' && turn.used?.length" :used="turn.used" /><!-- [routing] -->
     <LoadingSkeleton v-if="turn.status === 'working' && !turn.cards.length" class="agent-turn-skeleton" :lines="2" label="Working on your answer" />
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
       <p><CircleAlert :size="15" aria-hidden="true" />{{ turn.error.message }}</p>
@@ -31,6 +32,7 @@ import AudienceDesignCard from './AudienceDesignCard.vue'
 import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
+import UsedLine from './UsedLine.vue' // [routing]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)

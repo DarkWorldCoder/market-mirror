@@ -25,7 +25,7 @@ import { ClipboardList } from 'lucide-vue-next'
 import { formErrors } from '../../../workspace/agentChat.js'
 const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean })
 const emit = defineEmits(['answer'])
-const values = reactive(Object.fromEntries((props.card.fields || []).map((f) => [f.name, ''])))
+const values = reactive(Object.fromEntries((props.card.fields || []).map((f) => [f.name, f.value ?? '']))) // [routing] defaults
 const tried = ref(false)
 const errors = computed(() => formErrors(props.card.fields, values))
 function submit() {

@@ -1,12 +1,12 @@
 <script setup>
 import { computed, ref } from 'vue'
-import { ClipboardPlus, MessageSquare, Sparkles, UsersRound } from 'lucide-vue-next'
+import { ClipboardPlus, MessageSquare, Sparkles, UsersRound, Wand2 } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import { Button } from '../ui/button'
 import { resultsReview } from '../../workspace/teamReview'
 
 const props = defineProps({
-  modelValue: { default: 'standard' },
+  modelValue: { default: 'auto' }, // [routing] Auto by default
   disabled: Boolean,
   theme: { default: 'light' },
   agents: { type: Array, default: () => ['market-analyst', 'critical-reviewer'] },
@@ -20,11 +20,12 @@ const feedback = ref('')
 let inserting = false
 
 const modes = [
+  { id: 'auto', title: 'Auto', icon: Wand2, description: 'MarketMirror decides: a direct answer for most requests, the team when a request needs several analysts.' }, // [routing]
   { id: 'standard', title: 'Solo', icon: Sparkles, description: 'A direct answer from your selected model.' },
   { id: 'team', title: 'Team review', icon: UsersRound, description: 'Specialists review the first answer before your chat model combines their findings.' },
   { id: 'note', title: 'Team note', icon: MessageSquare, description: 'Share a note with teammates without invoking a model.' }
 ]
-const visibleModes = computed(() => props.canComment ? modes : modes.slice(0, 2))
+const visibleModes = computed(() => props.canComment ? modes : modes.slice(0, 3)) // [routing] Auto, Solo, Team
 const activeMode = computed(() => visibleModes.value.find(mode => mode.id === props.modelValue) || modes[0])
 const roles = [
   { id: 'market-analyst', name: 'Market analyst', description: 'Audience fit and commercial implications.' },
@@ -115,7 +116,7 @@ function restoreFocus(event) {
     <PopoverTrigger as-child>
       <button class="chat-mode-trigger" :disabled="disabled" :aria-label="modelValue === 'team' ? 'Configure team reviewers' : 'Choose answer mode'">
         <component :is="activeMode.icon" :size="14" aria-hidden="true" />
-        <span>{{ modelValue === 'team' ? 'Team' : modelValue === 'note' ? 'Note' : 'Solo' }}</span>
+        <span>{{ modelValue === 'team' ? 'Team' : modelValue === 'note' ? 'Note' : modelValue === 'standard' ? 'Solo' : 'Auto' }}</span>
       </button>
     </PopoverTrigger>
     <PopoverContent
