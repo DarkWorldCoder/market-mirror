@@ -236,14 +236,19 @@ async function load() {
   } catch (e) { if (mine === ticket) error.value = e.message || 'Could not open this saved run.' }
   finally { if (mine === ticket) loading.value = false }
 }
+// the tab loads below belong to one run: each takes the run's ticket and drops its result when the run changed
+let runTicket = 0
 async function loadResults() {
+  const mine = runTicket
   const file = resultsFile(detail.value?.files)
   results.error = ''
   if (file === 'summary.json' && detail.value?.summary && Object.keys(detail.value.summary).length) { results.report = withoutHeaderCards(presentReport('summary.json', detail.value.summary)); return }
   if (!file) { results.report = null; return }
   results.loading = true
-  try { results.report = withoutHeaderCards(presentReport(file, await api(`/api/runs/${enc()}/files/${file}`))) }
-  catch (e) { results.error = e.message } finally { results.loading = false }
+  try {
+    const report = withoutHeaderCards(presentReport(file, await api(`/api/runs/${enc()}/files/${file}`)))
+    if (mine === runTicket) results.report = report
+  } catch (e) { if (mine === runTicket) results.error = e.message } finally { if (mine === runTicket) results.loading = false }
 }
 // the card header already shows the verdict, people, would buy and maybe; the Results tab keeps the rest
 function withoutHeaderCards(report) {
@@ -261,11 +266,12 @@ function readFile(file) {
   return reads.get(file)
 }
 async function loadBuyers() {
+  const mine = runTicket
   buyers.error = ''; buyers.loading = true
   try {
     const [survey, feed, stream, config] = await Promise.all(['survey.json', 'feed_test.json', 'thought_stream.json', 'config.json'].map((f) => readFile(f).catch(() => null)))
-    Object.assign(buyers, { survey, feed, stream, index: Array.isArray(config?.persona_index) ? config.persona_index : [], loaded: true })
-  } catch (e) { buyers.error = e.message } finally { buyers.loading = false }
+    if (mine === runTicket) Object.assign(buyers, { survey, feed, stream, index: Array.isArray(config?.persona_index) ? config.persona_index : [], loaded: true })
+  } catch (e) { if (mine === runTicket) buyers.error = e.message } finally { if (mine === runTicket) buyers.loading = false }
 }
 // a file that failed to load is reported; a file the run never saved is simply absent
 async function settle(files) {
@@ -274,8 +280,10 @@ async function settle(files) {
   return { values: out.map((r) => (r.status === 'fulfilled' ? r.value : null)), failed }
 }
 async function loadActivity() {
+  const mine = runTicket
   activity.loading = true; activity.error = ''
   const { values: [timeline, stats, panel, config], failed } = await settle(['timeline.json', 'agent_stats.json', 'analyst_panel.json', 'config.json'])
+  if (mine !== runTicket) return
   activity.timeline = Array.isArray(timeline) ? timeline : []
   activity.agents = Array.isArray(stats) ? stats : Array.isArray(stats?.agents) ? stats.agents : []
   activity.panel = panel && typeof panel === 'object' ? panel : null
@@ -284,8 +292,10 @@ async function loadActivity() {
   activity.loaded = true; activity.loading = false
 }
 async function loadBrain() {
+  const mine = runTicket
   brain.loading = true; brain.error = ''
   const { values: [data, feed], failed } = await settle(['brain_response.json', 'feed_test.json'])
+  if (mine !== runTicket) return
   Object.assign(brain, { data, feed, loaded: true, loading: false, error: failed.length && !data ? `Could not load the brain response (${failed.join('; ')}).` : '' })
 }
 // each tab reads its own files the first time it opens
@@ -317,12 +327,16 @@ function onTabKey(event) {
   select(next)
   nextTick(() => document.getElementById(`${uid}-tab-${next}`)?.focus())
 }
+// another run: forget everything about the previous one, so a failed load never shows the old run's card or errors
 watch(() => props.name, () => {
-  reads.clear(); results.report = null; allReports.value = false
-  Object.assign(buyers, { survey: null, feed: null, stream: null, index: [], loaded: false })
-  activity.loaded = false
+  runTicket++
+  reads.clear(); allReports.value = false
+  detail.value = null; error.value = ''
+  Object.assign(results, { loading: false, error: '', report: null })
+  Object.assign(buyers, { loading: false, error: '', survey: null, feed: null, stream: null, index: [], loaded: false })
+  Object.assign(activity, { loading: false, loaded: false, error: '', timeline: [], agents: [], panel: null, index: null })
   savedIndex.value = undefined
-  Object.assign(brain, { loaded: false, data: null, feed: null })
+  Object.assign(brain, { loading: false, loaded: false, error: '', data: null, feed: null })
   load()
 }, { immediate: true })
 

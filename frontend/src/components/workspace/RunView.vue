@@ -36,7 +36,7 @@
 
       <p v-if="error" class="run-alert" role="alert">
         <TriangleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span>
-        <Button variant="outline" size="sm" @click="load(true)">Try again</Button>
+        <Button variant="outline" size="sm" @click="load(true, true)">Try again</Button>
       </p>
 
       <div class="run-tabs" role="tablist" aria-label="Run views" @keydown="onTabKey">
@@ -84,7 +84,7 @@
                 <li v-for="(t, j) in m.transcript" :key="j" :class="{ mod: t.speaker === 'Moderator' }"><b>{{ t.speaker }}</b><small v-if="t.segment"> · {{ t.segment }}</small>: {{ t.text }}</li>
               </ol>
               <div v-if="m.chartKey && chartFor(m)" class="ws-box" style="margin-top: 10px">
-                <EChart :option="chartFor(m)" :height="240" :label="m.caption" :caption="m.caption" :theme="theme" />
+                <EChart :option="chartFor(m)" :height="answerChartHeight(m.chartKey, mk)" :label="m.caption" :caption="m.caption" :theme="theme" />
               </div>
               <ChatArtifact v-if="m.artifact" :name="name" :file="m.artifact.file" :path="m.artifact.path || []" :title="m.artifact.title" :files="detail.files || []" :theme="theme" />
               <div v-if="m.reportFiles" class="ws-chat-report-links"><button v-for="file in m.reportFiles" :key="file" class="ws-chip" @click="openReport(file)">{{ reportTitle(file) }}</button></div>
@@ -162,7 +162,7 @@
           </template>
           <PeopleExplorer v-else-if="tab === 'people'" :name="name" :theme="theme" preloaded :loading="loading" :data-for="loadedName" :config="config" :survey="survey" :stats="extra['agent_stats.json'] || null" :story="story" @ask="askPerson" />
           <RunActivity v-else-if="tab === 'activity'" :timeline="activityTimeline" :panel="extra['analyst_panel.json'] || null" :agents="agentRows" :index="savedIndex ?? null" :theme="theme" />
-          <SocialFeedPlatform v-else-if="tab === 'feed' && feedReady" :name="name" :files="detail.files || []" />
+          <SocialFeedPlatform v-else-if="tab === 'feed' && feedReady" :name="name" :files="detail.files || []" :refresh-key="status.poll ? lastChecked : ''" />
           <p v-else-if="tab === 'feed'" class="run-none">No social posts were saved in this run.</p>
         </div>
       </div>
@@ -199,7 +199,7 @@ const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the s
 const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
 import {
-  barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
+  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })
@@ -245,8 +245,10 @@ const storeKey = computed(() => `mm-chat-${props.name}`)
 let loadTicket = 0, refreshTimer, refreshInFlight = false, ticks = 0
 const lastChecked = ref('')
 const FILES = ['survey.json', 'feed_test.json', 'config.json', 'feed_story.json', 'thought_stream.json', 'pitch.json', 'analyst_panel.json', 'timeline.json', 'agent_stats.json', 'brain_response.json']
-async function load(quiet = false) {
-  if (quiet && refreshInFlight) return
+// quiet: a background refresh that keeps the page as it is. force: run even while a refresh is in flight (Try again);
+// the newer load wins because each load takes a ticket
+async function load(quiet = false, force = false) {
+  if (quiet && refreshInFlight && !force) return
   const ticket = ++loadTicket, runName = props.name
   refreshInFlight = true
   if (!quiet) loading.value = true
@@ -299,13 +301,14 @@ async function load(quiet = false) {
   }
 }
 watch(() => props.name, () => load(), { immediate: true })
-// a run that is running now refreshes every 8 seconds; a saved one checks about once a minute in case it restarts
+// a run that is running or has not recorded its finish refreshes every 8 seconds; a finished one checks about once a
+// minute in case it restarts
 function refreshVisibleRun() {
   if (document.hidden || !detail.value) return
   ticks++
-  if (status.value.live || ticks % 8 === 0) load(true)
+  if (status.value.poll || ticks % 8 === 0) load(true)
 }
-function onVisible() { if (!document.hidden && status.value.live) load(true) }
+function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
 function onModeKey(e) {
   if (!e.altKey || !/^[1-4]$/.test(e.key)) return
   e.preventDefault()

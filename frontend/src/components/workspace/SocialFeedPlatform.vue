@@ -8,21 +8,26 @@ import LoadingSkeleton from './LoadingSkeleton.vue'
 import FeedAdCard from './FeedAdCard.vue'
 import WorkspacePager from './WorkspacePager.vue'
 
-const props = defineProps({ name: { type: String, required: true }, files: { type: Array, required: true } })
+const props = defineProps({
+  name: { type: String, required: true }, files: { type: Array, required: true },
+  // changes when the run page refreshes a run that is still going, so new posts and replies are read again
+  refreshKey: { type: [String, Number], default: '' }
+})
 const story = ref(null), timeline = ref([]), raw = ref({}), feedTest = ref(null), mode = ref('posts')
 const loading = ref(false), error = ref(''), partial = ref(false)
 const query = ref(''), platform = ref(''), round = ref(''), sort = ref('recorded'), page = ref(0)
 const size = 10
-let ticket = 0
+let ticket = 0, loadedFor = ''
 
 async function load() {
   const id = ++ticket
+  const runName = props.name
   const files = [...props.files]
-  const base = `/api/runs/${encodeURIComponent(props.name)}/files/`
+  const base = `/api/runs/${encodeURIComponent(runName)}/files/`
   const read = file => api(base + encodeURIComponent(file))
-  loading.value = true
-  error.value = ''
-  partial.value = false
+  // a refresh of the run already shown keeps the posts on screen; a new run shows the skeleton
+  const quiet = loadedFor === runName && !error.value
+  if (!quiet) { loading.value = true; error.value = ''; partial.value = false }
   try {
     const social = await Promise.allSettled([
       files.includes('feed_story.json') ? read('feed_story.json') : null,
@@ -48,25 +53,36 @@ async function load() {
     if (id !== ticket) return
     const available = alternatives.filter(result => result.status === 'fulfilled').map(result => result.value)
     const someUnavailable = [...social, ...alternatives].some(result => result.status === 'rejected') || available.some(row => row[2])
-    // set together, so the "no posts, show the ads" switch below never sees ads before the posts arrive
+    const nothing = someUnavailable && !feed && !available.length && !(Array.isArray(rounds) && rounds.length)
+    // a refresh that reads nothing keeps what is on screen and says some sources could not load
+    if (quiet && nothing) { partial.value = true; return }
+    // set together, so the "no posts, show the ads" default below never sees ads before the posts arrive
     story.value = feed
     feedTest.value = ft
     timeline.value = Array.isArray(rounds) ? rounds : []
     raw.value = Object.fromEntries(available.map(([source, rows]) => [source, rows]))
-    if (someUnavailable && !feed && !available.length && !timeline.value.length) error.value = 'Could not open the saved social activity. Try loading it again.'
+    loadedFor = runName
+    if (nothing) error.value = 'Could not open the saved social activity. Try loading it again.'
     else partial.value = someUnavailable
   } finally {
     if (id === ticket) loading.value = false
   }
 }
-// reload only when the run or its list of social files changes; the run page refreshes its file list often
+// reload when the run, its list of social files or the page's refresh key changes (the key moves only while the run
+// is still going), not on every refresh of the run page's file list
 const SOCIAL = /^(feed_story|timeline|feed_test)\.json$|^(posts|comments)_\w+\.json$/
-watch(() => `${props.name}|${props.files.filter((f) => SOCIAL.test(f)).join(',')}`, load, { immediate: true })
-watch(() => props.name, () => { query.value = ''; platform.value = ''; round.value = ''; sort.value = 'recorded' })
+watch(() => `${props.name}|${props.files.filter((f) => SOCIAL.test(f)).join(',')}|${props.refreshKey}`, load, { immediate: true })
+watch(() => props.name, () => { query.value = ''; platform.value = ''; round.value = ''; sort.value = 'recorded'; page.value = 0; modeFor = '' })
 
 const posts = computed(() => socialPosts(story.value, raw.value))
 const ads = computed(() => feedAds(feedTest.value))
-watch([posts, ads, loading], ([p, a, busy]) => { if (!busy) mode.value = !p.length && a.length ? 'ads' : 'posts' })
+// posts first, or ads when a run saved no posts; set once per run so a refresh keeps the reader's choice
+let modeFor = ''
+watch([posts, ads, loading], ([p, a, busy]) => {
+  if (busy || modeFor === props.name || loadedFor !== props.name) return
+  mode.value = !p.length && a.length ? 'ads' : 'posts'
+  modeFor = props.name
+})
 const platforms = computed(() => [...new Set(posts.value.map(post => post.platform))])
 const rounds = computed(() => [...new Set(posts.value.map(post => post.round).filter(value => Number.isFinite(value)))].sort((a, b) => a - b))
 const filtered = computed(() => {
@@ -81,7 +97,9 @@ const filtered = computed(() => {
   if (sort.value === 'likes') return rows.sort((a, b) => (b.likes ?? -1) - (a.likes ?? -1))
   return rows
 })
-watch([query, platform, round, sort, posts], () => { page.value = 0 })
+// new filters start at page one; new posts from a refresh keep the page unless it no longer exists
+watch([query, platform, round, sort], () => { page.value = 0 })
+watch(() => filtered.value.length, (n) => { page.value = Math.min(page.value, Math.max(0, Math.ceil(n / size) - 1)) })
 const visible = computed(() => filtered.value.slice(page.value * size, (page.value + 1) * size))
 const activity = computed(() => timeline.value
   .filter(row => Number.isFinite(row.round_num) && Number.isFinite(row.total_actions) && row.total_actions >= 0)

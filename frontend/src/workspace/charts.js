@@ -61,6 +61,22 @@ function base(p) {
 /** Chart height for a horizontal bar chart with `rows` categories: every row keeps a readable band. */
 export const barsHeight = (rows, { min = 260, per = 28, extra = 60 } = {}) => Math.max(min, extra + per * Math.max(0, Number(rows) || 0))
 
+/**
+ * Height for a chart shown under an answer in the run's chat, by its chart key: bar charts with one row per segment,
+ * objection, country, community, age or funnel step grow with their rows (as on the Results tab); others stay 240 px.
+ */
+export function answerChartHeight(chartKey, mk) {
+  const rows = (list) => (Array.isArray(list) ? list.length : 0)
+  switch (chartKey) {
+    case 'segments': return barsHeight(rows(mk?.by_segment), { min: 240 })
+    case 'objections': return barsHeight(rows(mk?.objections), { min: 220 })
+    case 'by_country': case 'by_community': case 'by_age': return barsHeight(rows(mk?.[chartKey]), { min: 240 })
+    case 'funnel': return barsHeight(rows(mk?.funnel), { min: 240 })
+    case 'pricing': return barsHeight(rows(mk?.pricing?.by_segment) * 2, { min: 240 })
+    default: return 240
+  }
+}
+
 /** Would-convert split (yes / maybe / no) per segment, with the shrunk "yes" when the run has it. Every saved
  *  segment is drawn; size the chart with barsHeight(rows). */
 export function segmentsOption(mk) {
