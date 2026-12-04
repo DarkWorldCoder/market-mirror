@@ -38,7 +38,9 @@ PY
   )
   HOME_DIR="${HOME_DIR:-$HOME/.market-mirror/engine}"
 fi
-PY="$HOME_DIR/backend/.venv/bin/python"
+# MARKET_MIRROR_PYTHON lets a caller that already runs the engine (the workspace app's chat agent) pass its own
+# interpreter, so a checkout without backend/.venv still works.
+PY="${MARKET_MIRROR_PYTHON:-$HOME_DIR/backend/.venv/bin/python}"
 CLI="$HOME_DIR/backend/claude_cli/mirofish.py"
 
 say() { printf '%s\n' "$*" >&2; }
