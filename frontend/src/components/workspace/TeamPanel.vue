@@ -10,7 +10,7 @@
 
     <Card>
       <CardHeader>
-        <CardTitle>Workspace</CardTitle>
+        <h2 data-slot="card-title" class="leading-none font-semibold">Workspace</h2>
         <CardDescription>{{ isOwner ? 'The name your teammates see.' : `You are ${roleText(role)} here.` }}</CardDescription>
         <CardAction v-if="data"><Badge variant="secondary">{{ role }}</Badge></CardAction>
       </CardHeader>
@@ -35,7 +35,7 @@
 
     <Card>
       <CardHeader>
-        <CardTitle>Team members</CardTitle>
+        <h2 data-slot="card-title" class="leading-none font-semibold">Team members</h2>
         <CardDescription>Viewers read chats, projects and runs. Editors also ask the model and edit. Owners also manage people.</CardDescription>
         <CardAction><span class="text-muted-foreground text-sm">{{ data?.members.length || 0 }}</span></CardAction>
       </CardHeader>
@@ -55,7 +55,7 @@
 
     <Card v-if="signedIn && isOwner">
       <CardHeader>
-        <CardTitle>Invite teammates</CardTitle>
+        <h2 data-slot="card-title" class="leading-none font-semibold">Invite teammates</h2>
         <CardDescription>Anyone with the link can join once. No email is sent; share the link yourself.</CardDescription>
       </CardHeader>
       <CardContent class="grid gap-5">
@@ -86,7 +86,7 @@
 
     <Card v-if="signedIn">
       <CardHeader>
-        <CardTitle>Your account</CardTitle>
+        <h2 data-slot="card-title" class="leading-none font-semibold">Your account</h2>
         <CardDescription>{{ account.account.email }}</CardDescription>
         <CardAction><Button variant="outline" size="sm" @click="logout"><LogOut aria-hidden="true" />Sign out</Button></CardAction>
       </CardHeader>
@@ -102,7 +102,7 @@
 
     <Card v-if="!signedIn">
       <CardHeader>
-        <CardTitle>Working with teammates</CardTitle>
+        <h2 data-slot="card-title" class="leading-none font-semibold">Working with teammates</h2>
         <CardDescription>This app runs for you alone on this computer.</CardDescription>
       </CardHeader>
       <CardContent class="text-muted-foreground grid gap-2 text-sm">
@@ -120,7 +120,7 @@ import { Check, Copy, Link2, LogOut, Mail, Plus, UserMinus } from 'lucide-vue-ne
 import { Avatar } from '../ui/avatar'
 import { Badge } from '../ui/badge'
 import { Button } from '../ui/button'
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card'
+import { Card, CardAction, CardContent, CardDescription, CardHeader } from '../ui/card'
 import { Input } from '../ui/input'
 import { Label } from '../ui/label'
 import { NativeSelect } from '../ui/native-select'
