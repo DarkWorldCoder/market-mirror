@@ -81,6 +81,31 @@ test('a person with neither city nor country gets no country place', () => {
   assert.ok(Array.isArray(geo.placeOfCountry('India, Mixed')))
 })
 
+test('the person card closes and stays closed while the page keeps the same person selected', async () => {
+  const { ref, nextTick } = await import('vue')
+  const selected = ref('12')
+  const card = geo.personCard(() => selected.value)
+  assert.equal(card.isOpen.value, true)
+  card.close()
+  assert.equal(card.isOpen.value, false)
+  // a parent that ignores the empty select, or a live refresh that selects the same person again
+  selected.value = '12'
+  await nextTick()
+  assert.equal(card.isOpen.value, false)
+  // choosing the same person again from the map or the list opens it
+  card.open()
+  assert.equal(card.isOpen.value, true)
+  card.close()
+  // selecting someone else opens the card for them
+  selected.value = '7'
+  await nextTick()
+  assert.equal(card.isOpen.value, true)
+  // the parent clearing the selection closes it too
+  selected.value = ''
+  await nextTick()
+  assert.equal(card.isOpen.value, false)
+})
+
 test('firstOf shows a page of a list with the full count', () => {
   const list = Array.from({ length: 95 }, (_, i) => i)
   assert.deepEqual(geo.firstOf(list, 40), { items: list.slice(0, 40), total: 95, more: 55 })

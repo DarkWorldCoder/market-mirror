@@ -1,5 +1,6 @@
 // Where to put a simulated person on the flat world map: the centre of their saved country (Codex's bundled Natural
 // Earth geography), spread a little so people in one country do not sit on one point. Cities are not geocoded.
+import { computed, ref, watch } from 'vue'
 import { countryCenter } from './audienceGeography'
 
 /** "India, Mixed" or "India / Kenya": the first part that names a known country, as [lon, lat]. */
@@ -83,6 +84,21 @@ export function placementLine({ total, atCity, nearCentre, notPlaced }) {
   if (nearCentre) parts.push(`${nearCentre} near their country's centre`)
   if (notPlaced) parts.push(`${notPlaced} not on the map (no place saved)`)
   return parts.join(', ')
+}
+
+/**
+ * The map's person card. It stays closed once the reader closes it (X or Escape), even if the page keeps that person
+ * selected or a live refresh selects them again; choosing someone (open) or selecting another person opens it.
+ * `selected` is a getter for the selected id.
+ */
+export function personCard(selected) {
+  const closedFor = ref(null)
+  watch(selected, (id) => { if (id !== closedFor.value) closedFor.value = null }, { flush: 'sync' })
+  return {
+    isOpen: computed(() => !!selected() && selected() !== closedFor.value),
+    close() { closedFor.value = selected() || null },
+    open() { closedFor.value = null }
+  }
 }
 
 /** The first `shown` items, with the full count, for lists that load more in steps. */

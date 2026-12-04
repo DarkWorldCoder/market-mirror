@@ -1,5 +1,5 @@
 <template>
-  <section class="wfm" :class="{ big, dark: theme === 'dark' }" aria-label="World map of simulated people and their social interactions">
+  <section ref="rootEl" class="wfm" :class="{ big, narrow, dark: theme === 'dark' }" aria-label="World map of simulated people and their social interactions" @keydown.esc="onEscape">
     <div v-if="!people.length" class="wfm-empty" role="status">
       <MapPin :size="20" aria-hidden="true" />
       <b>Nobody to show on the map</b>
@@ -26,14 +26,14 @@
     <div class="wfm-body">
       <div class="wfm-mapcol">
         <RealWorldMap ref="mapRef" :points="mapPoints" :arcs="mapArcs" :pulses="mapPulses" :basemap="basemap" :globe="globe" :heat="heat"
-          :cluster="people.length > 300" :mix-keys="legend.map((l) => ({ key: l.key, color: l.color }))" :theme="theme" :height="height" :label="summary" @select="(id) => $emit('select', id)">
+          :cluster="people.length > 300" :mix-keys="legend.map((l) => ({ key: l.key, color: l.color }))" :theme="theme" :height="height" :label="summary" @select="choose">
           <template #overlay>
             <div class="gm-top">
               <div class="gm-search">
                 <Search :size="15" aria-hidden="true" />
                 <input v-model="query" type="search" role="combobox" placeholder="Search a person, city or segment" aria-label="Search the map" aria-autocomplete="list"
                   :aria-expanded="!!suggestions.length" aria-haspopup="listbox" aria-controls="gm-suggest" :aria-activedescendant="suggestions[hit] ? `gm-opt-${hit}` : null"
-                  @keydown.down.prevent="moveHit(1)" @keydown.up.prevent="moveHit(-1)" @keydown.enter.prevent="pick(suggestions[hit] || suggestions[0])" @keydown.esc="query = ''" />
+                  @keydown.down.prevent="moveHit(1)" @keydown.up.prevent="moveHit(-1)" @keydown.enter.prevent="pick(suggestions[hit] || suggestions[0])" @keydown.esc="clearSearch" />
                 <button v-if="query" type="button" class="gm-x" aria-label="Clear search" @click="query = ''"><X :size="14" /></button>
               </div>
               <button type="button" class="gm-chip" :aria-expanded="panelOpen" aria-controls="wfm-layers-panel" @click="panelOpen = !panelOpen"><SlidersHorizontal :size="14" aria-hidden="true" />{{ colorBy === 'verdict' ? 'By answer' : 'By segment' }}{{ heat ? ' · glow' : '' }}</button>
@@ -44,7 +44,7 @@
                 <span><b>{{ sg.title }}</b><small>{{ sg.sub }}</small></span>
               </li>
             </ul>
-            <div v-if="panelOpen" id="wfm-layers-panel" class="wfm-panel" role="group" aria-label="Colour and glow" @keydown.esc="panelOpen = false">
+            <div v-if="panelOpen" id="wfm-layers-panel" class="wfm-panel" role="group" aria-label="Colour and glow" @keydown.esc.stop="panelOpen = false">
               <p>Colour people by</p>
               <div class="wfm-seg" role="group" aria-label="Colour people by">
                 <button type="button" :aria-pressed="colorBy === 'segment'" @click="colorBy = 'segment'">Segment</button>
@@ -52,11 +52,13 @@
               </div>
               <label class="wfm-switch"><input v-model="heat" type="checkbox" /><span>{{ hasVerdicts ? 'Glow where people said yes' : 'Glow where people are' }}</span></label>
             </div>
-            <article v-else-if="selectedRow" class="gm-card" aria-label="Selected person">
+            <!-- on a narrow map the card moves below the map, so it is never clipped or covers the map -->
+            <Teleport v-else-if="cardVisible" :to="`#${cardSlot}`" :disabled="!narrow" defer>
+            <article class="gm-card" :class="{ below: narrow }" aria-label="Selected person" @keydown.esc.stop="closeCard">
               <header>
                 <span class="gm-dot" :style="{ background: pointColor(selectedRow) }" aria-hidden="true"></span>
                 <div><h4>{{ selectedRow.name || `Person ${selected}` }}</h4><small>{{ [selectedRow.segment, selectedPlace].filter(Boolean).join(' · ') }}</small></div>
-                <button type="button" class="gm-x" aria-label="Close" @click="$emit('select', '')"><X :size="15" /></button>
+                <button ref="closeBtn" type="button" class="gm-x" aria-label="Close" title="Close (Esc)" @click.stop="closeCard"><X :size="15" aria-hidden="true" /></button>
               </header>
               <p v-if="selectedVerdict" class="gm-verdict" :class="selectedVerdict"><i class="wfm-swatch" :class="VERDICT_SHAPES[selectedVerdict]" :style="{ '--sw': VERDICT_COLORS[selectedVerdict] }" aria-hidden="true"></i>Would buy: {{ { yes: 'yes', maybe: 'maybe', no: 'no' }[selectedVerdict] }} <small>simulated</small></p>
               <blockquote v-if="selectedQuote">“{{ selectedQuote }}”</blockquote>
@@ -65,6 +67,7 @@
                 <button type="button" @click="$emit('profile', selected)"><IdCard :size="14" aria-hidden="true" />Full profile</button>
               </div>
             </article>
+            </Teleport>
           </template>
           <template #corner>
             <!-- hidden while a person card is open, so the map type tiles never cover it -->
@@ -79,6 +82,7 @@
             </div>
           </template>
         </RealWorldMap>
+        <div :id="cardSlot" class="wfm-card-slot"></div>
         <ul class="wfm-legend" aria-label="Colour key">
           <li v-for="l in legend" :key="l.key" :title="l.members ? l.members.join(', ') : null"><i class="wfm-swatch" :class="l.shape || 'solid'" :style="{ '--sw': l.color }" aria-hidden="true"></i>{{ l.label }}</li>
         </ul>
@@ -103,7 +107,7 @@
         <h5 id="wfm-feed-title"><Brain :size="14" aria-hidden="true" />{{ feedTitle }} <small>{{ stepFeed.total > stepFeed.items.length ? `${stepFeed.items.length} of ${stepFeed.total} · ` : '' }}simulated</small></h5>
         <ol>
           <li v-for="(t, i) in stepFeed.items" :key="i" :class="{ account: t.account }" :style="{ '--seg': t.account ? 'var(--line)' : t.color }">
-            <button type="button" :disabled="!!t.account" :title="t.account ? t.account : `Open ${t.who}`" @click="$emit('select', String(t.agent_id))">
+            <button type="button" :disabled="!!t.account" :title="t.account ? t.account : `Open ${t.who}`" @click="choose(String(t.agent_id))">
               <b>{{ t.who }}</b><small>{{ [t.account || t.segment, t.country].filter(Boolean).join(' · ') }}</small>
               <span class="wfm-kind" :class="t.kind">{{ t.kindLabel }}</span>{{ t.text }}
               <em v-if="t.did">{{ t.did }}</em>
@@ -174,11 +178,11 @@
 <script setup>
 // The audience on a flat world map: Codex's bundled Natural Earth country shapes drawn with ECharts, every simulated
 // person at their country, and who replied to, liked, quoted or shared whom in each social round, from feed_story.json.
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { Brain, Heart, IdCard, Layers, List, Map as MapIcon, MapPin, MessageCircle, Moon, Navigation, Pause, Play, Repeat2, Satellite, Search, SlidersHorizontal, UserRound, UsersRound, X } from 'lucide-vue-next'
 import EChart from './EChart.vue'
 import RealWorldMap from './RealWorldMap.vue'
-import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
+import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
 import { availableBasemaps, loadMapConfig } from '../../workspace/mapConfig'
 import { feedEdges, plainDid } from '../../workspace/runActivity'
@@ -337,12 +341,26 @@ function moveHit(d) { const n = suggestions.value.length; if (n) hit.value = (hi
 function pick(sg) {
   if (!sg) return
   query.value = ''
-  if (sg.kind === 'person') { emit('select', sg.id); const pos = positions.value[sg.id]; if (pos) mapRef.value?.flyTo(pos[0], pos[1], 9) }
+  if (sg.kind === 'person') { choose(sg.id); const pos = positions.value[sg.id]; if (pos) mapRef.value?.flyTo(pos[0], pos[1], 9) }
   else if (sg.kind === 'place') mapRef.value?.flyTo(sg.at[0], sg.at[1], sg.city ? 9 : 4)
   else colorBy.value = 'segment'
 }
 const selectedRow = computed(() => people.value.find((p) => String(p.agent_id) === props.selected) || null)
-const cardOpen = computed(() => !!selectedRow.value && !panelOpen.value)
+// the card closes on X or Escape even when the page keeps the person selected (a live refresh, a picker that writes
+// the value back); picking a person again opens it
+const card = personCard(() => props.selected)
+const cardVisible = computed(() => !!selectedRow.value && card.isOpen.value)
+const cardOpen = computed(() => cardVisible.value && !panelOpen.value)
+const rootEl = ref(null), closeBtn = ref(null), narrow = ref(false), cardSlot = `wfm-card-${useId()}`
+function choose(id) { card.open(); emit('select', id) }
+function closeCard() {
+  card.close()
+  emit('select', '')
+  // keep keyboard focus on the map rather than losing it with the removed card
+  nextTick(() => rootEl.value?.querySelector('.rwm-canvas')?.focus({ preventScroll: true }))
+}
+function clearSearch(e) { if (query.value) { query.value = ''; e.stopPropagation() } }
+function onEscape() { if (panelOpen.value) panelOpen.value = false; else if (cardVisible.value) closeCard() }
 const selectedPlace = computed(() => { const l = located.value[props.selected]; return l ? (l.exact ? `${l.city}, ${selectedRow.value?.country}` : selectedRow.value?.country) : selectedRow.value?.country })
 const selectedVerdict = computed(() => verdictById.value[props.selected] || '')
 const selectedQuote = computed(() => {
@@ -387,7 +405,7 @@ const allRows = computed(() => people.value.map((x) => {
 }))
 const peopleRows = computed(() => firstOf(allRows.value, peopleShown.value))
 function selectFromList(r) {
-  emit('select', r.id)
+  choose(r.id)
   if (r.pos) mapRef.value?.flyTo(r.pos[0], r.pos[1], 8)
 }
 
@@ -430,8 +448,14 @@ watch(() => steps.value.length, (n, old) => {
   else if (!old && n) step.value = n - 1
 }, { immediate: true })
 
-onMounted(async () => { loadMapConfig().then((c) => { mapCfg.value = c }); gazetteer.value = await loadGazetteer() })
-onBeforeUnmount(() => clearInterval(timer))
+let sizeObserver = null
+onMounted(async () => {
+  if (typeof ResizeObserver !== 'undefined' && rootEl.value) {
+    sizeObserver = new ResizeObserver(() => { narrow.value = (rootEl.value?.querySelector('.wfm-mapcol')?.clientWidth || 999) < 560 })
+    sizeObserver.observe(rootEl.value)
+  }
+  loadMapConfig().then((c) => { mapCfg.value = c }); gazetteer.value = await loadGazetteer() })
+onBeforeUnmount(() => { clearInterval(timer); sizeObserver?.disconnect() })
 </script>
 
 <style scoped>
@@ -452,9 +476,12 @@ onBeforeUnmount(() => clearInterval(timer))
 .gm-suggest span { display: grid; min-width: 0; }
 .gm-suggest b { color: var(--text); font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gm-suggest small { font-size: 11.5px; }
-.gm-card { margin-top: 8px; width: min(320px, calc(100vw - 120px)); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.2); display: grid; gap: 8px; animation: gm-in .18s ease-out; }
+.gm-card { margin-top: 8px; width: min(320px, 100%); box-sizing: border-box; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(0,0,0,.2); display: grid; gap: 8px; animation: gm-in .18s ease-out; }
 @media (prefers-reduced-motion: reduce) { .gm-card { animation: none; } }
 @keyframes gm-in { from { opacity: 0; transform: translateY(-4px); } }
+/* below a narrow map: full width, in the page flow */
+.gm-card.below { width: 100%; margin: 0; box-shadow: none; animation-name: gm-up; }
+.wfm-card-slot:empty { display: none; }
 .gm-card header { display: flex; gap: 10px; align-items: flex-start; }
 .gm-card header > div { flex: 1; min-width: 0; }
 .gm-card h4 { margin: 0; font-size: 15px; }
@@ -486,9 +513,6 @@ onBeforeUnmount(() => clearInterval(timer))
   .gm-more { flex-wrap: wrap; max-width: 190px; }
   .gm-search { width: calc(100vw - 96px); }
   .gm-suggest { width: calc(100vw - 96px); }
-  /* the place card becomes a bottom sheet, as in maps apps */
-  .gm-card { position: fixed; left: 8px; right: 8px; bottom: 8px; width: auto; z-index: 60; border-radius: 16px 16px 14px 14px; box-shadow: 0 -6px 30px rgba(0,0,0,.25); animation-name: gm-up; }
-  .gm-card::before { content: ''; justify-self: center; width: 36px; height: 4px; border-radius: 4px; background: var(--line); margin: -4px 0 2px; }
 }
 @keyframes gm-up { from { opacity: 0; transform: translateY(16px); } }
 .wfm-layers-btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; padding: 6px 10px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.12); max-width: 100%; }
