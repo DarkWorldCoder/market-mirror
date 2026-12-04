@@ -26,7 +26,7 @@ provide("tabs-list-variant", computed(() => (vertical.value ? "vertical" : props
 
 const variantClass = computed(() => {
   if (vertical.value) return "w-56 max-w-full shrink-0 flex-col items-stretch gap-0.5";
-  if (props.variant === "line") return "w-full justify-start gap-4 overflow-x-auto border-b border-border [scrollbar-width:thin]";
+  if (props.variant === "line") return "w-full justify-start gap-4 overflow-x-auto border-b border-border [contain:inline-size] [scrollbar-width:thin]";
   return "min-h-9 max-w-full justify-start overflow-x-auto rounded-lg bg-muted p-0.5 [scrollbar-width:thin]";
 });
 </script>
