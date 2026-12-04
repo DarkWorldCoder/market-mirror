@@ -45,7 +45,7 @@
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
           <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
-          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
+          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="String(s.label || s)" type="button" :disabled="busy" :title="chipBehavior(s) === 'fill' ? 'Fills the message box for you to finish' : ''" @click="useSuggestion(s)">{{ s.label || s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
@@ -91,7 +91,7 @@
         </div>
       </div>
         <div v-if="!messages.length" class="direct-starters" :class="{ four: homeStarters.length === 4 }">
-          <button v-for="s in homeStarters" :key="s.title" @click="s.to ? router.push(s.to) : s.action ? selectFeature(s) : send(s.prompt)"><component :is="s.icon" /><span><b>{{ s.title }}</b><small>{{ s.text }}</small></span></button>
+          <button v-for="s in homeStarters" :key="s.title" @click="s.to ? router.push(s.to) : s.action ? selectFeature(s) : useSuggestion(s)"><component :is="s.icon" /><span><b>{{ s.title }}</b><small>{{ s.text }}</small></span></button>
         </div>
         <section v-if="!messages.length && !activeProject && latestRun" class="dw-quick" aria-label="Quick looks at your latest experiment">
           <span class="dw-quick-label" :title="latestRun.title || latestRun.name">Latest: {{ displayTitle(latestRun.title || latestRun.name) }} <small>instant, free</small></span>
@@ -188,6 +188,7 @@ import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab 
 import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
+import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
 import { runLink } from '../../router/index.js'
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
@@ -224,7 +225,18 @@ function useChip(chip) {
   if (busy.value || !chip) return
   if (chip.kind === 'compare') { compareInChat(chip.run, chip.other); return }
   selectedRun.value = chip.run
+  // [chat-inline] a chip that needs the user's words (a price, a question) fills the box; complete ones send
+  const a = chipAction(chip)
+  if (a.behavior === 'fill') { fillComposer(a); return }
   send(chip.prompt, { chip })
+}
+// [chat-inline] every chip source: complete requests send at once, the rest fill the composer (chipAction.js)
+function fillComposer(a) { draft.value = a.text; composer.value?.setValue(a.text); composer.value?.place(a.select) }
+function useSuggestion(chip) {
+  if (busy.value || !chip) return
+  const a = chipAction(chip)
+  if (a.behavior === 'fill') fillComposer(a)
+  else send(a.text)
 }
 // actions from an in-chat run card: asking people and focus groups go to the chat agent, which shows the cost
 // on the approval card before anything runs; comparing is read from saved files
@@ -417,7 +429,7 @@ function selectFeature(feature, rest = '') {
   else if (feature.action === 'analyze') openWebPreview()
   else if (feature.action === 'experiment') startExperiment()
   else if (feature.action === 'runs') send('Show my saved runs and reports.')
-  else setDraft(feature.prompt)
+  else if (feature.prompt) useSuggestion(feature)
 }
 // The full Settings or Connections panel, from a view card's link (their internals stay on their own pages).
 function openPanel(panel) {
@@ -541,13 +553,13 @@ const STORE = 'mm-conversations-v1'
 let controller = null, ticket = 0
 const starters = [
  { title: 'New experiment', text: 'Choose a test and set it up', icon: Lightbulb, action: 'experiment' },
- { title: 'Explore my audience', text: 'People, responses and 3D views', icon: UsersRound, prompt: 'Show my saved runs so I can explore the simulated audience.' },
- { title: 'Understand the results', text: 'Charts and reports in this chat', icon: ChartNoAxesCombined, prompt: 'Show my saved reports and help me choose a result to explore.' },
+ { title: 'Explore my audience', text: 'People, responses and 3D views', icon: UsersRound, prompt: 'Show my saved runs so I can explore the simulated audience.', behavior: 'send' },
+ { title: 'Understand the results', text: 'Charts and reports in this chat', icon: ChartNoAxesCombined, prompt: 'Show my saved reports and help me choose a result to explore.', behavior: 'send' },
 ]
 const greeting = (() => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening' })()
 const latestRun = computed(() => props.runs[0] || null)
 const homeStarters = computed(() => props.runs.length > 1
-  ? [...starters, { title: 'Compare experiments', text: 'Two runs side by side', icon: GitCompare, prompt: 'Compare my last two experiments' }]
+  ? [...starters, { title: 'Compare experiments', text: 'Two runs side by side', icon: GitCompare, prompt: 'Compare my last two experiments', behavior: 'send' }]
   : starters)
 // these three are answered from the saved run in this browser, without a model call
 const quickLooks = [

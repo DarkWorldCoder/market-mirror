@@ -3,6 +3,7 @@
 import { decisionText, decisionTone, displayTitle, shortText } from './compareRuns.js'
 import { sampleCount } from './charts.js'
 import { plural } from './plural.js'
+import { chipBehavior } from './chipAction.js'
 
 /**
  * The run page's tabs (RunView.vue), same ids and order, so "Open full page" lands on the matching tab, then the two
@@ -292,11 +293,12 @@ export function nextStepChips({ run, title = '', runs = [], files = [], summary 
   if (files.includes('config.json')) chips.push({ id: 'map', label: 'Show the world map', prompt: 'Show the world map', run, cost: 'free', kind: 'view', tab: 'market' })
   const other = compareChoices(runs, run, 1)[0]
   if (other) chips.push({ id: 'compare', label: 'Compare with the last run', prompt: `Compare ${label} with ${other.title}`, run, other: other.name, cost: 'free', kind: 'compare' })
-  if (mk.pricing || mk.offer) chips.push({ id: 'cheaper', label: 'Test a cheaper price', prompt: `Test a cheaper price for ${label}: plan a rerun of the buyer survey with a lower price, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent' })
+  if (mk.pricing || mk.offer) chips.push({ id: 'cheaper', label: 'Test a cheaper price', prompt: `Test a cheaper price for ${label}: <new price, for example $7 a month>. Plan a rerun of the buyer survey at that price, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent', behavior: 'fill' })
   if (mk.by_segment?.length > 1) chips.push({ id: 'segments', label: 'Which audience should we target?', prompt: 'Which audience should we target?', query: 'segment', run, cost: 'free', kind: 'local' })
   if (hasFeed(files)) chips.push({ id: 'feed', label: 'Show the social feed', prompt: 'Show the social feed', run, cost: 'free', kind: 'view', tab: 'feed' })
-  chips.push({ id: 'follow-up', label: 'Ask the buyers a follow-up', prompt: `Ask the simulated buyers from ${label} a follow-up question, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent' })
+  chips.push({ id: 'follow-up', label: 'Ask the buyers a follow-up', prompt: `Ask the simulated buyers from ${label} this follow-up question: <your question>. Show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent', behavior: 'fill' })
   // keep one paid idea in view when there is room, so the free ones do not crowd it out
+  for (const c of chips) if (!c.behavior) c.behavior = chipBehavior(c)
   const fit = chips.filter((c) => !skip.has(c.id))
   const free = fit.filter((c) => c.cost === 'free'), paid = fit.filter((c) => c.cost !== 'free')
   return [...free.slice(0, Math.max(limit - 1, limit - paid.length)), ...paid].slice(0, limit)
