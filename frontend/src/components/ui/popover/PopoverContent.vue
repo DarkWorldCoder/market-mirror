@@ -1,6 +1,6 @@
 <script setup>
 import { reactiveOmit } from "@vueuse/core";
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 import { PopoverContent, PopoverPortal, useForwardPropsEmits } from "reka-ui";
 
 defineOptions({ inheritAttrs: false });

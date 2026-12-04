@@ -1,6 +1,6 @@
 <script setup>
 import { computed } from "vue";
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 
 // Initials avatar (no images are stored for people), sized like shadcn's Avatar.
 const props = defineProps({ name: { type: String, default: "" }, class: { type: null, required: false } });
@@ -11,5 +11,5 @@ const initials = computed(() => {
 </script>
 
 <template>
-  <span data-slot="avatar" :class="cn('bg-muted text-foreground relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-xs font-medium', props.class)" aria-hidden="true">{{ initials }}</span>
+  <span data-slot="avatar" :class="cn('bg-muted text-foreground relative flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full text-caption font-medium', props.class)" aria-hidden="true">{{ initials }}</span>
 </template>

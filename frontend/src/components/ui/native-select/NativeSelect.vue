@@ -1,17 +1,21 @@
 <script setup>
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 import { ChevronDown } from "lucide-vue-next";
 
+// id, aria-label, name and other attributes belong on the <select>, not the wrapper, so <Label for> and
+// screen readers find it.
+defineOptions({ inheritAttrs: false });
 const props = defineProps({ class: { type: null, required: false } });
 const model = defineModel({ type: [String, Number], default: "" });
 </script>
 
 <template>
-  <div data-slot="native-select-wrapper" class="relative inline-flex">
+  <div data-slot="native-select-wrapper" class="relative inline-flex max-w-full">
     <select
+      v-bind="$attrs"
       v-model="model"
       data-slot="native-select"
-      :class="cn('border-input h-9 w-full appearance-none rounded-md border bg-transparent py-1 pr-8 pl-3 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:opacity-50', props.class)"
+      :class="cn('focus-ring border-input h-9 w-full min-w-0 appearance-none rounded-md border bg-card py-1 pr-8 pl-3 text-body shadow-xs transition-[color,box-shadow] focus-visible:border-ring disabled:opacity-50', props.class)"
     >
       <slot />
     </select>
