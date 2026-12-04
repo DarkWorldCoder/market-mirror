@@ -158,8 +158,8 @@
               <button type="button" :aria-pressed="audienceMode === 'globe'" @click="audienceMode = 'globe'"><Globe2 :size="14" aria-hidden="true" />3D audience</button>
             </div>
             <template v-if="audienceMode === 'map'">
-              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.live" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
-              <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
+              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.poll" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
+              <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" tabindex="-1" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
             </template>
             <PersonaScene v-else :people="people" :activity="agentRows" :timeline="activityTimeline" :responses="survey?.responses || []" :theme="theme" :status="status.live ? status.status : ''" :checked-at="lastChecked" />
           </template>
@@ -381,7 +381,16 @@ function askPerson(arg) {
     box?.focus({ preventScroll: true })
   })
 }
-function showMapProfile() { nextTick(() => document.getElementById('map-person-profile')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
+// "Full profile" on the map: bring the card into view and move keyboard focus to it, so the next Tab starts there
+function showMapProfile() {
+  nextTick(() => {
+    const card = document.getElementById('map-person-profile')
+    if (!card) return
+    const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    card.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+    card.focus({ preventScroll: true })
+  })
+}
 const mapPersonRow = computed(() => people.value.find((p) => String(p.agent_id) === mapPerson.value) || null)
 const personNames = computed(() => Object.fromEntries(index.value.map((p) => [String(p.agent_id), p.name])))
 const decision = computed(() => detail.value?.summary?.decision?.decision || detail.value?.decision || '')
