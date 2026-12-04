@@ -120,6 +120,13 @@
   --text-section: 1.375rem;    --text-section--line-height: 1.875rem;    /* 22 / 30: section headings */
   --text-page: 1.75rem;        --text-page--line-height: 2.25rem;        /* 28 / 36: page title (h1) */
 }
+/* Named roles on the scale, for plain CSS: panel and card titles use the title step (18 px), section headings the
+   section step, page titles the page step. */
+:root {
+  --text-panel-title: var(--text-title);
+  --text-section-title: var(--text-section);
+  --text-page-title: var(--text-page);
+}
 
 /* One focus ring everywhere: a 2 px --ring outline with a 2 px gap. Components use the focus-ring utility. */
 @utility focus-ring {
