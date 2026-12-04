@@ -1,0 +1,172 @@
+<template>
+  <div class="ap-wrap">
+    <LoadingSkeleton v-if="!plan && !loadError" :lines="3" label="Loading the Autopilot plan" />
+    <p v-else-if="!plan" class="agent-tool-error" role="alert">{{ loadError }} <button type="button" class="ap-link" @click="load()">Try again</button></p>
+
+    <template v-else>
+      <!-- 1. missing inputs: one form, the same card the chat agent uses -->
+      <MissingInputsCard v-if="plan.status === 'needs_input'" :key="`inputs-${plan.revision}`" :card="inputCard(plan)" :busy="acting" @answer="answerInputs" />
+
+      <!-- 2. the plan and its single approval -->
+      <section v-if="(plan.status === 'awaiting_approval' || plan.status === 'needs_input') && !editing" class="agent-card agent-approval spend ap-plan" aria-label="Autopilot plan">
+        <header><Plane :size="16" aria-hidden="true" /><b>Autopilot plan</b><span class="ap-status" :data-status="plan.status">{{ statusLabel(plan.status) }}</span></header>
+        <p class="ap-goal">{{ plan.goal }}</p>
+        <p v-if="plan.summary_line" class="agent-approval-message">{{ plan.summary_line }}</p>
+        <p v-if="plan.approval?.superseded_at" class="ap-note ap-warn" role="note">The changed plan costs more than you approved, so it needs your approval again.</p>
+
+        <ol class="ap-plan-steps">
+          <li v-for="s in waiting" :key="s.id">
+            <div class="ap-step-line">
+              <b>{{ s.n }}. {{ s.label }}</b>
+              <span class="ap-chip">{{ s.phase }}</span>
+              <span class="ap-chip" :data-cost="s.cost">{{ costLabel(s.cost) }}</span>
+              <SimulatedBadge v-if="s.simulated" />
+            </div>
+            <p class="ap-note">{{ [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} simulated people` : '', s.why].filter(Boolean).join(' · ') }}</p>
+            <p v-if="s.fallback" class="ap-note">If it fails, the second try changes: <code class="ap-code">{{ s.fallback }}</code></p>
+            <p v-for="n in s.outside_notes" :key="n" class="ap-note"><Globe :size="12" aria-hidden="true" /> {{ capitalize(n) }}.</p>
+          </li>
+        </ol>
+
+        <ul v-if="plan.notes?.length" class="ap-notes" aria-label="Planning notes">
+          <li v-for="n in plan.notes" :key="n">{{ n }}</li>
+        </ul>
+
+        <template v-if="plan.status === 'awaiting_approval'">
+          <dl class="agent-spend">
+            <div><dt>Steps</dt><dd>{{ totals.steps }}</dd></div>
+            <div><dt>Model calls</dt><dd>{{ totals.spendSteps ? totals.calls : 0 }}</dd></div>
+            <div><dt>Estimated cost</dt><dd>{{ money(totals.usd) }}</dd></div>
+          </dl>
+          <p class="agent-note">A rough estimate at a list price per call; the real cost depends on the model and prompt lengths.<template v-if="!totals.complete"> Some steps can only be priced once earlier steps finish.</template></p>
+          <label class="agent-cap">Spending cap (US dollars)
+            <input v-model="cap" type="number" min="0" :max="MAX_CAP" step="0.5" inputmode="decimal" :disabled="acting" aria-describedby="ap-cap-help" />
+            <small id="ap-cap-help">Default: the estimate plus 25%. Model calls stop at the cap, even in the middle of a step. If a result calls for more people than were created, Autopilot may top up the audience to the size you asked for, within the cap.</small>
+            <small v-if="capProblem" class="agent-tool-error" role="alert">{{ capProblem }}</small>
+          </label>
+          <label v-if="totals.outsideSteps" class="ap-check">
+            <input v-model="allowOutside" type="checkbox" :disabled="acting" />
+            <span>Allow contacting outside sites ({{ totals.outsideSteps }} {{ totals.outsideSteps === 1 ? 'step' : 'steps' }}). Unchecked, those steps are skipped.</span>
+          </label>
+          <p class="agent-note">One approval covers only these steps and this cap. Anything else pauses and asks you first. Results come from simulated buyers.</p>
+          <div class="agent-options">
+            <button type="button" class="primary" :disabled="acting || !!capProblem" @click="approve">Approve and run</button>
+            <button type="button" :disabled="acting" @click="openEditor">Change plan</button>
+            <button type="button" :disabled="acting" @click="act({ kind: 'stop' })">Cancel</button>
+          </div>
+        </template>
+      </section>
+
+      <!-- 3-4. the live timeline and its controls -->
+      <AutopilotTimeline v-if="started && !editing" :plan="plan" :busy="acting" @act="act" />
+      <section v-if="editing" class="agent-card ap-plan" aria-label="Change the remaining steps">
+        <header><ListOrdered :size="16" aria-hidden="true" /><b>Change the remaining steps</b></header>
+        <form class="ap-editor" @submit.prevent="saveChange">
+          <p class="agent-note">Remove steps or change how many people a test creates. A plan that costs more needs your approval again; a new step that spends asks when it is reached.</p>
+          <ol v-if="rows.length" class="ap-plan-steps">
+            <li v-for="r in rows" :key="r.id" :class="{ removed: r.remove }">
+              <div class="ap-step-line"><b>{{ r.label }}</b><span class="ap-chip">{{ r.phase }}</span><span class="ap-chip" :data-cost="r.cost">{{ costLabel(r.cost) }}</span></div>
+              <div class="ap-edit-row">
+                <label v-if="r.tool === 'market_test' && !r.remove" class="ap-people">Simulated people
+                  <input v-model="r.people" type="number" min="1" max="500" inputmode="numeric" :disabled="acting" />
+                </label>
+                <button type="button" :disabled="acting" :aria-pressed="r.remove ? 'true' : 'false'" @click="r.remove = !r.remove">{{ r.remove ? 'Keep this step' : 'Remove this step' }}</button>
+              </div>
+            </li>
+          </ol>
+          <p v-else class="agent-note">No steps are left to change.</p>
+          <div class="agent-actions">
+            <button type="submit" class="primary" :disabled="acting">Save changes</button>
+            <button type="button" :disabled="acting" @click="editing = false">Cancel</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 5. the summary, with the run card -->
+      <section v-if="plan.summary" class="ap-summary" aria-label="Autopilot summary">
+        <MarkdownText :text="plan.summary.text" />
+        <RunChatCard v-if="plan.summary.run" :name="plan.summary.run" initial-tab="results" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
+      </section>
+
+      <p v-if="actionError" class="agent-tool-error" role="alert">{{ actionError }}</p>
+    </template>
+  </div>
+</template>
+
+<script setup>
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
+import { Globe, ListOrdered, Plane } from 'lucide-vue-next'
+import MissingInputsCard from './MissingInputsCard.vue'
+import AutopilotTimeline from './AutopilotTimeline.vue'
+import SimulatedBadge from './SimulatedBadge.vue'
+import MarkdownText from '../MarkdownText.vue'
+import LoadingSkeleton from '../LoadingSkeleton.vue'
+import {
+  MAX_CAP, approvePlan, capError, changePlan, changeSteps, costLabel, editableSteps, getPlan, inputCard, mergePoll,
+  money, pausePlan, planTotals, pollDelay, resumePlan, statusLabel, stepCost, stopPlan, submitInputs
+} from '../../../workspace/autopilot.js'
+const RunChatCard = defineAsyncComponent(() => import('../RunChatCard.vue'))
+
+const props = defineProps({ planId: { type: String, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' } })
+const emit = defineEmits(['run-action', 'run-loaded'])
+
+const plan = ref(null), loadError = ref(''), actionError = ref(''), acting = ref(false)
+const cap = ref(''), allowOutside = ref(false), editing = ref(false), rows = ref([])
+let timer = null, failures = 0, alive = true
+
+const waiting = computed(() => (plan.value?.steps || []).filter((s) => s.status === 'waiting'))
+const totals = computed(() => planTotals(plan.value))
+const started = computed(() => plan.value && !['needs_input', 'awaiting_approval'].includes(plan.value.status))
+const capProblem = computed(() => capError(cap.value, { hasSpend: totals.value.spendSteps > 0, spent: plan.value?.spent_usd || 0 }))
+watch(() => plan.value?.default_cap, (v) => { if (v != null && plan.value?.status === 'awaiting_approval') cap.value = v }, { immediate: true })
+
+function show(next) {
+  plan.value = mergePoll(plan.value, next)
+  schedule()
+}
+function schedule() {
+  clearTimeout(timer)
+  const wait = pollDelay(plan.value, failures)
+  if (wait != null && alive) timer = setTimeout(poll, wait)
+}
+async function poll() {
+  if (!alive || !plan.value) return
+  if (document.visibilityState === 'hidden') { schedule(); return }     // the server keeps running; we catch up later
+  try { show(await getPlan(props.planId, plan.value.revision)); failures = 0 } catch { failures++; schedule() }
+}
+async function load() {
+  loadError.value = ''
+  try { show(await getPlan(props.planId)) } catch (e) { loadError.value = e.message || 'Could not load the plan.' }
+}
+load()
+onBeforeUnmount(() => { alive = false; clearTimeout(timer) })
+
+async function run(fn) {
+  if (acting.value) return
+  acting.value = true; actionError.value = ''
+  try { show(await fn()) } catch (e) { actionError.value = e.message || 'That did not work. Try again.' } finally { acting.value = false }
+}
+function answerInputs({ answer }) {
+  if (answer.cancel) return run(() => stopPlan(props.planId))
+  return run(() => submitInputs(props.planId, answer.values))
+}
+function approve() {
+  return run(() => approvePlan(props.planId, { revision: plan.value.revision, capUsd: cap.value, allowOutside: allowOutside.value }))
+}
+function openEditor() { rows.value = editableSteps(plan.value); editing.value = true }
+async function saveChange() {
+  await run(() => changePlan(props.planId, { revision: plan.value.revision, steps: changeSteps(rows.value) }))
+  if (!actionError.value) editing.value = false
+}
+function act({ kind, decision, capUsd }) {
+  if (kind === 'pause') return run(() => pausePlan(props.planId))
+  if (kind === 'resume') return run(() => resumePlan(props.planId, { decision, capUsd }))
+  if (kind === 'stop') return run(() => stopPlan(props.planId))
+  if (kind === 'change') openEditor()
+}
+const capitalize = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1)
+
+</script>
+
+<style scoped src="./agent-cards.css"></style>
+<style scoped src="./autopilot.css"></style>
