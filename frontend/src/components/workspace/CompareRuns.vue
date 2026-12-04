@@ -65,7 +65,7 @@
       <div class="compare-charts">
         <figure v-for="(r, i) in [A, B]" :key="i" class="compare-chart">
           <figcaption :title="r.title"><span>{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 36) }}: purchase intent</span><small>simulated</small></figcaption>
-          <EChart v-if="intentOption(r.mk)" :option="intentOption(r.mk)" :height="230" :label="`Purchase intent for ${r.title}, simulated`" :theme="theme" />
+          <EChart v-if="intentCharts[i]" :option="intentCharts[i]" :height="230" :label="`Purchase intent for ${r.title}, simulated`" :theme="theme" />
           <p v-else class="compare-empty">No buyer survey in this run.</p>
         </figure>
       </div>
@@ -87,7 +87,7 @@ import { Button } from '../ui/button'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api'
-import { intentOption } from '../../workspace/charts'
+import { intentOption, sharedIntentMax } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
 
 const props = defineProps({
@@ -159,6 +159,12 @@ function reload() { cache.clear(); load([picks.value.a, picks.value.b]) }
 const sections = computed(() => compareSections(A.value, B.value))
 const verdict = computed(() => compareVerdict(A.value, B.value))
 const gapNote = computed(() => compareGapNote(A.value, B.value))
+// both intent charts share one y-axis top, so equal bars mean equal shares (#664)
+const intentCharts = computed(() => {
+  void props.theme   // re-read the palette when light or dark changes
+  const max = sharedIntentMax([A.value?.mk, B.value?.mk])
+  return [A.value, B.value].map((r) => intentOption(r?.mk, { max }))
+})
 </script>
 
 <style scoped>
