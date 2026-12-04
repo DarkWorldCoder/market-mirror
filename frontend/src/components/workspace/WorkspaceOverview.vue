@@ -87,7 +87,7 @@
       <FxEmptyState v-else class="overview-fx-empty" :icon="Search" :heading-level="3" compact :pattern="false" title="No experiments match." description="Try other words, or clear the decision and day filters."><Button variant="outline" size="sm" @click="search = ''; decision = ''; day = ''">Clear filters</Button></FxEmptyState>
     </section>
 
-    <CollapsibleRoot v-if="activeRuns.length" v-model:open="activeOpen" as="section" class="ovi-panel overview-active" aria-labelledby="active-heading">
+    <Collapsible v-if="activeRuns.length" v-model:open="activeOpen" as="section" class="ovi-panel overview-active" aria-labelledby="active-heading">
       <div class="ovi-head">
         <div><h2 id="active-heading"><CircleDashed :size="16" aria-hidden="true" />{{ activeRuns.length }} {{ plural(activeRuns.length, { one: 'run', other: 'runs' }) }} didn’t record a finish</h2></div><InfoHint label="About unfinished runs">Their last saved status still said running. They may have stopped. Open one to see what was saved.</InfoHint>
         <CollapsibleTrigger as-child><Button variant="outline" size="sm">{{ activeOpen ? 'Hide runs' : 'Show runs' }}<ChevronDown :size="15" aria-hidden="true" class="overview-chevron" :class="{ open: activeOpen }" /></Button></CollapsibleTrigger>
@@ -98,14 +98,14 @@
           <ChevronRight :size="16" aria-hidden="true" />
         </button>
       </CollapsibleContent>
-    </CollapsibleRoot>
+    </Collapsible>
   </div>
 </template>
 
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { CollapsibleContent, CollapsibleRoot, CollapsibleTrigger } from 'reka-ui'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../ui/collapsible'
 import { ArrowUpRight, CalendarDays, ChartNoAxesColumn, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleDashed, Download, FlaskConical, FolderOpen, FolderPlus, Globe2, MessageSquare, Plus, RefreshCw, Search, UsersRound, X } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import EChart from './EChart.vue'
