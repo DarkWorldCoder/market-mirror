@@ -11,6 +11,7 @@
       <template v-else-if="c.type === 'artifact'">
         <AgentViewCard v-if="c.kind === 'view'" :artifact="c" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
         <ResultsCard v-else-if="c.kind === 'results'" :artifact="c" @open="(run) => emit('open-run', run)" />
+        <RunIndexCard v-else-if="c.kind === 'run_index'" :card="c" :theme="theme" /><!-- [run-index] -->
       </template>
     </template>
     <LoadingSkeleton v-if="turn.status === 'working' && !turn.cards.length" class="agent-turn-skeleton" :lines="2" label="Working on your answer" />
@@ -31,6 +32,8 @@ import AudienceDesignCard from './AudienceDesignCard.vue'
 import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
+import { defineAsyncComponent } from 'vue'
+const RunIndexCard = defineAsyncComponent(() => import('../results/RunIndexCard.vue')) // [run-index]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)

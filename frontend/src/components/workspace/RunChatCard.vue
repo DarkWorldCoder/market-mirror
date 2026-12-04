@@ -9,7 +9,9 @@
           <h3 :title="stats.title || name">{{ stats.title || name }}</h3>
         </div>
         <span v-if="stats.decision" class="dw-decision rcc-verdict" :class="stats.tone">Simulated verdict: <b>{{ stats.decisionLabel }}</b></span>
-        <span v-else class="dw-decision rcc-verdict">No verdict saved</span>
+        <!-- [run-index] a verdict derived from the run's index when the run saved none; "No verdict yet" only when nothing can be derived -->
+        <span v-else-if="indexVerdict" class="dw-decision rcc-verdict" :class="decisionTone(indexVerdict)">Derived verdict: <b>{{ decisionText(indexVerdict) }}</b></span>
+        <span v-else class="dw-decision rcc-verdict">No verdict yet</span>
       </header>
       <p v-if="stats.summary" class="rcc-summary">{{ stats.summary }}</p>
       <ul v-if="stats.numbers.length" class="rcc-numbers" aria-label="Key numbers, simulated">
@@ -28,7 +30,8 @@
             <LoadingSkeleton v-if="results.loading" variant="cards" :lines="4" label="Loading the results" />
             <p v-else-if="results.error" class="rcc-error" role="alert">{{ results.error }} <button type="button" class="rcc-link" @click="loadResults">Try again</button></p>
             <ReadableReport v-else-if="results.report" :report="results.report" />
-            <p v-else class="rcc-empty">No plain-language results in this run yet. Browse the saved reports below.</p>
+            <ResultsSummary v-else :name="name" :theme="theme" @loaded="(d) => { indexVerdict = d?.decision?.decision || '' }" /><!-- [run-index] results from the run index -->
+
             <div v-if="detail.files?.length" class="rcc-more">
               <button type="button" class="rcc-link" :aria-expanded="allReports" @click="allReports = !allReports">{{ allReports ? 'Hide saved reports' : `Browse all ${detail.files.length} saved reports` }}</button>
             </div>
@@ -134,6 +137,7 @@ const LandingAnalysis = lazy(() => import('./LandingAnalysis.vue'), 'Loading the
 const BuyerResponses = lazy(() => import('./BuyerResponses.vue'), 'Loading what the buyers said')
 const RunActivity = lazy(() => import('./RunActivity.vue'), 'Loading the recorded activity')
 const BrainResponseSection = lazy(() => import('./BrainResponseSection.vue'), 'Loading the brain response')
+const ResultsSummary = lazy(() => import('./results/ResultsSummary.vue'), 'Reading the run') // [run-index]
 
 const copiedLink = ref(false)
 const inWorkspace = ref(null)
@@ -208,6 +212,16 @@ const responseFilters = computed(() => {
 const spendHint = 'Uses model calls. You see the cost and approve it first.'
 
 const stats = computed(() => runCardStats(detail.value, { index: savedIndex.value }))
+// [run-index] with no saved verdict the badge asks the run index, which derives one only when the answers support it
+const indexVerdict = ref('')
+watch(() => (detail.value && !stats.value.decision ? props.name : ''), async (run) => {
+  indexVerdict.value = ''
+  if (!run) return
+  try {
+    const d = await api(`/api/workspace/runs/${encodeURIComponent(run)}/results`)
+    if (run === props.name) indexVerdict.value = d?.decision?.decision || ''
+  } catch { /* the badge stays "No verdict yet" */ }
+}, { immediate: true })
 const status = computed(() => savedStatus(detail.value))
 const fullPageLink = computed(() => ({ path: `/workspace/runs/${props.name}`, query: queryForTab({}, fullPageTab(tab.value)) }))
 const tabs = computed(() => cardTabs(detail.value?.files, tab.value))
