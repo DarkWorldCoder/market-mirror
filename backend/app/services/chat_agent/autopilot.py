@@ -365,11 +365,20 @@ class Autopilot:
         if model is not None and (not isinstance(model, str) or not re.fullmatch(r"^m_[a-f0-9]{24}$", model)):
             raise PlanError("Choose a model from the available model list.")
         run = value.get("run") if isinstance(value.get("run"), str) and value.get("run") else None
+        budget = value.get("budget_usd")                    # [routing] the budget the gather step agreed on
+        if budget is not None:
+            try:
+                budget = round(float(budget), 2)
+            except (TypeError, ValueError):
+                raise PlanError("The budget must be a number of US dollars.") from None
+            if not math.isfinite(budget) or not 0 < budget <= MAX_CAP:
+                raise PlanError(f"Choose a budget between $0.01 and ${MAX_CAP:.0f}.")
         plan_id = "apl_" + secrets.token_hex(10)
         plan: Dict[str, Any] = {"id": plan_id, "goal": goal, "model": model, "run": run, "steps": [], "notes": [],
                                 "inputs": {"fields": [], "values": {}}, "approval": None, "spent_usd": 0.0,
                                 "phase": "setup", "pause": None, "events": [], "summary": None, "control": None,
-                                "caps_to_lift": [], "allowed_urls": _urls(goal), "created_at": self.clock()}
+                                "caps_to_lift": [], "allowed_urls": _urls(goal), "created_at": self.clock(),
+                                "budget_usd": budget}
         raw_steps, raw_inputs, summary = self._draft(plan)
         plan["plan_summary"] = summary
         plan["steps"] = self._check_steps(plan, raw_steps, added_by="plan")
@@ -548,6 +557,8 @@ class Autopilot:
                             "spend_steps": sum(1 for s in remaining if s["cost"] == T.SPEND),
                             "outside_steps": sum(1 for s in remaining if s["outside_notes"])}
         plan["default_cap"] = default_cap(plan["estimate"]["usd"]) or (0.5 if plan["estimate"]["spend_steps"] else 0.0)
+        if plan.get("budget_usd") and plan["estimate"]["spend_steps"]:     # [routing] the user's budget is the cap
+            plan["default_cap"] = plan["budget_usd"]
 
     # ---- inputs -----------------------------------------------------------------------------------
     def _apply_inputs(self, plan: Dict[str, Any], args: Dict[str, Any], step_id: Optional[str] = None) -> Dict[str, Any]:
