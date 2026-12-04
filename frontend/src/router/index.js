@@ -31,14 +31,8 @@ function showBootScreen() {
 if (typeof window !== 'undefined') setTimeout(showBootScreen, 250)
 const AUTH_PAGES = new Set(['Login', 'Signup', 'Join'])
 
-// One way to open a saved run: as a card in the chat (docs/WORKSPACE_DESIGN.md).
-// The full run page is only for the card's "Open full page" action (runPageLink).
-export function runLink(name, show = 'reports') {
-  return { path: '/', query: { run: String(name || ''), show: String(show || 'reports') } }
-}
-export function runPageLink(name) {
-  return `/workspace/runs/${encodeURIComponent(String(name || ''))}`
-}
+// Run links live in links.js; re-exported here for existing imports.
+export { runLink, runPageLink } from './links.js'
 
 const routes = [
   // Dev-only gallery of the animated components (empty in production builds).

@@ -158,7 +158,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { LoaderCircle, MoreHorizontal, Pencil, Brain, Cpu, Database, FileText, Globe, Mail, FlaskConical, Lightbulb, Target, Image, Camera, ClipboardList, ShieldCheck, Scale, Wallet, Network, Mic, Tag, Route, Workflow, GitCompare, Layers, Clock, BookOpen, ArrowUpRight, UsersRound, Megaphone, Compass, Sparkles, LayoutDashboard, MessageSquare, ChartNoAxesCombined, FolderOpen, Shapes, Plug, Split, Plus, Search, X, ChevronDown, Settings2, Sun, Moon, Menu, Trash2, Archive, CircleAlert, ChevronRight, ChevronsUpDown, Keyboard, MessageSquareQuote, Activity, Newspaper, Map as MapIcon, PanelTop, Earth, Gauge, ScanSearch, WandSparkles } from 'lucide-vue-next'
 import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
 import LoadingSkeleton from '../components/workspace/LoadingSkeleton.vue'
-import { RUN_CARD_TABS, tabForView } from '../workspace/runCard.js'
+import { RUN_CARD_TABS, runHeading, tabForView } from '../workspace/runCard.js'
 import { runLink } from '../router/index.js'
 import { featureCatalog, featureGroups, searchFeatures, loadCustomSkills, customSkillError } from '../workspace/featureCatalog'
 import CustomSkillDialog from '../components/workspace/CustomSkillDialog.vue'
@@ -295,27 +295,21 @@ function onSystemTheme(event) {
 }
 
 const view = computed(() => (route.name === 'NotFound' ? 'notfound' : route.name === 'Start' || route.name === 'Workflow' ? 'start' : route.params.run ? 'run' : route.params.page || (route.path === '/' ? 'chat' : 'dashboard')))
-// Readable run name for the top bar. Mirrors WP4's runHeading() in workspace/runCard.js: a saved title
-// that is only a folder name (csca_mirofish_seed) gives way to the first sentence of the brief, then to
-// the folder name with spaces. Switch to runHeading() once that helper is on main.
-const identifierLike = (v) => /^[\w.-]+$/.test(v) && /[_.-]/.test(v)
-const firstSentence = (v) => String(v || '').trim().split(/(?<=[.!?:])\s|\n/)[0].trim()
+// Readable run name for the top bar, by the same rule as the run page and run card (runCard.runHeading): a saved
+// title that is only a folder name (csca_mirofish_seed) gives way to the first sentence of the brief, then to the
+// folder name with spaces.
 const runBriefs = ref({})
 function runHeadingTitle(name) {
   const run = runs.value.find((r) => r.name === name)
-  const detail = runBriefs.value[name] || {}
-  const saved = [run?.title, detail.project_name, detail.report_title].map((v) => String(v || '').trim()).filter(Boolean)
-  const readable = saved.find((v) => !identifierLike(v))
-  if (readable) return readable
-  const brief = firstSentence(detail.simulation_requirement)
-  if (brief) return brief.length <= 90 ? brief : `${brief.slice(0, 90).replace(/\s+\S*$/, '').replace(/[\s,:;(-]+$/, '')}…`
-  return String(saved[0] || name || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase())
+  return runHeading({ name, title: run?.title, summary: runBriefs.value[name] || {} }).title
 }
-// Only a run whose saved title is a folder name needs its brief; fetch it once.
+// Only a run whose saved title is not readable on its own needs its brief; fetch it once.
 watch(() => [route.params.run, runs.value.length], async ([name]) => {
   if (!name || runBriefs.value[name]) return
   const run = runs.value.find((r) => r.name === name)
-  if (!run || !identifierLike(String(run.title || name))) return
+  if (!run) return
+  const title = String(run.title || '').trim()
+  if (title && runHeading({ name, title }).title === title) return
   try { const detail = await api(`/api/runs/${encodeURIComponent(name)}`); runBriefs.value = { ...runBriefs.value, [name]: detail?.summary || {} } } catch { runBriefs.value = { ...runBriefs.value, [name]: {} } }
 }, { immediate: true })
 const crumb = computed(() => (view.value === 'run' ? runHeadingTitle(route.params.run)

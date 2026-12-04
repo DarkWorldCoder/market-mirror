@@ -5,7 +5,7 @@
     <template v-else>
       <ul :id="listId" class="ovi-intent-list" :aria-label="`Simulated buying intent for ${data.total} runs, newest first`">
         <li v-for="row in data.rows" :key="row.run">
-          <RouterLink class="ovi-intent-row" :to="`/workspace/runs/${encodeURIComponent(row.run)}`" :aria-label="`${row.title || row.run}: ${pct(row.rate)} said yes out of ${row.n} simulated people, likely range ${pct(row.low)} to ${pct(row.high)}${row.small ? ', small sample' : ''}. Open run.`">
+          <RouterLink class="ovi-intent-row" :to="runLink(row.run)" :aria-label="`${row.title || row.run}: ${pct(row.rate)} said yes out of ${row.n} simulated people, likely range ${pct(row.low)} to ${pct(row.high)}${row.small ? ', small sample' : ''}. Open run.`">
             <span class="ovi-intent-name"><strong :title="row.title || row.run">{{ row.title || row.run }}</strong><small>{{ row.date || 'No date' }} · {{ row.n }} people<span v-if="row.small" class="ovi-tag warn">Small sample</span></small></span>
             <span class="ovi-track" aria-hidden="true"><span class="ovi-range" :style="{ left: position(row.low, data.axis) + '%', width: Math.max(0.8, position(row.high, data.axis) - position(row.low, data.axis)) + '%' }"></span><span class="ovi-dot" :class="{ hollow: row.small }" :style="{ left: position(row.rate, data.axis) + '%' }"></span></span>
             <span class="ovi-intent-value"><strong>{{ pct(row.rate) }}</strong><small>{{ pct(row.low) }}–{{ pct(row.high) }}</small></span>
@@ -25,6 +25,7 @@ import { RouterLink } from 'vue-router'
 import { Target } from 'lucide-vue-next'
 import { Button } from '../../ui/button'
 import { intentRows, pct, position } from '../../../workspace/overviewInsights.js'
+import { runLink } from '../../../router/links.js'
 
 const props = defineProps({ intent: { type: Array, default: () => [] } })
 const limit = 8

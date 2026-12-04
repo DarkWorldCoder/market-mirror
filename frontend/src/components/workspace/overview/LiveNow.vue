@@ -5,7 +5,7 @@
     <ul class="ovi-live-list">
       <li v-for="run in runs" :key="run.name">
         <span class="ovi-live-dot" aria-hidden="true"></span>
-        <RouterLink :to="`/workspace/runs/${encodeURIComponent(run.name)}`" :title="run.title || run.name">{{ run.title || run.name }}</RouterLink>
+        <RouterLink :to="runLink(run.name)" :title="run.title || run.name">{{ run.title || run.name }}</RouterLink>
         <span class="ovi-live-stage">{{ liveStage(statuses[run.name], run) }}</span>
         <progress v-if="progress(run) !== null" :value="progress(run)" max="100" :aria-label="`${run.title || run.name} progress`"></progress>
       </li>
@@ -19,6 +19,7 @@ import { RouterLink } from 'vue-router'
 import { Radio } from 'lucide-vue-next'
 import { api } from '../../../workspace/api.js'
 import { liveProgress, liveStage, stillRunning } from '../../../workspace/overviewInsights.js'
+import { runLink } from '../../../router/links.js'
 
 const props = defineProps({ runs: { type: Array, default: () => [] } })
 const emit = defineEmits(['changed'])

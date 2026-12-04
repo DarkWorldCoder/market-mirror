@@ -120,6 +120,7 @@ import { presentReport } from '../../workspace/reportPresentation.js'
 import { decisionText, decisionTone } from '../../workspace/compareRuns.js'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { cardTabs, compareChoices, fullPageTab, hasFeed, loadProblem, moveTab, queryForTab, reportDownloadFile, resultsFile, runCardStats, savedStatus, tabForView } from '../../workspace/runCard.js'
+import { runPageLink } from '../../router/links.js'
 // each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
 const lazy = (loader, label) => defineAsyncComponent({
   loader, delay: 120,
@@ -140,7 +141,7 @@ const inWorkspace = ref(null)
 const indexBusy = ref(false)
 async function copyLink() {
   try {
-    await navigator.clipboard.writeText(new URL(`/workspace/runs/${encodeURIComponent(props.name)}`, location.origin).toString())
+    await navigator.clipboard.writeText(new URL(runPageLink(props.name), location.origin).toString())
     copiedLink.value = true
     setTimeout(() => { copiedLink.value = false }, 2000)
   } catch { /* the browser refused the clipboard */ }
@@ -209,7 +210,7 @@ const spendHint = 'Uses model calls. You see the cost and approve it first.'
 
 const stats = computed(() => runCardStats(detail.value, { index: savedIndex.value }))
 const status = computed(() => savedStatus(detail.value))
-const fullPageLink = computed(() => ({ path: `/workspace/runs/${props.name}`, query: queryForTab({}, fullPageTab(tab.value)) }))
+const fullPageLink = computed(() => ({ path: runPageLink(props.name), query: queryForTab({}, fullPageTab(tab.value)) }))
 const tabs = computed(() => cardTabs(detail.value?.files, tab.value))
 const brainReady = computed(() => brainRows(brain.data, brain.feed).length > 0)
 const choices = computed(() => compareChoices(props.runs, props.name))

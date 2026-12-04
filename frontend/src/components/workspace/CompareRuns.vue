@@ -43,7 +43,7 @@
             <tr>
               <th scope="col">Measure <small>all simulated</small></th>
               <th v-for="(r, i) in [A, B]" :key="i" scope="col">
-                <RouterLink :to="{ path: '/', query: { run: r.name, show: 'reports' } }" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
+                <RouterLink :to="runLink(r.name)" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
               </th>
             </tr>
           </thead>
@@ -89,6 +89,7 @@ import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api'
 import { intentOption, sharedIntentMax } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
+import { runLink } from '../../router/links.js'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },

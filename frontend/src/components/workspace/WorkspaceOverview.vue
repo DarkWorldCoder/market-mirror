@@ -41,7 +41,7 @@
         <p class="overview-next-summary">{{ featuredRun.summary || 'Open the saved reports to explore buyer responses, recorded activity, and the evidence behind this experiment.' }}</p>
         <div class="overview-result-actions">
           <Button size="sm" @click="$emit('select-run', featuredRun.name)">Explore results<ArrowUpRight :size="15" aria-hidden="true" /></Button>
-          <Button as-child variant="ghost" size="sm"><RouterLink :to="{path:'/',query:{run:featuredRun.name,show:'audience'}}"><Globe2 :size="15" aria-hidden="true" />Explore the audience</RouterLink></Button>
+          <Button as-child variant="ghost" size="sm"><RouterLink :to="runLink(featuredRun.name,'audience')"><Globe2 :size="15" aria-hidden="true" />Explore the audience</RouterLink></Button>
         </div>
         <p class="ovi-note">These conclusions come from simulated participants. Use real outcomes to validate a decision.</p>
       </section>
@@ -82,7 +82,7 @@
             <td><button class="overview-run-title" :title="run.title || run.name" @click="$emit('select-run', run.name)"><span class="overview-run-icon" aria-hidden="true"><FlaskConical :size="17" /></span><span><strong>{{ run.title || run.name }}</strong><small>{{ run.name }}</small></span></button></td>
             <td><span class="overview-decision-text" :class="decisionClass(run.decision)">{{ decisionLabel(run.decision) }}</span><small v-if="isUnfinished(run)" class="overview-run-status" title="The last saved status. The run may have stopped without recording a finish.">{{ unfinishedText(run) }}</small></td>
             <td class="overview-numeric">{{ finite(run.people) ? number(run.people) : '—' }}</td><td class="overview-numeric">{{ finite(run.file_count) ? number(run.file_count) : '—' }}</td><td class="overview-date">{{ date(run) }}</td>
-            <td><div class="overview-row-actions"><RouterLink class="overview-open" :to="{path:'/',query:{run:run.name,show:'audience'}}" :aria-label="`Explore the 3D audience for ${run.title || run.name}`" title="3D audience"><Globe2 :size="16" aria-hidden="true" /></RouterLink><RouterLink class="overview-open" :to="{path:'/',query:{run:run.name,show:'thinking'}}" :aria-label="`Read buyer responses for ${run.title || run.name}`" title="Buyer responses"><MessageSquare :size="16" aria-hidden="true" /></RouterLink><button class="overview-open" :aria-label="`Open results for ${run.title || run.name}`" title="Open results" @click="$emit('select-run', run.name)"><ArrowUpRight :size="17" aria-hidden="true" /></button></div></td>
+            <td><div class="overview-row-actions"><RouterLink class="overview-open" :to="runLink(run.name,'audience')" :aria-label="`Explore the 3D audience for ${run.title || run.name}`" title="3D audience"><Globe2 :size="16" aria-hidden="true" /></RouterLink><RouterLink class="overview-open" :to="runLink(run.name,'thinking')" :aria-label="`Read buyer responses for ${run.title || run.name}`" title="Buyer responses"><MessageSquare :size="16" aria-hidden="true" /></RouterLink><button class="overview-open" :aria-label="`Open results for ${run.title || run.name}`" title="Open results" @click="$emit('select-run', run.name)"><ArrowUpRight :size="17" aria-hidden="true" /></button></div></td>
           </tr>
         </tbody></table></div>
         <p class="overview-table-note">{{ filteredRuns.length }} of {{ runs.length }} runs · Participant counts represent simulated people.</p>
@@ -125,6 +125,7 @@ import { palette } from '../../workspace/charts.js'
 import { formatDate, formatNumber as number } from '../../workspace/format.js'
 import { decisionChartOption, decisionClass, decisionLabel, exportPlan, isLiveRun, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
 import { plural } from '../../workspace/plural.js'
+import { runLink } from '../../router/links.js'
 const AudienceWorldMap = defineAsyncComponent(() => import('./overview/AudienceWorldMap.vue'))
 
 const props = defineProps({ runs: { type: Array, default: () => [] }, projects: { type: Array, default: () => [] }, mode: { type: String, default: 'dashboard' }, provider: { type: Object, default: () => ({}) }, loading: Boolean, error: { type: String, default: '' }, theme: { type: String, default: 'light' } })
