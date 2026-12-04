@@ -1,6 +1,5 @@
 import { watch } from 'vue'
 import { createRouter, createWebHistory } from 'vue-router'
-const Home = () => import('../views/Home.vue')
 const LegacyHome = () => import('../views/LegacyHome.vue')
 const Process = () => import('../views/MainView.vue')
 const SimulationView = () => import('../views/SimulationView.vue')
@@ -15,15 +14,25 @@ import { account, loadAccount, sessionEnded } from '../workspace/account.js'
 export const accountReady = loadAccount()
 const AUTH_PAGES = new Set(['Login', 'Signup', 'Join'])
 
+// One way to open a saved run: as a card in the chat (docs/WORKSPACE_DESIGN.md).
+// The full run page is only for the card's "Open full page" action (runPageLink).
+export function runLink(name, show = 'reports') {
+  return { path: '/', query: { run: String(name || ''), show: String(show || 'reports') } }
+}
+export function runPageLink(name) {
+  return `/workspace/runs/${encodeURIComponent(String(name || ''))}`
+}
+
 const routes = [
   {
     path: '/',
     name: 'Home',
     component: Workspace
   },
-  { path: '/start', name: 'Start', component: Home },
+  // Guided setup renders inside the workspace shell (sidebar, top bar, settings dialog).
+  { path: '/start', name: 'Start', component: Workspace },
   { path: '/app', redirect: '/' },
-  { path: '/workflows/:workflowId', name: 'Workflow', component: Home },
+  { path: '/workflows/:workflowId', name: 'Workflow', component: Workspace },
   { path: '/legacy', name: 'LegacyHome', component: LegacyHome },
   { path: '/workspace', name: 'Workspace', component: Workspace },
   { path: '/workspace/runs/:run', name: 'WorkspaceRun', component: Workspace },

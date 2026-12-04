@@ -1,7 +1,7 @@
 <template>
-  <div class="workflow-app" :class="{ embedded }">
-    <a v-if="!embedded" class="skip-link" href="#workspace">Skip to content</a>
-    <header v-if="!embedded" class="app-header">
+  <div class="workflow-app" :class="{ embedded, 'in-shell': inShell }">
+    <a v-if="standalone" class="skip-link" href="#workspace">Skip to content</a>
+    <header v-if="standalone" class="app-header">
       <RouterLink to="/" class="brand" @click="home" aria-label="MarketMirror home">
         <MarketMirrorLogo class="home-brand-mark" :size="28" />
         <span>MarketMirror</span><span class="home-app-tag">Workspace</span>
@@ -24,7 +24,7 @@
         >
       </nav>
     </header>
-    <main :id="embedded ? undefined : 'workspace'" class="app-main">
+    <component :is="standalone ? 'main' : 'div'" :id="standalone ? 'workspace' : undefined" class="app-main">
       <p v-if="error" class="notice error" role="alert">
         {{ error }}
         <button class="text-button" @click="error = ''">Dismiss</button>
@@ -824,8 +824,8 @@
           </aside>
         </div>
       </template>
-    </main>
-    <footer v-if="!embedded" class="app-footer">
+    </component>
+    <footer v-if="standalone" class="app-footer">
       <span>MarketMirror · Open source · Local workspace</span>
       <div class="home-footer-links"><a href="https://darkworldcoder.github.io/market-mirror/" target="_blank" rel="noopener noreferrer">About MarketMirror</a><RouterLink to="/legacy">Legacy projects</RouterLink><span>Rehearse. Learn. Test with real people.</span></div>
     </footer>
@@ -841,8 +841,10 @@ import { ArrowUpRight, ChartNoAxesCombined, Check, ChevronRight, Files, FileText
 import { AUDIENCE_SIZES, COUNTRIES, CURRENCIES, LANGUAGES, LIMITS, OTHER, PLATFORMS, briefErrors, choiceOf, ideasErrors, isWebUrl } from '../workspace/setupFields'
 // Inside the chat the setup runs as one step of the conversation: no page header, landing hero or address changes;
 // the draft id is handed back to the chat message so reopening the chat reopens the draft.
-const props = defineProps({ embedded: { type: Boolean, default: false }, initialWorkflow: { type: String, default: '' } })
-const emit = defineEmits(['workflow'])
+// inShell: /start inside the workspace shell, which brings its own sidebar, top bar and Settings dialog (#746).
+const props = defineProps({ embedded: { type: Boolean, default: false }, inShell: { type: Boolean, default: false }, initialWorkflow: { type: String, default: '' } })
+const standalone = computed(() => !props.embedded && !props.inShell)
+const emit = defineEmits(['workflow', 'settings'])
 const route = useRoute(),
   router = useRouter()
 const demo = 'https://darkworldcoder.github.io/market-mirror/demo/'
@@ -1072,7 +1074,9 @@ function localEvent(name, extra = {}) {
   if (token.value)
     api('/events', json('POST', { name, ...extra })).catch(() => {})
 }
-function openSettings() {
+function openSettings(event) {
+  // Inside the workspace the in-app Settings dialog opens instead of a new tab.
+  if (!standalone.value) { event?.preventDefault(); emit('settings') }
   settingsOpened.value = true
   localEvent('setup_opened')
 }
@@ -1377,3 +1381,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped src="../assets/workflows.css"></style>
+
+<style scoped>
+/* Inside the workspace shell the canvas already gives the page its frame and scroll. */
+.workflow-app.in-shell { min-height: 0; background: transparent; }
+.workflow-app.in-shell .app-main { padding: 28px 32px 64px; }
+@media (max-width: 600px) { .workflow-app.in-shell .app-main { padding: 20px 16px 48px; } }
+</style>
