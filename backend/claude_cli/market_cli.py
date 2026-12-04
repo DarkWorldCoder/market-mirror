@@ -157,17 +157,77 @@ def creative_check(c, log, spec_arg: str, out: Optional[str] = None) -> Dict[str
     if not thumbs:
         raise ValueError("creative-check: no creative has an image, video or frames")
     data = c.data("POST", "/api/simulation/creative-check", json={"creatives": creatives}, timeout=900)
+    path = out or "creative_check.json"
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    sal = load_service("saliency")
+    if sal.enabled():                         # optional attention heatmaps from the owner's saliency sidecar
+        visuals = {cr.get("id"): cr.get("visual") for cr in data.get("creatives") or []}
+        data["saliency"] = attention_maps(sal, [{**cr, "visual": visuals.get(cr["id"])} for cr in creatives],
+                                          os.path.splitext(os.path.abspath(path))[0] + "_heatmaps", log)
+        by_id = {r["id"]: r for r in data["saliency"].pop("creatives", [])}
+        for cr in data.get("creatives") or []:
+            r = by_id.get(cr.get("id"))
+            if r:
+                cr["saliency"] = r.get("saliency") or {"skipped": r.get("skipped")}
     for cr in data.get("creatives") or []:
         if cr.get("id") in thumbs:
             cr["image"] = thumbs[cr["id"]]
-    path = out or "creative_check.json"
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     summary = {cr.get("id"): {"first_glance": (cr.get("visual") or {}).get("first_glance"),
-                              "failed_checks": (cr.get("visual") or {}).get("failed")} for cr in data.get("creatives") or []}
+                              "failed_checks": (cr.get("visual") or {}).get("failed"),
+                              **({"attention": {k: v.get("share") for k, v in (cr["saliency"].get("aoi") or {}).items()
+                                                if not k.startswith("_")}} if (cr.get("saliency") or {}).get("aoi") else {})}
+               for cr in data.get("creatives") or []}
     log(f"creative-check: {data.get('described')} creatives described -> {path}")
-    return {"creative_check": os.path.abspath(path), "creatives": summary, "usage": data.get("usage"), "note": data.get("note")}
+    return {"creative_check": os.path.abspath(path), "creatives": summary, "usage": data.get("usage"), "note": data.get("note"),
+            **({"saliency": data["saliency"]} if data.get("saliency") else {})}
+
+
+def attention_maps(sal, creatives: List[Dict[str, Any]], heat_dir: str, log) -> Dict[str, Any]:
+    """Predicted attention for each creative with a local image (the saliency service's run, never raising)."""
+    cv = load_service("creative_vision")
+    try:
+        res = sal.run(creatives, heat_dir, log=log, dims_of=cv.dimensions)
+    except sal.SidecarError as e:
+        log(f"attention maps skipped: {e}")
+        return {"skipped": str(e), "label": sal.LABEL}
+    log(f"attention maps: {res['checked']} images checked by {res.get('model') or 'the sidecar'} "
+        f"({res.get('license') or 'license unknown'}); {res['skipped']} skipped")
+    return res
+
+
+def attention_map(log, spec_arg: str, check: Optional[str] = None, out: Optional[str] = None) -> Dict[str, Any]:
+    """Standalone attention maps (no model provider, no backend): images from creatives.json, boxes from each
+    creative's aoi or from an earlier creative_check.json -> attention_map.json and heatmap PNGs."""
+    sal = load_service("saliency")
+    if not sal.enabled():
+        raise ValueError("attention maps are off: set MM_SALIENCY_URL (see backend/saliency_sidecar/README.md)")
+    spec = _load_json_arg(spec_arg)
+    base_dir = os.path.dirname(os.path.abspath(spec_arg[1:])) if spec_arg.startswith("@") else os.getcwd()
+    creatives = [dict(cr) for cr in ((spec.get("creatives") if isinstance(spec, dict) else spec) or []) if isinstance(cr, dict)]
+    if not creatives:
+        raise ValueError("--creatives must be a JSON list of ads or {creatives: [...]}")
+    for cr in creatives:
+        cr.pop("video", None)                 # stills only: a video is not read here
+    load_visuals(creatives, base_dir, log)
+    if check:
+        with open(check, encoding="utf-8") as f:
+            prev = json.load(f)
+        visuals = {cr.get("id"): cr.get("visual") for cr in prev.get("creatives") or [] if isinstance(cr, dict)}
+        for cr in creatives:
+            cr.setdefault("visual", visuals.get(cr["id"]))
+    path = out or sal.FILE
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    res = sal.run(creatives, os.path.splitext(os.path.abspath(path))[0] + "_heatmaps", log=log,
+                  dims_of=load_service("creative_vision").dimensions)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    log(f"attention-map: {res['checked']} images checked, {res['skipped']} skipped -> {path}")
+    return {"attention_map": os.path.abspath(path), "checked": res["checked"], "skipped": res["skipped"],
+            "model": res.get("model"), "license": res.get("license"), "label": res["label"],
+            "creatives": {r["id"]: ({k: v.get("share") for k, v in (r["saliency"].get("aoi") or {}).items() if not k.startswith("_")}
+                                    if r.get("saliency") else {"skipped": r.get("skipped")}) for r in res["creatives"]}}
 
 
 def wait_task(c, task_id: str, label: str, log: Callable[[str], None], interval: float = 5,
@@ -903,6 +963,77 @@ def intake(c, log, files: Optional[List[str]] = None, rows: Optional[List[Dict[s
 
 
 
+def intake_twins(c, log, files: Optional[List[str]] = None, rows: Optional[List[Dict[str, Any]]] = None,
+                 out: Optional[str] = None, base: Optional[str] = None, holdout_questions: Optional[List[str]] = None,
+                 holdout: Optional[float] = None, seed: int = 7, id_field: str = "", segment_field: str = "",
+                 max_people: int = 200, simulation_id: str = "", plain_people: int = 0, segment: str = "",
+                 replace: bool = False) -> Dict[str, Any]:
+    """Twin mode of intake: one simulated twin per real respondent row, grounded only in that row's kept answers,
+    asked the held-out questions; per-person and overall accuracy -> twins.json, twins.md and twins_split.json next
+    to the persona spec, and the twins added to it as real_profiles. The held-out answers never leave this process."""
+    tw = load_service("twins")
+    svc = load_service("intake")
+    raw = list(rows or [])
+    if files:
+        raw += svc.read_sources(files)
+    raw = [r for r in raw if isinstance(r, dict) and not r.get("_transcript")]
+    if not raw:
+        raise ValueError("intake --twins: give --files (a survey or CRM export, one row per person) or --rows")
+    if c is None:
+        raise ValueError("intake --twins needs the backend (start_server.sh): the twins answer through the model")
+    cols = tw.question_columns(raw, id_field, segment_field)
+    types = {col: tw.infer_type(col, [r.get(col) for r in raw]) for col in cols}
+    held, kept = tw.choose_split(cols, types, holdout_questions, holdout, seed)
+    twins, counts = tw.build_twins(raw, held, kept, id_field, segment_field, max_people)
+    if not twins:
+        raise ValueError("intake --twins: no row has both a kept and a held-out answer")
+    questions = tw.questions_for(held, types)
+    log(f"intake --twins: {len(twins)} twins from {len(raw)} rows; holding out {', '.join(map(str, held))} "
+        f"({len(kept)} questions kept to ground them)")
+    body = {"mode": "twins", "twins": [{"id": t["id"], "profile": tw.profile_text(t)} for t in twins],
+            "questions": [{k: q[k] for k in ("id", "text", "type", "options", "min", "max") if k in q} for q in questions]}
+    if simulation_id and plain_people:
+        body.update(simulation_id=simulation_id, plain_people=plain_people, segment=segment)
+    data = c.data("POST", "/api/simulation/intake", json=body, timeout=3600)
+    answers = data.get("answers") or {}
+    res = tw.score(twins, answers, questions, seed)
+    plain = tw.compare_plain(twins, data.get("plain") or [], questions, res) if data.get("plain") else None
+    out_spec = out or "personas.json"
+    folder = os.path.dirname(os.path.abspath(out_spec))
+    os.makedirs(folder, exist_ok=True)
+    split = tw.split_record(held, kept, types, twins, seed, holdout_questions, holdout)
+    split_path = os.path.join(folder, "twins_split.json")
+    with open(split_path, "w", encoding="utf-8") as f:
+        json.dump(split, f, ensure_ascii=False, indent=2)
+    result = {"version": tw.VERSION, "label": tw.LABEL, "simulated": True, "counts": counts, "split": split,
+              "split_file": split_path, "questions": questions, **res, "plain": plain,
+              "usage": data.get("usage"), "model": data.get("model")}
+    path = os.path.join(folder, "twins.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    with open(os.path.join(folder, "twins.md"), "w", encoding="utf-8") as f:
+        f.write(tw.render_markdown(result))
+    spec: Dict[str, Any] = {}
+    for p in (base, out_spec):
+        if p and os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                spec = json.load(f)
+            break
+    if replace:
+        spec["real_profiles"] = [r for r in spec.get("real_profiles") or [] if not (isinstance(r, dict) and r.get("twin"))]
+    spec = svc.merge_into_spec([tw.twin_record(t, held) for t in twins], spec)
+    with open(out_spec, "w", encoding="utf-8") as f:
+        json.dump(spec, f, ensure_ascii=False, indent=2)
+    agg = res["aggregate"]
+    log("intake --twins: choices " + (f"{100 * agg['choice']['accuracy']:.0f}% exact" if agg["choice"]["accuracy"] is not None else "n/a")
+        + ", scales off by " + (f"{agg['scale']['mae']:.2f}" if agg["scale"]["mae"] is not None else "n/a")
+        + f"; {len(res['misses'])} misses -> {path}")
+    return {"twins": path, "markdown": os.path.join(folder, "twins.md"), "split": split_path,
+            "personas": os.path.abspath(out_spec), "aggregate": agg, "baselines": res["baselines"],
+            "plain": {k: plain[k] for k in ("people", "choice_accuracy", "scale_mae", "reading")} if plain else None,
+            "misses": len(res["misses"]), "usage": data.get("usage"), "label": tw.LABEL}
+
+
 # --------------------------------------------------------------------------
 # audience from web analytics (GA4, PostHog)
 # --------------------------------------------------------------------------
@@ -977,6 +1108,48 @@ def choice_test(c, simulation_id: str, kind: str, spec: Dict[str, Any], out_dir:
     log(f"choice-test: {result.get('answered')}/{result.get('people')} answered; top: {top}")
     return {"choice_test": os.path.abspath(path), "kind": kind, "answered": result.get("answered"), "top": top,
             "usage": result.get("usage")}
+
+
+def page_test(c, simulation_id: str, kind: str, spec: Dict[str, Any], out_dir: str, log, limit: Optional[int] = None,
+              segment: str = "", base_dir: str = ".") -> Dict[str, Any]:
+    """Five-second, first-click or preference test of page screenshots on the simulated people -> page_<kind>.json,
+    plus page_<kind>_plan.csv (the same test block by block for Lyssna or Maze) and page_<kind>_answers.csv (the
+    simulated answers, one row per person)."""
+    svc = load_service("page_tests")
+    spec = dict(spec)
+    pages = []
+    for i, p in enumerate(spec.get("pages") or spec.get("variants") or []):
+        p = dict(p) if isinstance(p, dict) else {"image": str(p)}
+        img = p.get("image")
+        if isinstance(img, str) and img and not img.startswith(("data:image/", "https://")):
+            uri = _image_data_uri(img, base_dir)
+            if not uri:
+                raise ValueError(f"page {p.get('id') or i + 1}: screenshot not found, not an image or over 4 MB: {img}")
+            p["source"] = os.path.basename(img)
+            p["image"] = uri
+        pages.append(p)
+    spec["pages"] = pages
+    spec.pop("variants", None)
+    svc.normalize(kind, spec)                       # fail here, before the backend is asked
+    body = {"simulation_id": simulation_id, "kind": kind, "spec": spec, "segment": segment,
+            **({"max_personas": limit} if limit else {})}
+    started = c.data("POST", "/api/simulation/page-test", json=body, timeout=300)
+    log(f"page-test: {kind} with {started.get('people')} simulated people (one vision call each)")
+    wait_task(c, started["task_id"], "page-test", log)
+    result = c.data("GET", f"/api/simulation/{simulation_id}/page-test")
+    os.makedirs(out_dir, exist_ok=True)
+    path = os.path.join(out_dir, svc.FILE[kind])
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(result, f, ensure_ascii=False, indent=2)
+    stem = os.path.splitext(path)[0]
+    with open(stem + "_plan.csv", "w", encoding="utf-8", newline="") as f:
+        f.write(svc.panel_plan_csv(kind, svc.normalize(kind, spec)))
+    with open(stem + "_answers.csv", "w", encoding="utf-8", newline="") as f:
+        f.write(svc.answers_csv(result))
+    log(f"page-test: {result.get('answered')}/{result.get('people')} answered (simulated) -> {path}")
+    return {"page_test": os.path.abspath(path), "kind": kind, "answered": result.get("answered"),
+            "panel_plan_csv": os.path.abspath(stem + "_plan.csv"), "answers_csv": os.path.abspath(stem + "_answers.csv"),
+            "usage": result.get("usage"), "label": result.get("label")}
 
 
 def focus_group(c, simulation_id: str, guide: List[str], out_dir: str, log, people: int = 6, segment: str = "",

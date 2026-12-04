@@ -9,6 +9,7 @@ MarketMirror API: marketing tests that run on a prepared simulation's personas.
     POST /api/simulation/ssr                   {items:[{id, scale, text}], temperature?, engine?}  (synchronous)
     POST /api/simulation/objection-check       {items:[{id, text, self_tag}]}  (synchronous, Jev)
     POST /api/simulation/brain-response        {simulation_id, creatives?}  (TRIBE v2 sidecar; off unless MM_BRAIN_RESPONSE_URL)
+    POST /api/simulation/page-test             {simulation_id, kind: five_second|first_click|preference, spec}
 
 The feed test takes `seeds` (repeat with different seeds and report the spread)
 or `seed` (one run with that seed).
@@ -41,7 +42,8 @@ RESULT_FILES = {"feed-test": "feed_test.json", "analyst-panel": "analyst_panel.j
                 "market-report": "market_report.json", "pitch": "pitch.json", "email-test": "email_test.json",
                 "website-test": "website_test.json", "thought-stream": "thought_stream.json",
                 "focus-group": "focus_group.json", "choice-test": "choice_test.json",
-                "questionnaire": "questionnaire.json", "brain-response": "brain_response.json"}
+                "questionnaire": "questionnaire.json", "brain-response": "brain_response.json",
+                "page-test": "page_test.json"}
 
 
 @simulation_bp.route('/website-test', methods=['POST'])
@@ -483,6 +485,80 @@ def start_choice_test():
 
     task_id = _start("choice-test", sid, work)
     return jsonify({"success": True, "data": {"task_id": task_id, "simulation_id": sid, "kind": kind, "people": len(people)}})
+
+
+def _similarity():
+    """cosine(a, b) on the local embeddings (cached per text), or None when embeddings are off or unavailable."""
+    try:
+        from ..utils.embeddings import get_default_embedder
+        embedder = get_default_embedder()
+    except Exception:  # noqa: BLE001 - optional
+        return None
+    if embedder is None:
+        return None
+    cache: Dict[str, Any] = {}
+
+    def sim(a: str, b: str):
+        missing = [t for t in dict.fromkeys((a, b)) if t not in cache]
+        if missing:
+            vectors = embedder.embed(missing)
+            if vectors is None:
+                return None
+            cache.update(zip(missing, vectors))
+        return float(cache[a] @ cache[b])
+    return sim
+
+
+@simulation_bp.route('/page-test', methods=['POST'])
+def start_page_test():
+    """POST {simulation_id, kind: five_second|first_click|preference, spec: {pages: [{id, name, image, key_points?,
+    target?}], task?, question?, key_points?, seconds?}, max_personas?, segment?, seed?, embeddings?} -> background
+    task writing page_test.json. One vision call per person: each sees a page screenshot (five-second recall, first
+    click on a 3x3 grid) or both designs in a seeded random order (preference). Simulated people, labelled so."""
+    from ..services import page_tests
+    data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "request body must be an object"}), 400
+    sid = data.get("simulation_id") or ""
+    kind = str(data.get("kind") or "").lower()
+    try:
+        _sim_dir(sid)
+        people, _ = _people(sid)
+    except LookupError as e:
+        return jsonify({"success": False, "error": str(e)}), 404
+    try:
+        spec = page_tests.normalize(kind, data.get("spec"))
+        seed = int(data.get("seed") if data.get("seed") is not None else 7)
+        limit = int(data.get("max_personas") or 0)
+    except (ValueError, TypeError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    if _local_gateway():
+        return jsonify({"success": False, "error": "page tests show the screenshot to the model; the local login "
+                                                   "gateway passes text only, so use an API provider"}), 400
+    group = pick_group(people, limit if limit > 0 else len(people), str(data.get("segment") or ""))
+    if not group:
+        return jsonify({"success": False, "error": "no matching people: prepare the simulation or change the segment"}), 400
+    client = _client()
+
+    def complete(system, parts):
+        from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
+        resp = create_chat_completion(client, model=Config.LLM_MODEL_NAME, temperature=0.7, max_tokens=500,
+                                      messages=[{"role": "system", "content": system}, {"role": "user", "content": parts}])
+        u = getattr(resp, "usage", None)
+        return extract_chat_completion_text(resp), {
+            "input_tokens": getattr(u, "prompt_tokens", 0) or 0, "output_tokens": getattr(u, "completion_tokens", 0) or 0}
+
+    sim = _similarity() if kind == "five_second" and data.get("embeddings") is not False else None
+
+    def work(progress):
+        out = page_tests.run(kind, group, spec, complete, parallel=max(1, min(int(data.get("parallel") or 8), 32)),
+                             seed=seed, similarity=sim, progress=progress)
+        out["model"] = Config.LLM_MODEL_NAME
+        return out
+
+    task_id = _start("page-test", sid, work)
+    return jsonify({"success": True, "data": {"task_id": task_id, "simulation_id": sid, "kind": kind,
+                                              "people": len(group), "pages": len(spec["pages"])}})
 
 
 def _plain_complete(temperature: float = 0.8, max_tokens: int = 600):
@@ -1136,9 +1212,12 @@ def ad_patterns():
 def customer_intake():
     """POST {rows: [raw rows from transcripts, reviews, NPS/survey verbatims or CRM notes], engine?: llm|supplied,
     context?, id_field?, segment_field?, text_field?, segment?, max_people?} -> {records: real_profiles records,
-    counts, usage, note} (synchronous). Contact details are scrubbed before the model call; quotes are verbatim."""
+    counts, usage, note} (synchronous). Contact details are scrubbed before the model call; quotes are verbatim.
+    mode "twins": see _intake_twins."""
     from ..services import intake
     data = request.get_json() or {}
+    if data.get("mode") == "twins":
+        return _intake_twins(data)
     rows = data.get("rows")
     if not isinstance(rows, list) or not rows:
         return jsonify({"success": False, "error": "rows must be a non-empty list"}), 400
@@ -1167,6 +1246,57 @@ def customer_intake():
     except Exception as e:  # noqa: BLE001
         logger.error(f"intake failed: {e}\n{traceback.format_exc()}")
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+def _intake_twins(data: Dict[str, Any]):
+    """POST {mode: "twins", twins: [{id, profile}], questions: [{id, text, type, options | min, max}],
+    simulation_id?, plain_people?, segment?} -> {answers: {twin id: {question id: answer or None}}, plain: [...],
+    usage} (synchronous). Each twin's profile holds only its kept answers (the CLI builds it and keeps the held-out
+    answers local); with simulation_id, that many plain personas from the run answer the same questions too."""
+    from ..services import twins as tw
+    profiles = data.get("twins")
+    questions = data.get("questions")
+    if not isinstance(profiles, list) or not profiles or not all(isinstance(p, dict) and p.get("id") for p in profiles):
+        return jsonify({"success": False, "error": "twins must be a non-empty list of {id, profile}"}), 400
+    if not isinstance(questions, list) or not questions:
+        return jsonify({"success": False, "error": "questions must be a non-empty list"}), 400
+    try:
+        qs = []
+        for q in questions:
+            if q.get("type") == "choice" and len(q.get("options") or []) >= 2:
+                qs.append({"id": str(q["id"]), "text": str(q.get("text") or "")[:400], "type": "choice",
+                           "options": [str(o)[:200] for o in q["options"]][:tw.MAX_OPTIONS]})
+            elif q.get("type") == "scale" and float(q["min"]) < float(q["max"]):
+                qs.append({"id": str(q["id"]), "text": str(q.get("text") or "")[:400], "type": "scale",
+                           "min": float(q["min"]), "max": float(q["max"])})
+            else:
+                raise ValueError(f"question {q.get('id')}: a choice needs 2+ options, a scale min < max")
+        plain_n = max(0, min(int(data.get("plain_people") or 0), 200))
+    except (KeyError, TypeError, ValueError) as e:
+        return jsonify({"success": False, "error": str(e)}), 400
+    people = []
+    if plain_n and data.get("simulation_id"):
+        try:
+            _sim_dir(str(data["simulation_id"]))
+            everyone, _ = _people(str(data["simulation_id"]))
+        except LookupError as e:
+            return jsonify({"success": False, "error": str(e)}), 404
+        people = pick_group(everyone, plain_n, str(data.get("segment") or ""))
+    complete = _plain_complete(temperature=0.7, max_tokens=200 + 60 * len(qs))
+    try:
+        answers, usage = tw.answer_all([{"id": str(p["id"]), "profile": str(p.get("profile") or "")}
+                                        for p in profiles[:tw.MAX_PEOPLE]], qs, complete)
+        plain, plain_usage = ({}, {})
+        if people:
+            plain, plain_usage = tw.answer_all([{"id": str(p["agent_id"]), "profile": tw.plain_profile(p)} for p in people],
+                                               qs, complete)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"intake twins failed: {e}\n{traceback.format_exc()}")
+        return jsonify({"success": False, "error": str(e)}), 500
+    for k, v in (plain_usage or {}).items():
+        usage[k] = usage.get(k, 0) + v
+    return jsonify({"success": True, "data": {"answers": answers, "plain": list(plain.values()), "plain_people": len(people),
+                                              "usage": usage, "model": Config.LLM_MODEL_NAME}})
 
 
 @simulation_bp.route('/market-report', methods=['POST'])
@@ -1226,6 +1356,7 @@ def market_task_status():
 @simulation_bp.route('/<simulation_id>/focus-group', methods=['GET'], defaults={"kind": "focus-group"})
 @simulation_bp.route('/<simulation_id>/questionnaire', methods=['GET'], defaults={"kind": "questionnaire"})
 @simulation_bp.route('/<simulation_id>/brain-response', methods=['GET'], defaults={"kind": "brain-response"})
+@simulation_bp.route('/<simulation_id>/page-test', methods=['GET'], defaults={"kind": "page-test"})
 def market_result(simulation_id: str, kind: str):
     if kind not in RESULT_FILES:
         return jsonify({"success": False, "error": "not found"}), 404

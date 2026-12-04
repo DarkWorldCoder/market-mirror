@@ -1,0 +1,22 @@
+{
+  "type": "five_second",
+  "name": "homepage_first_impression",
+  "seconds": 5,
+  "key_points": [
+    "A seven-minute daily workout app",
+    "Made for busy nurses on shift work",
+    "Start a free 14-day trial"
+  ],
+  "variants": [
+    {
+      "id": "home_a",
+      "name": "Light homepage",
+      "image": "home_a.png"
+    },
+    {
+      "id": "home_b",
+      "name": "Dark homepage",
+      "image": "home_b.png"
+    }
+  ]
+}
