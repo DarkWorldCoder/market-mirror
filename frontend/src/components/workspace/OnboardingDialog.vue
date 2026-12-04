@@ -4,7 +4,7 @@
     <DialogContent class="ws-overlay mm-onboard gap-5 sm:max-w-xl" :data-theme="theme" @escape-key-down="onEscape">
       <DialogHeader>
         <DialogTitle>Set up {{ state?.workspace.name || 'your workspace' }}</DialogTitle>
-        <DialogDescription>A few short steps. Skip any of them; open Setup checklist at the bottom of the sidebar to return.</DialogDescription>
+        <DialogDescription>A few short steps. Skip any of them. To come back, open the workspace menu at the bottom of the sidebar and choose Setup checklist.</DialogDescription>
       </DialogHeader>
       <div class="grid gap-2">
         <div class="text-muted-foreground flex justify-between text-xs"><span>{{ doneCount }} of {{ stepList.length }} done</span><span v-if="allDone">All set</span></div>
@@ -32,6 +32,15 @@
               </div>
             </template>
 
+            <template v-else-if="step.id === 'first-test'">
+              <p class="text-muted-foreground text-sm">{{ latestRun ? 'You have a saved run. Open it to see the simulated buyers, the report and the decision.' : 'Tell the chat what you want to decide. It drafts the audience and the test, and nothing that costs money runs until you approve it.' }}</p>
+              <div class="flex flex-wrap gap-2">
+                <Button v-if="latestRun" size="sm" variant="outline" @click="openLatest"><ArrowUpRight aria-hidden="true" />Open your latest run</Button>
+                <Button v-else-if="canEdit" size="sm" @click="planFirstTest"><FlaskConical aria-hidden="true" />Plan a test in chat</Button>
+                <p v-else class="text-muted-foreground text-sm">Ask an editor to run the first test.</p>
+              </div>
+            </template>
+
             <template v-else-if="step.id === 'invite'">
               <template v-if="state?.can_invite">
                 <form class="flex flex-wrap gap-2" @submit.prevent="invite">
@@ -52,7 +61,6 @@
               <p class="text-muted-foreground text-sm">A finished test with its simulated buyers, report and decision. It needs no model and spends nothing. Every number in it is simulated.</p>
               <div class="flex flex-wrap gap-2">
                 <Button as="a" size="sm" variant="outline" :href="state?.demo_url" target="_blank" rel="noopener noreferrer" @click="mark('demo')"><ArrowUpRight aria-hidden="true" />Open the demo</Button>
-                <Button v-if="latestRun" variant="ghost" size="sm" @click="openLatest">Open your latest run</Button>
               </div>
             </template>
           </div>
@@ -67,7 +75,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUpRight, Check, Copy, Cpu, Link2 } from 'lucide-vue-next'
+import { ArrowUpRight, Check, Copy, Cpu, FlaskConical, Link2 } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Input } from '../ui/input'
@@ -75,6 +83,7 @@ import { NativeSelect } from '../ui/native-select'
 import { roleHint, roleLabel } from '../../workspace/roles.js'
 import { api } from '../../workspace/api.js'
 import { canEdit, isOwner } from '../../workspace/account.js'
+import { runLink } from '../../router/index.js'
 
 const props = defineProps({ open: Boolean, theme: { type: String, default: 'light' }, latestRun: { type: String, default: '' } })
 const emit = defineEmits(['update:open', 'settings'])
@@ -86,11 +95,13 @@ const name = ref(''), email = ref(''), inviteRole = ref('editor'), link = ref(''
 const stepList = computed(() => [
   ...(isOwner.value ? [{ id: 'workspace', title: 'Name your workspace' }] : []),
   { id: 'model', title: 'Connect a model' },
+  { id: 'first-test', title: 'Plan your first test' },
   ...(state.value?.can_invite ? [{ id: 'invite', title: 'Invite teammates' }] : []),
   { id: 'demo', title: 'Try the saved demo' }
 ])
 const steps = computed(() => state.value?.steps || {})
-const isDone = (id) => !!steps.value[id] || (id === 'model' && !!state.value?.model_connected)
+// The first test is done once a run is saved; the server keeps no flag for it.
+const isDone = (id) => id === 'first-test' ? !!props.latestRun : !!steps.value[id] || (id === 'model' && !!state.value?.model_connected)
 const doneCount = computed(() => stepList.value.filter(s => isDone(s.id)).length)
 const allDone = computed(() => doneCount.value === stepList.value.length)
 const canRename = computed(() => isOwner.value)
@@ -119,7 +130,8 @@ async function invite() {
   catch (err) { error.value = err.message } finally { busy.value = false }
 }
 async function copy() { try { await navigator.clipboard.writeText(link.value); copied.value = true } catch { error.value = 'Select the link and copy it by hand.' } }
-async function openLatest() { await mark('demo'); finish(); router.push({ path: '/', query: { run: props.latestRun, show: 'reports' } }) }
+async function openLatest() { finish(); router.push(runLink(props.latestRun)) }
+async function planFirstTest() { await finish(); router.push({ path: '/', query: { action: 'experiment' } }) }
 function onEscape(event) { event.preventDefault(); emit('update:open', false) }
 async function finish() { if (state.value && !steps.value.dismissed) await mark('dismissed'); emit('update:open', false) }
 
