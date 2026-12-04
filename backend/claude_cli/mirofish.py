@@ -46,6 +46,7 @@ import live_view  # noqa: E402
 import quota  # noqa: E402
 import settle as settle_mod  # noqa: E402
 import fit_check  # noqa: E402
+import flattery  # noqa: E402
 
 # Interview-based stages (survey, pitch) send this many people per call to the simulation. The simulation answers
 # one call at a time and each call waits for its slowest interview, so bigger calls with every provider in them keep
@@ -549,8 +550,11 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
                 platform: Optional[str] = None, batch: int = INTERVIEW_BATCH, wait_s: int = INTERVIEW_WAIT_S,
                 limit: Optional[int] = None, ssr: bool = True, retest: int = 0,
                 seed: int = 11, ssr_engine: Optional[str] = None, objection_check: bool = False,
-                settle: Optional[Dict[str, Any]] = None, estimate: bool = True) -> Dict[str, Any]:
+                settle: Optional[Dict[str, Any]] = None, estimate: bool = True, benchmark: Any = None,
+                flags: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Ask every simulated person the buyer survey through the interview API; save survey.json.
+    benchmark: a real yes-or-maybe share (number, or {yes_maybe, source}) for the positivity-lean flag; flags:
+    thresholds for the answer flags (flattery.DEFAULTS). Both are saved in survey.json and read at analysis.
     estimate: also ask, per segment, how its answers would spread (two calls per segment, survey_estimate.py), shown
     next to the per-person distribution as a second method and a margin.
 
@@ -628,7 +632,7 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
         for aid in chunk:
             raw = texts.get(aid)
             responses.append({"agent_id": aid, "name": (meta.get(aid) or {}).get("name"),
-                              "assigned_message": assigned.get(aid), "raw": raw,
+                              "assigned_message": assigned.get(aid), "wording": marketing.wording_for(aid), "raw": raw,
                               "answer": marketing.parse_answer(raw, len(messages)) if raw else None})
             if settler is not None and responses[-1]["answer"]:
                 settler.record(aid, *marketing.conv_probs(responses[-1]["answer"]))
@@ -707,7 +711,9 @@ def step_survey(c: Client, simulation_id: str, out_dir: str, offer: str = "", go
               **({"settle": settler.summary(len(people))} if settler is not None else {}),
               **({"objection_check": obj_check} if obj_check else {}),
               **({"estimate": estimate_info} if estimate_info else {}),
-              **({"say_do": say_do_info} if say_do_info else {}), "responses": responses}
+              **({"say_do": say_do_info} if say_do_info else {}),
+              **({"benchmark": benchmark} if benchmark is not None else {}),
+              **({"flags": flags} if isinstance(flags, dict) and flags else {}), "responses": responses}
     save_json(out_dir, "survey", survey)
     answered = sum(1 for r in responses if r["answer"])
     if responses and not answered:
@@ -1469,7 +1475,7 @@ def cmd_feedtest(c: Client, a) -> Any:
         res = market_cli.feedtest(c, a.simulation, a.creatives, out_dir, log, a.landing, a.benchmarks, a.waves,
                                   a.organic, a.limit, a.parallel, a.exposures, not a.no_attention_gate, a.seeds,
                                   competitor_arg=a.competitor, generic_baseline=True if a.generic_baseline else None,
-                                  vision=a.vision)
+                                  vision=a.vision, wearout=_on_or_json(a.wearout), dwell=_on_or_json(a.dwell))
     except (ValueError, RuntimeError, OSError) as e:
         raise CLIError(str(e))
     return _reexport(c, a, out_dir, res)
@@ -1744,6 +1750,16 @@ def spend_cap_stopped(e: Exception) -> bool:
     return "spend cap reached" in str(e) or "spend_cap_reached" in str(e)
 
 
+def _on_or_json(v: Optional[str]) -> Any:
+    """--wearout / --dwell: None (off), "on", or a JSON object inline or from @file."""
+    if v is None or v in ("on", "off"):
+        return v
+    try:
+        return json.loads(read_text_arg(v))
+    except ValueError as e:
+        raise CLIError(f"expected on, off or a JSON object: {e}")
+
+
 def cmd_market_test(c: Client, a) -> Any:
     """All-in-one market test from one JSON config (see _market_test). A spend cap the run arms is lifted on every
     exit path, so a failed cell of a study does not leave it armed for the next one."""
@@ -1793,6 +1809,19 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
     state.pop("finished_at", None)
     state.pop("spend_cap", None)
     record_provenance(c, state, cfg)
+    blind = cfg.get("blind_hypothesis", True) is not False
+    blinded: List[Dict[str, str]] = list((state.get("blinding") or {}).get("removed") or []) if blind else []
+
+    def note_blinded(removed: List[Dict[str, str]]) -> None:
+        for r in removed:
+            if r not in blinded:
+                blinded.append(r)
+        state["blinding"] = flattery.blinding_record(blinded, blind)
+        if removed:
+            log(f"blinding: removed {len(removed)} hypothesis sentence(s) from what the people see "
+                f"({', '.join(sorted({r['source'] for r in removed}))})")
+
+    note_blinded([])
     cap_id = arm_spend_cap(c, cfg.get("max_spend_usd"), state["out_dir"])
     if cap_id:
         armed.append(cap_id)
@@ -1855,6 +1884,11 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         req = cfg.get("requirement") or ""
         req_path = _cfg_path(base, req)
         requirement = read_text_arg("@" + req_path) if req_path != req or str(req).startswith("@") else req
+        if blind:     # the brand's own notes (the question and the briefing seeds) lose their hypothesis sentences (#923);
+            # copy under test (offer, goal, messages, creatives, posts, emails, pitch) is never touched
+            requirement, removed = flattery.blind_text(requirement, "requirement")
+            seeds, removed_seeds = flattery.blind_files(seeds, out_dir)
+            note_blinded(removed + removed_seeds)
         up = step_upload(c, seeds, requirement, cfg.get("title"), None)
         state["project_id"] = up["project_id"]
         save_json(out_dir, "ontology", up)
@@ -1911,6 +1945,14 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         state["fit_check"] = {}
     for line in fit_check.lines(state["fit_check"]) if state["fit_check"] else []:
         log(line)
+    if isinstance(persona_spec, dict) and persona_spec.get("traits"):
+        try:    # psychometric targets (#924): do the written people carry the asked distribution?
+            pt = market_cli.load_service("persona_traits")
+            state["trait_check"] = pt.check([r.get("psych_traits") or {} for r in audience],
+                                            pt.parse_targets(persona_spec["traits"]))
+            log(f"trait check ({state['trait_check']['verdict']}): {state['trait_check']['reading']}")
+        except Exception as e:  # noqa: BLE001 - advisory, like the fit check
+            log(f"trait check skipped: {e}")
     checkpoint()
     if not cfg.get("approve_spend"):
         people = [{"name": p.get("name"), "age": p.get("age"), "country": p.get("country"), "bio": str(p.get("bio") or "")[:120]}
@@ -1921,6 +1963,7 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
             checkpoint()
         return {"stage": "personas_ready", "simulation_id": sid, "out_dir": state["out_dir"], "people": people,
                 "spend_cap": state.get("spend_cap"), "fit_check": state.get("fit_check"),
+                **({"trait_check": state["trait_check"]} if state.get("trait_check") else {}),
                 "next": f'Review the people, then add "simulation_id": "{sid}" and "approve_spend": true to {path} and run again.'}
 
     steps = []
@@ -1951,7 +1994,8 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
                 state["feed_test"] = quota.guarded("the feed test", lambda: market_cli.feedtest(
                     c, sid, arg, out_dir, log, None, None, int(cfg.get("waves") or 3), int(cfg.get("organic") or 5), None,
                     int(cfg.get("parallel") or DEFAULT_PARALLEL), int(cfg.get("exposures") or 2), True,
-                    int(cfg.get("seeds_n") or 1), int(cfg.get("seed") or 5), vision=cfg.get("vision")), log)
+                    int(cfg.get("seeds_n") or 1), int(cfg.get("seed") or 5), vision=cfg.get("vision"),
+                    wearout=cfg.get("wearout"), dwell=cfg.get("dwell")), log)
             steps.append("feed_test")
             checkpoint()
         if cfg.get("brain_response") and creatives:
@@ -1973,7 +2017,7 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         if isinstance(fg, dict) and fg.get("guide") and not (cfg.get("resume_steps") and state.get("focus_group")):
             guide = fg["guide"] if isinstance(fg["guide"], list) else [q for q in str(fg["guide"]).splitlines() if q.strip()]
             survey_cfg = cfg.get("survey") if isinstance(cfg.get("survey"), dict) else {}
-            try:
+            try:   # the offer and goal are copy under test: never blinded
                 state["focus_group"] = market_cli.focus_group(
                     c, sid, guide, out_dir, log, int(fg.get("people") or 6), str(fg.get("segment") or ""),
                     str(fg.get("offer") or survey_cfg.get("offer") or ""), str(fg.get("goal") or survey_cfg.get("goal") or ""),
@@ -2043,7 +2087,8 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
                     seed=int(cfg.get("seed", 11)), ssr_engine=survey.get("ssr_engine") or None,
                     objection_check=bool(survey.get("objection_check")),
                     settle=(survey.get("settle") if isinstance(survey.get("settle"), dict) else {} if survey.get("settle") else None),
-                    estimate=survey.get("estimate", True) is not False), log)
+                    estimate=survey.get("estimate", True) is not False, benchmark=survey.get("benchmark"),
+                    flags=survey.get("flags") if isinstance(survey.get("flags"), dict) else None), log)
             steps.append("survey")
             checkpoint()
         pitch_cfg = cfg.get("pitch")
@@ -3785,6 +3830,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="creatives with image / video / frames: describe (default) = one vision call per creative writes "
                         "what it shows and a pre-flight checklist, then every buyer reads that; direct = every buyer's "
                         "scroll call also carries the picture (API providers; cached per creative); off = text only")
+    s.add_argument("--wearout", nargs="?", const="on", default=None,
+                   help="per-creative wear-out (build-up, decay, recovery): bare = documented defaults, or JSON / @file "
+                        "{build_up, peak, decay, recovery, gap_days}; off by default")
+    s.add_argument("--dwell", nargs="?", const="on", default=None,
+                   help="Weibull dwell times on the feed and landing page: bare = defaults, or JSON / @file "
+                        "{feed: {shape, scale}, landing: {shape, scale}}; off by default")
     s.add_argument("--generic-baseline", action="store_true",
                    help="also rank the ads with one zero-persona generic reader (summary.generic_baseline; one extra call)")
     s.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL)

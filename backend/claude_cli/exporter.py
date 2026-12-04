@@ -1114,7 +1114,7 @@ def build_insights(bundle: Dict[str, Any], mk: Dict[str, Any], decision: Optiona
         line = f'{_pct(o.get("convert_yes"))} would {goal}, {_pct(o.get("convert_maybe"))} maybe'
         if objs:
             line += f'; {objs[0]["label"].lower()} is the blocker for {_pct(objs[0]["share"])}'
-        ins["results"] = line + "."
+        ins["results"] = line + "." + marketing.flattery.insight_suffix(mk.get("answer_flags"))
         ssr = o.get("ssr") or {}
         if ssr.get("purchase"):
             bits = [f'{k.replace("purchase", "purchase intent")} {v["mean"]:.1f}/5' for k, v in ssr.items() if v]

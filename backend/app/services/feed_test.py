@@ -32,7 +32,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from ..utils.anthropic_native import CACHE_BREAK
 from . import creative_vision
-from . import emotion, say_do
+from . import emotion, exposure_effects, say_do
 from ..utils.logger import get_logger
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .persona_planner import parse_json_block
@@ -286,7 +286,11 @@ def normalize_creatives(raw: Any) -> List[Dict[str, Any]]:
             "segments": [str(x) for x in (c.get("segments") or [])],
             "countries": [str(x) for x in (c.get("countries") or [])],
             **_visual_sources(c, i),
+            # per-creative wear-out settings (#925)
+            **({"wearout": dict(c["wearout"])} if isinstance(c.get("wearout"), dict) else {}),
         })
+        if out[-1].get("wearout"):
+            exposure_effects.creative_params(None, out[-1])     # a bad value fails here, before any model call
     ids = [c["id"] for c in out]
     if len(set(ids)) != len(ids):
         raise ValueError("creative ids must be unique")
@@ -705,7 +709,7 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                   voices: Optional[List[Dict[str, Any]]] = None,
                   competitor: Optional[Dict[str, Any]] = None,
                   include_generic_baseline: bool = False, vision: str = "describe",
-                  emotions: Optional[str] = None) -> Dict[str, Any]:
+                  emotions: Optional[str] = None, wearout: Any = None, dwell: Any = None) -> Dict[str, Any]:
     """vision: "direct" also sends each creative's image with every scroll call (the image sits in the cached shared
     part); "describe" / "off" leave the scroll calls text-only (describe runs once per creative before the test).
     waves: later waves see earlier reaction counts (and, if they open them, comments).
@@ -715,7 +719,9 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
     benchmarks: optional {platform: {cpm, ctr, budget, currency, lead_value, ...}} for projections.
     pools: organic posts per (platform, country), shared across seeds; missing keys are generated in parallel.
     competitor: optional counter-offer / price-shock creative inserted into the same feed.
-    emotions: "off" | "observe" | "on" (emotion.mode); anything but off asks for a "feel" on the ad and the page."""
+    emotions: "off" | "observe" | "on" (emotion.mode); anything but off asks for a "feel" on the ad and the page.
+    wearout / dwell: per-creative wear-out and Weibull dwell times (exposure_effects); None / False = off, True =
+    the documented defaults, an object = the defaults with those values. Off leaves every draw as before."""
     emo_mode = emotion.mode(emotions)
     want_feel = emo_mode != "off"
     meter = client if isinstance(client, UsageMeter) else UsageMeter(client)
@@ -732,6 +738,9 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
     emo_w = emotion.weights()
     fx = {p["agent_id"]: emotion.effects(p.get("affect_now"), emo_mode, emo_w) for p in people}   # all 1.0 unless "on"
     exposures = max(1, min(exposures, 6))
+    wear = exposure_effects.parse_wearout(wearout)
+    dwell_cfg = exposure_effects.parse_dwell(dwell)
+    wear_by_creative = {c["id"]: exposure_effects.creative_params(wear, c) for c in creatives}
     jobs = []
     for (aid, platform), creative in sorted(plan.items(), key=lambda kv: (kv[0][1], kv[0][0])):
         person = by_id[aid]
@@ -750,9 +759,20 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 comp_pos = min(len(items), pos + 2)
                 items.insert(comp_pos, ("comp", comp_post, True))
             items = [(f"i{j + 1}", post, ad) for j, (_, post, ad) in enumerate(items)]
+            wp = wear_by_creative.get(creative["id"])
+            wear_fx = None
+            if wp:      # build-up, wear-out and recovery for this creative; the emotion coupling scales the decay
+                repeat = exposure_effects.wearout_multiplier(k, {**wp, "decay": wp["decay"] * fx[aid]["wear_out"]})
+                flat = WEAR_OUT ** ((k - 1) * fx[aid]["wear_out"])
+                if abs(repeat - flat) > 1e-9:
+                    wear_fx = {"exposure": k, "multiplier": round(repeat, 3), "flat_multiplier": round(flat, 3),
+                               "effective_exposures": round(exposure_effects.effective_exposures(k, wp), 3)}
+            else:
+                repeat = WEAR_OUT ** ((k - 1) * fx[aid]["wear_out"])
             notice = min(1.0, NOTICE_RATE.get(platform, 0.3) * (1 - 0.6 * traits[aid]["ad_avoidance"])
-                         * WEAR_OUT ** ((k - 1) * fx[aid]["wear_out"]) * fx[aid]["notice"])
+                         * repeat * fx[aid]["notice"])
             jobs.append({"person": person, "platform": platform, "creative": creative, "items": items, "k": k,
+                         "wearout": wear_fx, "repeat": repeat,
                          "hour": rng.choice([7, 9, 12, 13, 18, 20, 21, 22, 23]),
                          "noticed": (rng.random() < notice) if attention_gate else True,
                          "opens_comments": rng.random() < COMMENT_OPEN_RATE, "order": rng.random()})
@@ -816,6 +836,11 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 if comp_ids:
                     comp_act = acts.get(comp_ids[0]) or normalize_action({}, platform)
                 organic = [acts.get(iid) or normalize_action({}, platform) for iid, _, ad in items if not ad]
+                if dwell_cfg:   # Weibull time on the ad decides how much of it they took in (own seeded streams):
+                    # stopped, the stated odds and the actions they took (click included) all follow it
+                    dw = exposure_effects.feed_dwell(dwell_cfg, creative, seed, person["agent_id"], job["k"])
+                    job["dwell"] = exposure_effects.apply_feed_dwell(ad_act, dw, seed, person["agent_id"],
+                                                                     creative["id"], job["k"])
             else:   # never caught their eye: scrolled past without a decision
                 ad_act = normalize_action({"stopped": False, "dwell_seconds": round(rng.uniform(0.2, 0.8), 1),
                                            "p_click": 0, "p_react": 0, "p_comment": 0, "p_share": 0, "p_hide": 0},
@@ -831,6 +856,7 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 "agent_id": person["agent_id"], "name": person["name"], "segment": person["segment"],
                 "country": person["country"], "platform": platform, "creative_id": creative["id"], "hour": job["hour"],
                 "wave": w + 1, "exposure": job["k"], "saw_proof": bool(proof[creative["id"]]["reactions"]),
+                "notice_multiplier": round(job["repeat"], 4),     # the repeat multiplier this exposure really had
                 "opened_comments": job["opens_comments"], "ad": ad_act, "organic": organic,
                 "traits": traits[person["agent_id"]],
                 # the provider that answered this session's call (after any pool failover), not the one that wrote
@@ -846,6 +872,9 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
             moved = emotion.applied(fx[person["agent_id"]], "notice", "wear_out" if job["k"] > 1 else "notice")
             if moved:
                 sess_row["emotion_effects"] = moved
+            ex_fx = {k: v for k, v in (("wearout", job.get("wearout")), ("dwell", job.get("dwell"))) if v}
+            if ex_fx:
+                sess_row["exposure_effects"] = ex_fx
             sessions.append(sess_row)
             pr = proof[creative["id"]]
             pr["reactions"] += 1 if ad_act["reaction"] not in ("none", "downvote") else 0
@@ -854,11 +883,11 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 pr["comments"].append({"first": str(person["name"]).split()[0], "text": ad_act["comment"][:160]})
     if landing:
         run_landing(client, model, sessions, by_id, {c["id"]: c for c in creatives}, landing, rng, parallel, feel=want_feel,
-                    fx=fx)
+                    fx=fx, dwell=dwell_cfg, seed=seed)
     failed = sum(1 for j in jobs if j["noticed"]) - sum(1 for s in sessions if s["ad"].get("noticed"))
     if llm_calls and failed == llm_calls:
         raise RuntimeError("No usable model decisions: all noticed exposures failed. Check provider authentication and availability before retrying.")
-    summ = summarize(creatives, sessions, benchmarks, competitor=comp)
+    summ = summarize(creatives, sessions, benchmarks, competitor=comp, wearout=wear, exposures=exposures)
     if include_generic_baseline:
         try:
             summ["generic_baseline"] = generic_reader_baseline(client, model, creatives, context, summ.get("ranked"))
@@ -872,7 +901,8 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
             "usage_by_provider": provider_diff(meter.provider_snapshot(), start_by_provider),
             "usage_basis": next(iter(meter.usage_sources)) if len(meter.usage_sources) == 1 else "mixed_or_unavailable",
             "realism": {"attention_gate": attention_gate, "notice_rate": NOTICE_RATE, "comment_open_rate": COMMENT_OPEN_RATE,
-                        "wear_out": WEAR_OUT, "llm_feed_calls": llm_calls, "emotions": emo_mode},
+                        "wear_out": WEAR_OUT, "llm_feed_calls": llm_calls, "emotions": emo_mode,
+                        "exposure_effects": exposure_effects.info(wear, dwell_cfg)},
             "emotion": emotion.run_info(emo_mode, emo_w, sessions),
             "summary": summ,
             "personas_tested": len({s["agent_id"] for s in sessions}), "feeds": total,
@@ -881,9 +911,12 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
 
 def run_landing(client, model: str, sessions: List[Dict[str, Any]], by_id: Dict[int, Dict[str, Any]],
                 creatives: Dict[str, Dict[str, Any]], landing: Dict[str, Any], rng: random.Random, parallel: int,
-                feel: bool = False, fx: Optional[Dict[Any, Dict[str, float]]] = None) -> None:
+                feel: bool = False, fx: Optional[Dict[Any, Dict[str, float]]] = None,
+                dwell: Optional[Dict[str, Any]] = None, seed: Any = 0) -> None:
     """Clickers: page load on their network vs their patience, then an in-character finish-or-leave decision
-    combined with the research-backed Say-vs-Do friction gate (wallet limit, dealbreakers, acquiescence)."""
+    combined with the research-backed Say-vs-Do friction gate (wallet limit, dealbreakers, acquiescence).
+    dwell (exposure_effects.parse_dwell): a Weibull time on the page from its own seeded stream; someone who would
+    finish but leaves before the form takes is counted as a drop. Applied after every other draw."""
     todo = []
     for s in sessions:
         if not s["ad"]["click"]:
@@ -943,6 +976,14 @@ def run_landing(client, model: str, sessions: List[Dict[str, Any]], by_id: Dict[
             lf = emotion.normalize_feel(d.get("feel")) if feel else None
             if lf:
                 s["landing"]["feel"] = lf
+            if dwell:
+                ld = exposure_effects.landing_dwell(dwell, landing, seed, s["agent_id"], s["creative_id"], s.get("exposure", 1))
+                s["landing"]["time_on_page"] = ld["time_on_page"]
+                if completed and not ld["stayed_long_enough"]:
+                    s["landing"].update(completed=False, friction_gate="left_early",
+                                        drop_reason=f"left after {ld['time_on_page']}s; the form needs about "
+                                                    f"{ld['needed_seconds']}s (simulated dwell)")
+                    s.setdefault("exposure_effects", {})["landing_dwell"] = ld
 
 
 def _proof_effect(ss: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -1177,9 +1218,53 @@ def feelings_summary(ads: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
             "flags": emotion.quality_flags(labelled), "basis": "simulated"}
 
 
+def frequency_curve(creatives: List[Dict[str, Any]], sessions: List[Dict[str, Any]],
+                    wearout: Optional[Dict[str, Any]] = None, exposures: Optional[int] = None) -> Dict[str, Any]:
+    """Response by exposure number, per creative and for all ads: noticed, thumb-stop, expected and stated CTR,
+    the response index against the first exposure, and the notice multiplier the sessions really had (the mean of
+    each session's applied repeat multiplier, emotion coupling and creative overrides included). Per creative the
+    nominal curve of its resolved settings is kept apart as `reference_multiplier` (#925)."""
+    ks = sorted({s.get("exposure", 1) for s in sessions})
+    n_exp = max(ks + [int(exposures or 1)])
+    resolved = {c["id"]: exposure_effects.creative_params(wearout, c) for c in creatives}
+
+    def rows(ss: List[Dict[str, Any]], params: Any = False) -> List[Dict[str, Any]]:
+        ref = {r["exposure"]: r for r in exposure_effects.curve(params, n_exp)} if params is not False else {}
+        out = []
+        for k in ks:
+            at_k = [s for s in ss if s.get("exposure", 1) == k]
+            m = _metrics([s["ad"] for s in at_k])
+            if not m["impressions"]:
+                continue
+            applied = [float(s["notice_multiplier"]) for s in at_k if isinstance(s.get("notice_multiplier"), (int, float))]
+            row = {"exposure": k, **{kk: m[kk] for kk in ("impressions", "noticed", "thumb_stop", "expected_ctr", "ctr")},
+                   "notice_multiplier": round(sum(applied) / len(applied), 3) if len(applied) == len(at_k) else None}
+            if ref:
+                row["reference_multiplier"] = ref[k]["multiplier"]
+            out.append(row)
+        exposure_effects.response_index(out)
+        return out
+    used = [c for c in creatives if any(s["creative_id"] == c["id"] for s in sessions)]
+    by_c = {c["id"]: rows([s for s in sessions if s["creative_id"] == c["id"]], resolved[c["id"]]) for c in used}
+    worn = [c["id"] for c in used if resolved[c["id"]]]
+    flat = [c["id"] for c in used if not resolved[c["id"]]]
+    if worn and flat:
+        model = f"mixed: wear-out (build-up, decay, recovery) for {', '.join(worn)}; flat x0.8 per repeat for {', '.join(flat)}"
+    elif worn:
+        model = "wear-out (build-up, decay, recovery)"
+    else:
+        model = "flat: each repeat x0.8"
+    return {"by_creative": by_c, "all": rows(sessions), "model": model,
+            "models_by_creative": {cid: ("wear-out" if resolved[cid] else "flat") for cid in by_c},
+            "note": ("Simulated response by exposure. notice_multiplier = the mean multiplier the sessions had; "
+                     "reference_multiplier = the nominal curve of that creative's settings; response_index = expected "
+                     "CTR at that exposure / at the first.")}
+
+
 def summarize(creatives: List[Dict[str, Any]], sessions: List[Dict[str, Any]],
               benchmarks: Optional[Dict[str, Any]] = None,
-              competitor: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              competitor: Optional[Dict[str, Any]] = None, wearout: Optional[Dict[str, Any]] = None,
+              exposures: Optional[int] = None) -> Dict[str, Any]:
     benchmarks = benchmarks or {}
     per: Dict[str, Any] = {}
     calib: Dict[str, Optional[float]] = {}
@@ -1300,6 +1385,7 @@ def summarize(creatives: List[Dict[str, Any]], sessions: List[Dict[str, Any]],
         "organic_baseline": {k: {kk: vv for kk, vv in v.items() if kk not in ("reactions",)} for k, v in baseline.items()},
         "ranked": ranked,
         "by_provider": by_provider_summary,
+        "frequency_curve": frequency_curve(creatives, sessions, wearout, exposures),
     }
     if comp_summary:
         out["competitor_shock"] = comp_summary
@@ -1331,7 +1417,9 @@ def combine_runs(runs: List[Dict[str, Any]], benchmarks: Optional[Dict[str, Any]
     """Pool the sessions of several seeds and keep, per creative, the mean and min-max range across seeds."""
     first = runs[0]
     sessions = [{**s, "seed": r.get("seed")} for r in runs for s in r["sessions"]]
-    summary = summarize(first["creatives"], sessions, benchmarks, competitor=first.get("competitor"))
+    summary = summarize(first["creatives"], sessions, benchmarks, competitor=first.get("competitor"),
+                        wearout=((first.get("realism") or {}).get("exposure_effects") or {}).get("wearout"),
+                        exposures=first.get("exposures"))
     first_per = first["summary"]["per_creative"]
     for cid, m in summary["per_creative"].items():
         if cid in first_per:            # replay one seed, so the same person does not scroll past twice

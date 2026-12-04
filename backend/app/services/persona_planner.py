@@ -40,6 +40,7 @@ from ..utils.logger import get_logger
 from ..utils.anthropic_native import CACHE_BREAK
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
 from .zep_entity_reader import EntityNode
+from . import persona_traits
 
 logger = get_logger('mirofish.persona_planner')
 
@@ -211,6 +212,9 @@ class PersonaSpec:
     seed: int = 7
     depth: str = "full"                # full: every person interviewed | fast: cards + an interviewed sample | auto
     interview_share: float = 0.1       # fast depth: share of each segment x provider given the full interview
+    traits: Dict[str, Any] = field(default_factory=dict)   # psychometric targets (persona_traits); empty = off
+    trait_seed: Optional[int] = None   # default seed + persona_traits.SEED_OFFSET
+    trait_correlations: Dict[str, Any] = field(default_factory=dict)   # {"a~b": r}; empty = no rank correlation
 
     @classmethod
     def from_dict(cls, d: Optional[Dict[str, Any]]) -> Optional["PersonaSpec"]:
@@ -242,7 +246,11 @@ class PersonaSpec:
             seed=_int(d.get("seed"), 7),
             depth=str(d.get("depth") or "full").lower(),
             interview_share=max(0.0, min(1.0, _float(d.get("interview_share", 0.1), 0.1))),
+            traits=persona_traits.parse_targets(d.get("traits")),
+            trait_seed=_int(d.get("trait_seed"), 0) if d.get("trait_seed") is not None else None,
+            trait_correlations=dict(d.get("trait_correlations") or {}) if isinstance(d.get("trait_correlations"), dict) else {},
         )
+        persona_traits.parse_correlations(spec.trait_correlations, spec.traits)   # refuse a bad pair early
         if spec.depth not in ("auto", "full", "fast"):
             raise ValueError("persona_spec.depth must be auto, full or fast")
         total = sum(s.count for s in spec.segments)
@@ -372,6 +380,21 @@ def demographic_slots(seg: PersonaSegment, rng: random.Random,
             "traits": coupled_t,
         })
     return slots
+
+
+def attach_traits(spec: "PersonaSpec", slots: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Psychometric targets (#924): one seeded draw for every slot of the population, in slot order, stored as
+    slot["psych"]. Uses its own random stream, so the demographic slots are the same with or without traits.
+    Returns the sampling info, or None when no traits are set."""
+    if not spec.traits or not slots:
+        return None
+    seed = spec.trait_seed if spec.trait_seed is not None else spec.seed + persona_traits.SEED_OFFSET
+    values, info = persona_traits.sample(len(slots), spec.traits, seed,
+                                         persona_traits.parse_correlations(spec.trait_correlations, spec.traits))
+    for sl, v in zip(slots, values):
+        sl["psych"] = v
+    logger.info(f"persona planner: trait targets for {len(slots)} people ({', '.join(spec.traits)}), seed {seed}")
+    return info
 
 
 # --------------------------------------------------------------------------
@@ -585,6 +608,7 @@ def _persona_prompt(seg: PersonaSegment, slots: List[Dict[str, Any]], requiremen
         + ({"metro": " (big metro)", "city": " (mid-sized city)", "town": " (small town)", "rural": " (rural, village life)"}.get(s.get("settlement") or "", ""))
         + f", MBTI {s['mbti']}" + (f", given name starts with '{s['initial']}'" if s.get("initial") else "")
         + "".join(f"; {k.replace('_', ' ')}: {v}" for k, v in (s.get("traits") or {}).items())
+        + persona_traits.prompt_phrase(s.get("psych"))
         for n, s in zip(numbers, slots))
     groups = ""
     if communities:
@@ -1387,14 +1411,17 @@ def _write_full(client, model: str, spec: PersonaSpec, requirement: str, context
     n = caller.n
     jobs: List[Tuple[PersonaSegment, List[Dict[str, Any]], List[CommunitySpec], int]] = []
     offset = 0
+    every_slot: List[Dict[str, Any]] = []
     for seg in spec.segments:
         slots = demographic_slots(seg, rng, spec.diversity)
+        every_slot += slots
         seg_comms = [c for c in spec.communities if _matches(c, seg.label, seg.country)]
         for lane in range(n):
             mine = [sl for k, sl in enumerate(slots) if (k + offset) % n == lane]
             for start in range(0, len(mine), DEEP_BATCH):
                 jobs.append((seg, mine[start:start + DEEP_BATCH], seg_comms, lane))
         offset = (offset + len(slots)) % n
+    attach_traits(spec, every_slot)
     total = sum(len(j[1]) for j in jobs)
     taken: set = set()
     reserved: set = set()                 # names accepted by any batch so far (two batches never keep the same name)
@@ -1491,8 +1518,10 @@ def _write_fast(client, model: str, spec: PersonaSpec, requirement: str, context
     n_prov = len(getattr(client, "slots", None) or [None])
     jobs, job_slot = [], []
     offset = 0
+    every_slot: List[Dict[str, Any]] = []
     for seg in spec.segments:
         slots = demographic_slots(seg, rng, spec.diversity)
+        every_slot += slots
         seg_comms = [c for c in spec.communities if _matches(c, seg.label, seg.country)]
         # person k of the segment goes to provider (k + offset) % n: equal shares within every segment, and the
         # offset carries over so the totals stay equal across segments
@@ -1502,6 +1531,7 @@ def _write_fast(client, model: str, spec: PersonaSpec, requirement: str, context
                 jobs.append((seg, mine[start:start + fp.CARD_BATCH], seg_comms))
                 job_slot.append(prov)
         offset = (offset + len(slots)) % n_prov
+    attach_traits(spec, every_slot)
     total = sum(len(j[1]) for j in jobs)
     res = fp.write_cards(client, model, jobs, job_slot, requirement, context, parallel=parallel,
                          progress=progress, pause_s=RETRY_PAUSE_S)
@@ -1521,6 +1551,8 @@ def _write_fast(client, model: str, spec: PersonaSpec, requirement: str, context
             attrs[SYNTHETIC_PROFILE_KEY]["persona"] = fp.card_persona(
                 e.name, slot["age"], attrs.get("occupation") or seg.label, attrs.get("city") or attrs.get("country") or "",
                 row, slot.get("traits") or {})
+            if slot.get("psych"):
+                attrs[SYNTHETIC_PROFILE_KEY]["persona"] += f" Personality (1-5 scale): {persona_traits.describe(slot['psych'])}."
             bde = clean_bde(row.get("bde_card"))
             prov_tag = f" ({prov}/{mod})" if prov else ""
             if bde:
@@ -1660,6 +1692,8 @@ def _to_entity(seg: PersonaSegment, slot: Dict[str, Any], row: Dict[str, Any], t
         **traits,
     }
     details = {k: v for k, v in details.items() if v not in (None, "", [])}
+    if slot.get("psych"):
+        details["psych_traits"] = dict(slot["psych"])
     details["habits"] = stable_habits(name, details)
     synth_tag = f"synthetic: model-written ({model_provider}/{model_name})" if model_provider else "synthetic: model-written"
     details["provenance"] = {"demographics": "planner: coupled life-stage slot", "profile": synth_tag,
@@ -1678,6 +1712,8 @@ def _to_entity(seg: PersonaSegment, slot: Dict[str, Any], row: Dict[str, Any], t
             extras.append("Background: " + "; ".join(f"{k.replace('_', ' ')}: {v}" for k, v in tr.items()) + ".")
         if details.get("contradiction"):
             extras.append(f"Contradiction: {details['contradiction']}")
+        if slot.get("psych"):
+            extras.append(f"Personality (1-5 scale): {persona_traits.describe(slot['psych'])}.")
         persona = " ".join([persona] + extras)
     profile = {
         "bio": str(row.get("bio") or f"{occupation}, {city or country}")[:280],
@@ -1819,6 +1855,7 @@ def persona_index(entities: List[EntityNode]) -> List[Dict[str, Any]]:
             "model_provider": attrs.get("model_provider"), "model_name": attrs.get("model_name"),
             "habits": attrs.get("habits"), "provenance": attrs.get("provenance"), "depth": attrs.get("depth"),
             **{k: attrs.get(k) for k in DEFAULT_DIVERSITY if attrs.get(k)},
+            **({"psych_traits": attrs["psych_traits"]} if attrs.get("psych_traits") else {}),
         })
         if kind == "persona":
             from . import emotion

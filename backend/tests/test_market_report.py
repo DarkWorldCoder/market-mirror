@@ -323,3 +323,25 @@ def test_randomized_herding_probe_reaches_the_report():
                             {"brand": "Acme", "social": {"herding": herd}})
     assert "**Randomized herding probe (negative pile-on).** Randomized probe: 20 posts" in md
     assert "Herding check" not in md
+
+
+def test_answer_flags_and_blinding_reach_the_report():
+    """#923: the flattery and wording flags are written into the limits from the numbers, whatever the model says."""
+    import copy
+    bundle = copy.deepcopy(BUNDLE)
+    bundle["summary"]["marketing"]["answer_flags"] = {
+        "flagged": ["positivity_lean", "wording_sensitivity"],
+        "lines": ["Positivity lean: 90% of simulated people said yes or maybe, against 35% in the real benchmark: 55 points above.",
+                  "Wording sensitivity: Changing the would-convert question moved the yes-or-maybe share by 22 points."]}
+    bundle["run_manifest"] = {"blinding": {"enabled": True, "removed_count": 2, "removed": [{"source": "requirement", "text": "We believe x."}]}}
+    material = mr.compact_material(bundle)
+    rel = material["reliability"]
+    assert len(rel["answer_flags"]) == 2 and "2 sentence(s)" in rel["hypothesis_blinding"]
+    sections = mr.fallback_sections(material)
+    assert "positivity lean" in sections["limits"]["reliability_note"]
+    md = mr.render_markdown(sections, material)
+    assert "Answer checks on the simulated survey:" in md
+    assert "- Positivity lean: 90% of simulated people" in md
+    assert "Blinding: 2 sentence(s)" in md
+    allowed = mr._fact_numbers(material)
+    assert "55 points above" in mr.check_numbers_markdown(md, allowed)

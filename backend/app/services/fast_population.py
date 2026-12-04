@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from ..utils.logger import get_logger
 from ..utils.openai_chat_compat import create_chat_completion, extract_chat_completion_text
+from .persona_traits import prompt_phrase
 
 logger = get_logger('mirofish.fast_population')
 
@@ -66,6 +67,7 @@ def card_prompt(seg: Any, slots: List[Dict[str, Any]], numbers: Sequence[int], r
         + (f" ({s['settlement']})" if s.get("settlement") else "") + f", MBTI {s['mbti']}"
         + (f", name starts with '{s['initial']}'" if s.get("initial") else "")
         + "".join(f"; {k.replace('_', ' ')}: {v}" for k, v in (s.get("traits") or {}).items())
+        + prompt_phrase(s.get("psych"))
         for n, s in zip(numbers, slots))
     groups = ""
     if communities:

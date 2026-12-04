@@ -26,8 +26,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 try:  # shared HTML helpers (stdlib only)
     import ui  # type: ignore
+    import flattery  # type: ignore
 except ImportError:  # pragma: no cover - imported as a package
     from . import ui  # type: ignore
+    from . import flattery  # type: ignore
 
 _e, trunc_text, _pct_ci, _low_n = ui.esc, ui.trunc, ui.pct_ci, ui.low_n_pill
 
@@ -69,6 +71,21 @@ PARAPHRASES = {
     "recommend": ["would you tell a friend or family member about it?", "would you mention it to someone you know?",
                   "would you recommend it to a friend?"],
 }
+# the would-click and would-convert verdicts drive the decision, so they get two wordings each (issue #923). The
+# first wording is the bare key, as before; the second asks the same thing another way. The JSON keys never change.
+VERDICT_WORDINGS = {
+    "click": ["", "if this showed up in your feed today, would you tap it?"],
+    "convert": ["", "being realistic about your time and money, would you go through with it?"],
+}
+
+
+def wording_for(variant: Optional[int]) -> Dict[str, Any]:
+    """Which wording a person gets: the free-text questions rotate over three (variant % 3), the click and convert
+    verdicts over two ((variant // 2) % 2, so they do not move together with the verdict order, variant % 2).
+    Saved on every survey response so the analysis can compare wordings."""
+    k = int(variant) if variant is not None else 0
+    return {"purchase": k % len(PARAPHRASES["purchase"]), "convert": (k // 2) % len(VERDICT_WORDINGS["convert"]),
+            "verdict_order": "no_first" if k % 2 == 0 else "yes_first"}
 
 
 def survey_prompt(offer: str = "", goal: str = "", messages: Optional[List[str]] = None,
@@ -91,6 +108,11 @@ def survey_prompt(offer: str = "", goal: str = "", messages: Optional[List[str]]
     k = int(variant) if variant is not None else 0
     q = {s: opts[k % len(opts)].format(goal=goal_txt) for s, opts in PARAPHRASES.items()}
     verdicts = " / ".join(VERDICTS if k % 2 == 0 else list(reversed(VERDICTS)))
+    w2 = wording_for(variant)["convert"]
+    # the second wording is asked in the prompt text; the JSON value stays the plain "yes|maybe|no"
+    verdict_q = ("For \"would_click\" the question is: " + VERDICT_WORDINGS["click"][w2] + " For \"would_convert\" "
+                 "the question is: " + VERDICT_WORDINGS["convert"][w2] + " Answer each with just yes, maybe or no.\n"
+                 if VERDICT_WORDINGS["convert"][w2] else "")
     price_fields = ""
     if currency:
         price_fields = (f'"price_too_cheap": "price in {currency} so low you would doubt the quality", '
@@ -109,6 +131,7 @@ def survey_prompt(offer: str = "", goal: str = "", messages: Optional[List[str]]
         "own script (for example Devanagari for Hindi). Do not write Hindi, Tagalog or any other language in "
         "Latin letters and do not mix languages (no Hinglish or Taglish) in these four answers. Say how you "
         "really feel; do not be polite. Then give the quick numbers.\n"
+        f"{verdict_q}"
         "Reply with only this JSON, no other text (numbers as plain numbers):\n"
         f'{{"interest_text": "verdict: {q["interest"]} then why", '
         f'"trust_text": "verdict: {q["trust"]} then why or why not", '
@@ -218,7 +241,10 @@ def _ynm(v: Any) -> Optional[str]:
         return YES if v >= 7 else MAYBE if v >= 4 else NO
     if not isinstance(v, str):
         return None
-    s = v.strip().lower()
+    # the leading verdict decides: "yes: but only on payday" is yes; an echoed template "yes|maybe|no" is no answer
+    s = re.split(r"\s*[:;,.(\u2013\u2014]\s*|\s+-\s+", v.strip().lower(), maxsplit=1)[0].strip()
+    if "|" in s or "/" in s:
+        return None
     if s.startswith(("maybe", "perhaps", "possibly", "not sure", "unsure", "might", "depends", "it depends")):
         return MAYBE
     if s.startswith(("probably not", "unlikely", "never", "no", "nah", "nope")):
@@ -628,7 +654,10 @@ def analyze(bundle: Dict[str, Any]) -> Dict[str, Any]:
             continue
         aid = int(r.get("agent_id"))
         m = meta.get(aid, {})
-        rows.append({**ans, "agent_id": aid, "name": m.get("name") or r.get("name"),
+        # surveys before #923 recorded no wording: the free-text wording and verdict order followed the agent id
+        wording = r.get("wording") if isinstance(r.get("wording"), dict) else {
+            k: v for k, v in wording_for(aid).items() if k != "convert"}
+        rows.append({**ans, "agent_id": aid, "name": m.get("name") or r.get("name"), "wording": wording,
                      "assigned": r.get("assigned_message"),
                      "segment": m.get("segment") or "Unassigned", "country": m.get("country") or "Unknown",
                      "communities": m.get("communities") or [], "age_band": age_band(m.get("age")),
@@ -773,6 +802,8 @@ def analyze(bundle: Dict[str, Any]) -> Dict[str, Any]:
     } if grid else None
 
     out["distribution_check"] = distribution_check(rows, survey.get("estimate"))
+    out["answer_flags"] = flattery.answer_flags(rows, survey.get("benchmark"),
+                                                survey.get("flags") if isinstance(survey.get("flags"), dict) else None)
     out["pricing"] = pricing(rows)
     out["playbook"] = playbook(out, rows)
 
@@ -1499,7 +1530,7 @@ def summary_block(a: Dict[str, Any]) -> Dict[str, Any]:
                 "engagement_by_segment": a.get("engagement_by_segment")}
     keep = ("has_survey", "people", "engaged", "answered", "offer", "goal", "overall", "funnel", "verdicts",
             "by_segment", "by_country", "by_community", "by_age", "objections", "messages_ranked", "split_test",
-            "message_grid", "pricing", "playbook", "ssr", "dispersion", "retest", "objection_check")
+            "message_grid", "pricing", "playbook", "ssr", "dispersion", "retest", "objection_check", "answer_flags")
     out = {k: a.get(k) for k in keep}
     out["objections"] = [{k: v for k, v in x.items() if k != "examples"} for x in a.get("objections") or []]
     if out.get("pricing"):
