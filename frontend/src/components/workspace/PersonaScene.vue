@@ -1,6 +1,6 @@
 <template>
   <section class="persona-scene" aria-label="Interactive 3D simulated audience">
-    <div class="persona-heading"><div><h3>Your simulated audience</h3><p>{{ people.length.toLocaleString() }} people · {{ segments.length }} segments</p></div><span v-if="isRunning" class="persona-status live">Updating</span></div>
+    <div class="persona-heading"><div><h3>Your simulated audience</h3><p>{{ people.length.toLocaleString() }} people · {{ segments.length }} segments</p></div><InfoHint :theme="theme" label="About this view">Drag to orbit, scroll to zoom and select a person, or find one with the picker. {{ viewMode === 'world' ? `People sit near their country's centre${unlocatedCount ? `; ${unlocatedCount} with no country saved stand beside the globe` : ''}.` : 'People are grouped by their segment.' }} {{ roundIndex !== 'all' ? 'Bright markers were active in the selected round.' : '' }} {{ isRunning && checkedAt ? `Last checked ${checkedAt}.` : '' }}</InfoHint><span v-if="isRunning" class="persona-status live">Updating</span></div>
     <div class="persona-controls">
       <label>View<select v-model="viewMode"><option value="world">World</option><option value="segments">Segments</option></select></label>
       <PersonPicker v-model="selectedId" class="persona-pick" :people="people" :verdicts="verdicts" label="Find a person" @update:model-value="focusSelected" />
@@ -10,17 +10,9 @@
     <div ref="host" :class="['persona-viewport', { failed: failure }]" role="img" :aria-label="sceneDescription">
       <p v-if="failure" class="persona-fallback">{{ failure }} Select a person above to inspect their saved profile and activity.</p>
       <p v-else-if="!people.length" class="persona-fallback">No persona profiles saved in this run.</p>
-      <div v-if="!failure && people.length" class="persona-hint">Drag to orbit · Scroll to zoom · Select a person</div>
       <div v-if="hovered && !failure" class="persona-hover">{{ hovered.name || `Person ${hovered.agent_id}` }}<small>{{ [hovered.segment || 'Unspecified segment', hovered.country || 'Country unavailable'].join(' · ') }}</small></div>
     </div>
     <ul class="persona-legend" aria-label="Segment colours"><li v-for="l in palette.legend" :key="l.key" :title="l.members ? l.members.join(', ') : null"><i :style="{ background: l.color }" aria-hidden="true"></i>{{ l.label }}</li></ul>
-    <details class="persona-map-notes">
-      <summary>Map notes</summary>
-      <p v-if="viewMode === 'world'">Simulated profiles appear near approximate country centers.<template v-if="unlocatedCount"> {{ unlocatedCount }} profiles with unknown locations appear beside the globe.</template></p>
-      <p v-else>People are grouped by their assigned segment.</p>
-      <p v-if="roundIndex !== 'all'">Bright markers were active in the selected round.</p>
-      <p v-if="isRunning && checkedAt">Last checked {{ checkedAt }}.</p>
-    </details>
     <AudiencePersonCard v-if="selected && showProfile" :person="selected" :color="segmentColor(segments.indexOf(selected.segment || 'Unspecified segment'))" :answer="selectedAnswer || null" :stats="selectedActivity || null" :thoughts="personThoughts" :edges="personEdges" :names="names" />
   </section>
 </template>
@@ -32,6 +24,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { geoEquirectangular, geoPath } from 'd3'
 import { countries, countryCenter, geographicPoint } from '../../workspace/audienceGeography'
 import AudiencePersonCard from './AudiencePersonCard.vue'
+import InfoHint from './InfoHint.vue'
 import PersonPicker from './PersonPicker.vue'
 import { segmentPalette } from '../../workspace/geoPlace'
 

@@ -4,11 +4,12 @@ import { createSSRApp, h } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createServer } from 'vite'
 import vue from '@vitejs/plugin-vue'
+import { fileURLToPath } from 'node:url'
 
 // The world map's states, rendered on the server: nobody to show, people with no place saved, the colour key and the feed.
 let server, WorldFlowMap
 test.before(async () => {
-  server = await createServer({ configFile: false, plugins: [vue()], optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
+  server = await createServer({ configFile: false, plugins: [vue()], resolve: { alias: { '@': fileURLToPath(new URL('../..', import.meta.url)) } }, optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false, watch: null } })
   WorldFlowMap = (await server.ssrLoadModule('/src/components/workspace/WorldFlowMap.vue')).default
 })
 test.after(() => server?.close())
@@ -48,7 +49,7 @@ test('the feed says how many entries a step has and shows them 40 at a time', as
   const index = [{ agent_id: 1, name: 'Asha', segment: 'Students', country: 'India' }]
   const entries = Array.from({ length: 95 }, (_, i) => ({ agent_id: 1, text: `Post ${i}`, kind: 'posted', source: 'social feed', context: 'twitter, round 1' }))
   const html = await render({ index, harvest: { entries } })
-  assert.match(html, /40 of 95 · simulated/)
+  assert.match(html, /<small[^>]*>40 of 95<\/small>/)
   assert.match(html, /Show 40 more/)
   assert.equal((html.match(/Post \d+/g) || []).length, 40)
 })

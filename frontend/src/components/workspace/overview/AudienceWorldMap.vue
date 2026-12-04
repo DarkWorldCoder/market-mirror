@@ -3,9 +3,10 @@
     <div class="overview-section-title">
       <div>
         <h2 id="awm-heading">Where your simulated buyers live</h2>
-        <p>{{ number(totalPeople) }} simulated people across {{ geography.runs_with_places || 'your' }} experiments, at the cities saved in their profiles.</p>
+        <p>{{ number(totalPeople) }} people across {{ geography.runs_with_places || 'your' }} experiments</p>
       </div>
       <div class="awm-tools">
+        <InfoHint :theme="theme" label="About this map">Simulated people from your saved runs, at the city in each profile. Cities come from GeoNames (towns of 5,000+ people); places not found sit at the country's centre. Someone in several runs is counted once per run.</InfoHint>
         <div v-if="basemapList.length > 1" class="wfm-seg" role="group" aria-label="Map style">
           <button v-for="b in basemapList" :key="b.id" type="button" :aria-pressed="basemap === b.id" @click="basemap = b.id">{{ b.label }}</button>
         </div>
@@ -28,7 +29,6 @@
         <button v-if="places.length > SHORT" type="button" class="awm-all" aria-controls="awm-places" :aria-expanded="showAll" @click="showAll = !showAll">{{ showAll ? 'Show fewer places' : `Show all ${places.length} places` }}</button>
       </div>
     </div>
-    <p class="awm-note">Simulated people, not real customers. Towns of 5,000+ people come from GeoNames; places not found sit at the country's centre. People shared by several runs are counted once per run.</p>
   </section>
 </template>
 
@@ -37,6 +37,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Globe2 } from 'lucide-vue-next'
 import RealWorldMap from '../RealWorldMap.vue'
+import InfoHint from '../InfoHint.vue'
 import { placeOfCountry } from '../../../workspace/geoPlace'
 import { plural } from '../../../workspace/plural.js'
 import { findCity, loadGazetteer } from '../../../workspace/cityPlace'
@@ -82,7 +83,7 @@ const shown = computed(() => (showAll.value ? places.value : places.value.slice(
 const maxPeople = computed(() => Math.max(1, ...places.value.map((p) => p.people)))
 const points = computed(() => places.value.filter((p) => p.at).map((p) => ({
   id: p.key, lon: p.at[0], lat: p.at[1], color: p.city ? pointColors.value.city : pointColors.value.country, title: p.label,
-  sub: `${number(p.people)} simulated people · ${p.runs} ${plural(p.runs, { one: 'run', other: 'runs' })}`, size: Math.min(22, 4 + Math.sqrt(p.people) * 1.1)
+  sub: `${number(p.people)} people · ${p.runs} ${plural(p.runs, { one: 'run', other: 'runs' })}`, size: Math.min(22, 4 + Math.sqrt(p.people) * 1.1)
 })))
 
 onMounted(async () => { loadMapConfig().then((c) => { mapCfg.value = c }); gazetteer.value = await loadGazetteer() })

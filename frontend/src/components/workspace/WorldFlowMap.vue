@@ -21,6 +21,7 @@
       <div v-if="edges.length" class="wfm-layers" role="group" aria-label="Show interactions">
         <button v-for="k in kinds" :key="k.id" type="button" :aria-pressed="layers[k.id]" @click="layers[k.id] = !layers[k.id]"><i :style="{ background: k.color }" aria-hidden="true"></i>{{ k.label }}</button>
       </div>
+      <InfoHint :theme="theme" label="About this map">Each dot is a simulated person at the city saved in their profile; people whose city is not found sit near their country's centre. Arcs show replies, likes, quotes and shares in the social rounds, and a ring means the person answered the brand. Select a dot, a post or a row in the list of people to open that person. City places come from GeoNames (towns of 5,000+ people); street maps from OpenStreetMap via OpenFreeMap, satellite imagery from NASA Blue Marble, and the Simple map works offline.</InfoHint>
       <button type="button" class="wfm-list-btn" :aria-expanded="listOpen" aria-controls="wfm-people" @click="listOpen = !listOpen"><List :size="14" aria-hidden="true" />{{ listOpen ? 'Hide list' : 'List of people' }}</button>
     </div>
     <div class="wfm-body">
@@ -60,7 +61,7 @@
                 <div><h4>{{ selectedRow.name || `Person ${selected}` }}</h4><small>{{ [selectedRow.segment, selectedPlace].filter(Boolean).join(' · ') }}</small></div>
                 <button ref="closeBtn" type="button" class="gm-x" aria-label="Close" title="Close (Esc)" @click.stop="closeCard"><X :size="15" aria-hidden="true" /></button>
               </header>
-              <p v-if="selectedVerdict" class="gm-verdict" :class="selectedVerdict"><i class="wfm-swatch" :class="VERDICT_SHAPES[selectedVerdict]" :style="{ '--sw': VERDICT_COLORS[selectedVerdict] }" aria-hidden="true"></i>Would buy: {{ { yes: 'yes', maybe: 'maybe', no: 'no' }[selectedVerdict] }} <small>simulated</small></p>
+              <p v-if="selectedVerdict" class="gm-verdict" :class="selectedVerdict"><i class="wfm-swatch" :class="VERDICT_SHAPES[selectedVerdict]" :style="{ '--sw': VERDICT_COLORS[selectedVerdict] }" aria-hidden="true"></i>Would buy: {{ { yes: 'yes', maybe: 'maybe', no: 'no' }[selectedVerdict] }}</p>
               <blockquote v-if="selectedQuote">“{{ selectedQuote }}”</blockquote>
               <div class="gm-actions">
                 <button type="button" @click="zoomToSelected"><Navigation :size="14" aria-hidden="true" />Zoom here</button>
@@ -88,7 +89,7 @@
         </ul>
         <div v-if="listOpen" id="wfm-people" class="wfm-people">
           <table>
-            <caption>People on the map <small>{{ peopleRows.items.length }} of {{ peopleRows.total }} · simulated</small></caption>
+            <caption>People on the map <small>{{ peopleRows.items.length }} of {{ peopleRows.total }}</small></caption>
             <thead><tr><th scope="col">Person</th><th scope="col" class="wfm-wide">Segment</th><th scope="col">Place</th><th v-if="hasVerdicts" scope="col">Would buy</th><th v-if="current" scope="col" class="wfm-wide">This step</th></tr></thead>
             <tbody>
               <tr v-for="r in peopleRows.items" :key="r.id" :class="{ on: r.id === selected }">
@@ -104,7 +105,7 @@
         </div>
       </div>
       <section class="wfm-feed" aria-labelledby="wfm-feed-title">
-        <h5 id="wfm-feed-title"><Brain :size="14" aria-hidden="true" />{{ feedTitle }} <small>{{ stepFeed.total > stepFeed.items.length ? `${stepFeed.items.length} of ${stepFeed.total} · ` : '' }}simulated</small></h5>
+        <h5 id="wfm-feed-title"><Brain :size="14" aria-hidden="true" />{{ feedTitle }} <small v-if="stepFeed.total > stepFeed.items.length">{{ stepFeed.items.length }} of {{ stepFeed.total }}</small></h5>
         <ol>
           <li v-for="(t, i) in stepFeed.items" :key="i" :class="{ account: t.account }" :style="{ '--seg': t.account ? 'var(--line)' : t.color }">
             <button type="button" :disabled="!!t.account" :title="t.account ? t.account : `Open ${t.who}`" @click="choose(String(t.agent_id))">
@@ -128,13 +129,13 @@
     </ul>
 
     <div v-if="places.length" class="wfm-places">
-      <h5><MapPin :size="14" aria-hidden="true" />Places <small>select one to fly there</small></h5>
+      <h5><MapPin :size="14" aria-hidden="true" />Places</h5>
       <ul>
         <li v-for="pl in places" :key="pl.key">
           <button type="button" @click="mapRef?.flyTo(pl.lon, pl.lat, pl.city ? 8 : 4)">
             <b>{{ pl.label }}</b>
             <span>{{ pl.n }} {{ plural(pl.n, { one: 'person', other: 'people' }) }}</span>
-            <span v-if="pl.asked" class="wfm-yes" :title="`${pl.yes} of ${pl.asked} said yes (simulated)`"><i :style="{ width: Math.round(100 * pl.yes / pl.asked) + '%', background: VERDICT_COLORS.yes }"></i></span>
+            <span v-if="pl.asked" class="wfm-yes" :title="`${pl.yes} of ${pl.asked} said yes`"><i :style="{ width: Math.round(100 * pl.yes / pl.asked) + '%', background: VERDICT_COLORS.yes }"></i></span>
             <small v-if="pl.asked">{{ pl.yes }} of {{ pl.asked }} yes</small>
           </button>
         </li>
@@ -144,11 +145,11 @@
 
     <div v-if="edges.length" class="wfm-extra">
       <div class="wfm-box">
-        <h5>Interactions per round <small>simulated</small></h5>
+        <h5>Interactions per round</h5>
         <EChart :option="perRound" :height="big ? 220 : 180" :theme="theme" label="Replies, likes, quotes and shares in each social round" />
       </div>
       <div class="wfm-box">
-        <h5>Most discussed posts <small>simulated</small></h5>
+        <h5>Most discussed posts</h5>
         <ol class="wfm-top">
           <li v-for="(t, i) in topPosts" :key="i">
             <span class="wfm-rank">{{ i + 1 }}</span>
@@ -165,12 +166,6 @@
         </ol>
       </div>
     </div>
-    <p class="wfm-note">
-      Simulated. Each dot is an invented person at the city saved in their profile (towns of 5,000+ people from GeoNames);
-      people whose city is not found sit near their country's centre. Arcs show replies, likes, quotes and shares between
-      people during the social rounds; a ring means they answered the brand. Select a dot or a post to open that person.
-      Street maps © OpenStreetMap via OpenFreeMap; satellite imagery NASA Blue Marble; the Simple map works offline.
-    </p>
     </template>
   </section>
 </template>
@@ -181,6 +176,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { Brain, Heart, IdCard, Layers, List, Map as MapIcon, MapPin, MessageCircle, Moon, Navigation, Pause, Play, Repeat2, Satellite, Search, SlidersHorizontal, UserRound, UsersRound, X } from 'lucide-vue-next'
 import EChart from './EChart.vue'
+import InfoHint from './InfoHint.vue'
 import RealWorldMap from './RealWorldMap.vue'
 import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
@@ -375,7 +371,7 @@ const mapPoints = computed(() => {
   return people.value.filter((x) => pos[String(x.agent_id)]).map((x) => {
     const id = String(x.agent_id), l = located.value[id], v = verdictById.value[id]
     return { id, lon: pos[id][0], lat: pos[id][1], color: pointColor(x), title: x.name || `Person ${id}`,
-      sub: [x.segment, l?.exact ? `${l.city}, ${x.country}` : x.country, v ? `would buy: ${v} (simulated)` : ''].filter(Boolean).join(' · '),
+      sub: [x.segment, l?.exact ? `${l.city}, ${x.country}` : x.country, v ? `would buy: ${v}` : ''].filter(Boolean).join(' · '),
       mix: colorBy.value === 'verdict' ? (v || 'none') : palette.value.groupOf(x.segment || 'Unspecified segment'), shape: pointShape(x), size: 5, dim: !!current.value && !active.has(id) && props.selected !== id, selected: props.selected === id,
       weight: hasVerdicts.value ? ({ yes: 1, maybe: 0.4, no: 0.05 })[v] ?? 0.1 : 1 }
   })
