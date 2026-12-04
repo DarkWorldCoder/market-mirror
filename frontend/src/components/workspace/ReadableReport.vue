@@ -6,7 +6,7 @@
         <span>{{ c.label }}</span><strong :title="c.value">{{ c.value }}</strong><small v-if="c.note">{{ c.note }}</small>
       </article>
     </div>
-    <section v-for="(s, i) in report.sections" :key="i" class="rr-section" :class="[s.type, { highlight: s.highlight }]">
+    <BlurFade v-for="(s, i) in report.sections" :key="i" as="section" class="rr-section" :class="[s.type, { highlight: s.highlight }]" :delay="Math.min(i, 4) * 0.04">
       <h4>{{ s.title }}</h4>
       <p v-if="s.type === 'summary'" class="rr-summary">{{ s.text }}</p>
       <ul v-else-if="s.type === 'list'" class="rr-list"><li v-for="(item, j) in s.items" :key="j">{{ item }}</li></ul>
@@ -30,12 +30,13 @@
         </article>
         <button v-if="s.items.length > 6" type="button" class="rr-more" :aria-expanded="Boolean(expanded[i])" :aria-controls="sectionId(i)" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.items.length}` }}</button>
       </div>
-    </section>
+    </BlurFade>
   </div>
 </template>
 
 <script setup>
 import { reactive, useId, watch } from 'vue'
+import BlurFade from '../fx/BlurFade.vue'
 
 const props = defineProps({ report: { type: Object, required: true } })
 const expanded = reactive({})
