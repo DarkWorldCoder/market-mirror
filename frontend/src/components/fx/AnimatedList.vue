@@ -7,8 +7,8 @@
 -->
 <template>
   <TransitionGroup :tag="tag" :name="reduced ? 'fx-list-still' : 'fx-list'" class="fx-list" :aria-live="live ? 'polite' : undefined" :aria-relevant="live ? 'additions' : undefined">
-    <li v-for="(item, i) in shown" :key="keyOf(item, i)" class="fx-list__item">
-      <slot :item="item" :index="i">{{ item }}</slot>
+    <li v-for="row in shown" :key="row.key" class="fx-list__item">
+      <slot :item="row.item" :index="row.index">{{ row.item }}</slot>
     </li>
   </TransitionGroup>
 </template>
@@ -16,18 +16,25 @@
 <script setup>
 import { computed } from 'vue'
 import { useReducedMotion } from './composables.js'
+import { listKeys } from './motion.js'
 
 const props = defineProps({
+  /** Newest first. Give objects a stable `itemKey` (default `id`); see motion.js listKeys for the fallback. */
   items: { type: Array, default: () => [] },
-  /** Property used as the key; falls back to `id` then the index. */
   itemKey: { type: String, default: 'id' },
   max: { type: Number, default: 0 },
   live: { type: Boolean, default: false },
   tag: { type: String, default: 'ul' },
 })
 const reduced = useReducedMotion()
-const shown = computed(() => (props.max > 0 ? props.items.slice(0, props.max) : props.items))
-const keyOf = (item, i) => (item && typeof item === 'object' ? item[props.itemKey] ?? item.id ?? i : item)
+// Objects without a key keep the sequence number they first got, for as long as the same object is in the list.
+const ids = new WeakMap()
+const counter = { n: 0 }
+const shown = computed(() => {
+  const keys = listKeys(props.items, props.itemKey, ids, counter)
+  const rows = props.items.map((item, index) => ({ item, index, key: keys[index] }))
+  return props.max > 0 ? rows.slice(0, props.max) : rows
+})
 </script>
 
 <style scoped>
