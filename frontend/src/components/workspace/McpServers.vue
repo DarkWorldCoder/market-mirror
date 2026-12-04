@@ -31,7 +31,7 @@
             <p class="mm-conn-meta">{{ transportLabel() }} · {{ c.checked_at ? `checked ${relativeTime(c.checked_at)}` : 'never checked' }}<template v-if="c.status === 'connected'"> · {{ c.tools.length }} {{ c.tools.length === 1 ? 'tool' : 'tools' }}, {{ allowedCount(c) }} on in chat</template></p>
             <p class="mm-conn-meta mm-mono">{{ c.url }}</p>
             <p v-if="authLine(c).text" class="mm-conn-meta mp-auth-line"><KeyRound :size="13" aria-hidden="true" />{{ authLine(c).text }}</p>
-            <p v-if="c.error && c.status !== 'connected' && !(c.auth?.type === 'oauth' && c.status === 'auth_required')" class="mm-conn-error">{{ c.error }}</p>
+            <p v-if="c.error && c.status !== 'connected' && !(c.auth?.type === 'oauth' && ['auth_required', 'expired'].includes(c.status))" class="mm-conn-error">{{ c.error }}</p>
           </div>
         </div>
         <div class="mm-conn-actions">
@@ -133,7 +133,7 @@
             <p v-else-if="busy === 'signin'" class="mp-state"><LoaderCircle :size="14" class="mm-spin" aria-hidden="true" />Waiting for you to finish signing in…</p>
             <p v-else-if="test?.status === 'connected'" class="mp-state ok"><CheckCircle2 :size="14" aria-hidden="true" />Connected{{ test.auth?.account ? ` as ${test.auth.account}` : '' }}. {{ test.tools.length }} {{ test.tools.length === 1 ? 'tool' : 'tools' }}, {{ test.tools.filter(t => t.read_only).length }} read-only.</p>
             <p v-else-if="need.type === 'oauth' && need.signedIn" class="mp-state ok"><CheckCircle2 :size="14" aria-hidden="true" />Signed in. Save to finish.</p>
-            <p v-else-if="test && need.type === 'oauth' && !useToken" class="mp-state info"><KeyRound :size="14" aria-hidden="true" />{{ need.usable === false ? 'This server\'s sign-in cannot be used.' : `This server needs you to sign in with ${need.provider}.` }}</p>
+            <p v-else-if="test && need.type === 'oauth' && !useToken" class="mp-state ws-sr-only"><KeyRound :size="14" aria-hidden="true" />{{ need.usable === false ? 'This server\'s sign-in cannot be used.' : `This server needs you to sign in with ${need.provider}.` }}</p>
             <p v-else-if="test" class="mp-state err"><CircleAlert :size="14" aria-hidden="true" />{{ test.error || 'The server did not answer.' }}</p>
             <p v-else-if="!activePreset || activePreset.auth !== 'self_hosted' || draft.url" class="mp-state idle">Test the server to see what it needs.</p>
           </div>
@@ -412,10 +412,11 @@ defineExpose({ openAdd, load, connectors })
 .mm-spin { animation: mm-spin 1s linear infinite; }
 @keyframes mm-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .mm-spin { animation: none; } }
-:global(.mm-mcp-dialog) { width: min(560px, calc(100vw - 24px)); max-width: 560px !important; max-height: 90dvh; overflow-y: auto; padding: 24px !important; border-radius: 18px !important; }
+:global(.mm-mcp-dialog) { --mp-pad: 24px; width: min(560px, calc(100vw - 24px)); max-width: 560px !important; max-height: 90dvh; overflow-y: auto; padding: var(--mp-pad) !important; border-radius: 18px !important; }
 :global(.mm-mcp-dialog [data-slot=dialog-title]) { font-size: 18px; font-weight: 600; letter-spacing: -.3px; }
 :global(.mm-mcp-dialog [data-slot=dialog-description]) { font-size: 12.5px; color: var(--muted); }
-.mm-dialog-actions { gap: 8px; padding-top: 4px; }
+/* The footer stays in view while the form scrolls. */
+.mm-dialog-actions { position: sticky; bottom: calc(-1 * var(--mp-pad)); z-index: 1; gap: 8px; margin: 0 calc(-1 * var(--mp-pad)) calc(-1 * var(--mp-pad)); padding: 12px var(--mp-pad) var(--mp-pad); border-top: 1px solid var(--line); background: var(--panel); }
 @media (max-width: 480px) { .mm-dialog-actions { flex-direction: column-reverse; } .mm-dialog-actions > * { width: 100%; } }
 
 /* One primary action, one quiet secondary. Disabled looks disabled: flat grey, no tint. */
@@ -500,6 +501,6 @@ defineExpose({ openAdd, load, connectors })
   .mm-conn-actions .spacer { display: none; }
 }
 @media (max-width: 560px) {
-  :global(.mm-mcp-dialog) { width: calc(100vw - 16px) !important; max-height: calc(100dvh - 16px) !important; padding: 20px 16px !important; border-radius: 16px !important; }
+  :global(.mm-mcp-dialog) { --mp-pad: 16px; width: calc(100vw - 16px) !important; max-height: calc(100dvh - 16px) !important; padding: 20px var(--mp-pad) var(--mp-pad) !important; border-radius: 16px !important; }
 }
 </style>

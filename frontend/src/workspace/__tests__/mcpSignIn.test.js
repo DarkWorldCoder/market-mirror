@@ -57,7 +57,7 @@ test('one primary action: sign in when needed, save once tested, disabled until 
 
 test('auth line on each saved server', () => {
   assert.deepEqual(authLine({ status: 'connected', auth: { type: 'oauth', signed_in: true, account: 'ada@example.com' } }), { text: 'Signed in as ada@example.com', action: '' })
-  assert.deepEqual(authLine({ status: 'expired', auth: { type: 'oauth', signed_in: false } }), { text: 'Sign-in expired', action: 'Reconnect' })
+  assert.deepEqual(authLine({ status: 'expired', auth: { type: 'oauth', signed_in: false } }), { text: '', action: 'Reconnect' })
   assert.deepEqual(authLine({ status: 'auth_required', auth: { type: 'oauth', provider: 'Notion' } }), { text: 'Not signed in to Notion', action: 'Sign in' })
   assert.deepEqual(authLine({ token_configured: true, auth: { type: 'bearer' } }), { text: 'Access token saved', action: '' })
   assert.deepEqual(authLine({ auth: { type: 'none' }, header_names: ['X-Api-Key'] }), { text: '1 custom header', action: '' })

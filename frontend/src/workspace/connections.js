@@ -275,7 +275,7 @@ export function primaryAction(state = {}) {
 export function authLine(connector = {}) {
   const auth = connector.auth || {}
   if (auth.type === 'oauth') {
-    if (connector.status === 'expired') return { text: 'Sign-in expired', action: 'Reconnect' }
+    if (connector.status === 'expired') return { text: '', action: 'Reconnect' }   // the badge already says it
     if (auth.signed_in) return { text: auth.account ? `Signed in as ${auth.account}` : `Signed in${auth.provider ? ` with ${auth.provider}` : ''}`, action: '' }
     return { text: `Not signed in${auth.provider ? ` to ${auth.provider}` : ''}`, action: 'Sign in' }
   }
