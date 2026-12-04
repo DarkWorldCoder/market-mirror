@@ -25,7 +25,7 @@
 <script setup>
 import { computed } from 'vue'
 import { DOTTED_MAP } from './dottedMapData.js'
-import { mapDots, mapPoint } from './motion.js'
+import { mapDots, mapPoint, markerRadius, markerTop } from './motion.js'
 import { useReducedMotion } from './composables.js'
 
 const props = defineProps({
@@ -41,11 +41,10 @@ const props = defineProps({
 const reduced = useReducedMotion()
 const landPath = mapDots(DOTTED_MAP).map(([x, y]) => `M${x + 0.5} ${y + 0.5}h0`).join('')
 const placed = computed(() => {
-  const vals = props.markers.map(m => Number(m.value) || 0)
-  const top = Math.max(1, ...vals)
+  const top = markerTop(props.markers.map(m => m.value))
   return props.markers
     .filter(m => Number.isFinite(m.lon) && Number.isFinite(m.lat))
-    .map(m => { const p = mapPoint(m.lon, m.lat, DOTTED_MAP); return { ...m, x: p.x + 0.5, y: p.y + 0.5, r: 0.9 + 1.6 * Math.sqrt((Number(m.value) || top * 0.3) / top) } })
+    .map(m => { const p = mapPoint(m.lon, m.lat, DOTTED_MAP); return { ...m, x: p.x + 0.5, y: p.y + 0.5, r: markerRadius(m.value, top) } })
 })
 </script>
 

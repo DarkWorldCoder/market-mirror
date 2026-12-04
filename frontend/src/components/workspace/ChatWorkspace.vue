@@ -628,9 +628,18 @@ function evidenceChatTitle() {
  return evidenceTitle(first.evidenceView, props.runs.find(r => r.name === first.evidenceRun)?.title || first.evidenceRun)
 }
 // A chat opened before the run list loaded was named after the run folder; rename it once the title is known.
+// Only the title changes: `updated` stays, so recents keep their order and no sync PUT is sent.
 watch(() => props.runs, () => {
- const title = evidenceChatTitle(), saved = stored().find(c => c.id === conversationId.value)
- if (title && saved && !saved.customTitle && saved.title !== title && !busy.value) persist()
+ if (!canEdit.value || busy.value) return
+ const title = evidenceChatTitle()
+ if (!title) return
+ try {
+  const chats = stored(), saved = chats.find(c => c.id === conversationId.value)
+  if (!saved || saved.customTitle || saved.title === title) return
+  saved.title = title
+  localStorage.setItem(STORE, JSON.stringify(chats))
+  window.dispatchEvent(new Event('mm-chats-updated'))
+ } catch { /* the title can wait for the next save */ }
 })
 const runLabel = (name) => displayTitle(props.runs.find(r => r.name === name)?.title || name)
 function compareContent(a, b) {

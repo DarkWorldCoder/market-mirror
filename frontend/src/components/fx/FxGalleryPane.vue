@@ -73,7 +73,7 @@
         <textarea :id="`fx-ask-${theme}`" v-model="draft" rows="2" placeholder="Ask about a launch, an ad or a price"></textarea>
         <span v-if="!draft" class="fx-composer__hint" aria-hidden="true"><TypingAnimation :phrases="prompts" /></span>
       </div>
-      <div class="fx-row"><ShimmerButton><Play :size="15" aria-hidden="true" />Start a test</ShimmerButton><ShimmerButton disabled>Waiting for approval</ShimmerButton></div>
+      <div class="fx-row"><ShimmerButton><Play :size="15" aria-hidden="true" />Start a test</ShimmerButton><ShimmerButton disabled>Waiting for approval</ShimmerButton><ShimmerButton as="a" href="#report" disabled class="fx-disabled-link">Open report</ShimmerButton></div>
     </div>
 
     <div class="fx-block">

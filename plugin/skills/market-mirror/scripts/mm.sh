@@ -19,6 +19,7 @@
 #
 # Environment: MARKET_MIRROR_HOME (default ~/.market-mirror/engine; MIROFISH_HOME also accepted),
 #              MARKET_MIRROR_REPO (default https://github.com/DarkWorldCoder/market-mirror.git)
+#              MARKET_MIRROR_PYTHON (default $MARKET_MIRROR_HOME/backend/.venv/bin/python)
 set -euo pipefail
 
 REPO_URL="${MARKET_MIRROR_REPO:-${MIROFISH_REPO:-https://github.com/DarkWorldCoder/market-mirror.git}}"
