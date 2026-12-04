@@ -172,6 +172,10 @@ APP_TOOLS: Dict[str, Dict[str, Any]] = {
                        "required": ["phase"]}},
 }
 
+# What the user reads when a call they approved fails (the error follows a colon).
+FAILED = {"ask_buyers": "Couldn't reach the simulated buyers", "market_test": "Couldn't run the market test",
+          "run_test": "Couldn't run the test", "pitch": "Couldn't run the sales pitch", "email_test": "Couldn't run the email test",
+          "website_test": "Couldn't run the website test", "study": "Couldn't run the study"}
 ALWAYS = ("list_runs", "job_status", "ask_user", "switch_phase", "open_view")
 PHASE_TOOLS: Dict[str, tuple] = {
     "setup": ("doctor", "provider_setup", "understand", "quickstart", "research", "browse_page", "ads_import",

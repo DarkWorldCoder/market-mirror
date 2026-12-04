@@ -491,3 +491,20 @@ def test_phase_detection():
     assert loop.detect_phase("test these two headlines for busy parents in India", True, []) == "test"
     assert loop.detect_phase("hello", False, []) == "setup"
     assert loop.detect_phase("hello", True, ["analytics"]) == "audience"
+
+
+def test_an_approved_call_that_fails_ends_the_turn_with_a_plain_error():
+    """The ask-a-person bug: the approved ask failed, the turn went back to the model and the browser kept waiting."""
+    ex = FakeExecutor(results={"ask_buyers": ValueError("error: not set up yet (run: mm.sh setup)")})
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", VALID_SPEND["ask_buyers"]),
+                           say("this reply must not be needed")])
+    events = []
+    first = run(ask("Ask person 2: would you pay $9?"), ex, adapter)
+    assert first["status"] == "waiting" and first["pending"]["tool"] == "ask_buyers"
+    second = run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert second["status"] == "failed"
+    assert second["message"] == "Couldn't reach the simulated buyers: error: not set up yet (run: mm.sh setup)"
+    assert second["pending"] is None
+    assert [d["status"] for e, d in events if e == "tool_result"] == ["failed"]
+    assert events[-1][0] == "done" and events[-1][1]["status"] == "failed"
+    assert len(adapter.script) == 1          # no model step after the failure

@@ -307,7 +307,10 @@ class Turn:
                 call["arguments"] = {**call["arguments"], "config": cfg}
                 call["answers"] = {"approve_spend": {"action": "accept", "content": {"decision": decision}}}
             call["resumed"] = True
-            return self.finish_call_and_drive(call, self.handle(call), queued)
+            outcome = self.handle(call)
+            if outcome.get("error"):
+                return self.approved_call_failed(call, outcome)
+            return self.finish_call_and_drive(call, outcome, queued)
         if kind == "outside":
             if answer.get("decision") != "go":
                 return self.finish_call_and_drive(call, self.declined(call["name"], "The user chose Skip."), queued)
@@ -341,6 +344,14 @@ class Turn:
             self.emit("tool_result", {"id": call["id"], "tool": call["name"], "status": "completed", "result": result})
             return self.finish_call_and_drive(call, {"result": result}, queued)
         raise ValueError("Unknown approval.")
+
+    def approved_call_failed(self, call, outcome) -> Dict[str, Any]:
+        """A call the user approved failed: end the turn with a plain error instead of going back to the model, so
+        the browser shows the failure (and Retry) at once rather than waiting on another model reply."""
+        err = str((outcome.get("result") or {}).get("error") or "the tool failed").strip()[:600]
+        what = T.FAILED.get(call["name"]) or f"Couldn't finish {T.LABELS.get(call['name'], call['name']).lower()}"
+        self.add_tool_message(call, outcome)
+        return self.finish("failed", f"{what}: {err}", [])
 
     def finish_call_and_drive(self, call, outcome, queued):
         if "pause" in outcome:
