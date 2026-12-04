@@ -170,7 +170,7 @@ test('only near-exact phrases are answered from the saved run', () => {
   assert.deepEqual(localRunIntent('Show the world map'), { kind: 'view', tab: 'market' })
   assert.deepEqual(localRunIntent('show the social feed'), { kind: 'view', tab: 'feed' })
   assert.deepEqual(localRunIntent('Show the people'), { kind: 'view', tab: 'people' })
-  assert.deepEqual(localRunIntent('Show all reports'), { kind: 'view', tab: 'results' })
+  assert.deepEqual(localRunIntent('Show all reports'), { kind: 'reports', tab: 'results' })
   assert.deepEqual(localRunIntent('Show the 3D world and audience'), { kind: 'view', tab: 'market' })
   for (const p of Object.values(EVIDENCE_PROMPTS)) assert.equal(localRunIntent(p)?.kind, 'view')
   assert.equal(localRunIntent('Why did people say no to the second ad in India?'), null)

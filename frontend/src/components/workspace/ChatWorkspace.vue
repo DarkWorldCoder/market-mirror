@@ -23,7 +23,7 @@
           <MarkdownText v-if="m.role === 'assistant'" :text="m.content" /><div v-else class="direct-message-text">{{ m.content }}</div>
           <p v-if="m.kind === 'comment' || (m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id)" class="direct-author">{{ m.author?.email || 'You' }}{{ m.kind === 'comment' ? ' · Team note' : '' }}<template v-if="m.created"> · <time :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time></template></p>
           <UploadedContext v-if="m.attachedFiles?.length" :files="m.attachedFiles" :theme="theme" />
-          <RunChatCard v-if="m.run_card" :name="m.run_card.run" :initial-tab="m.run_card.tab" :initial-verdict="m.run_card.verdict || ''" :filters="m.run_card.filters || null" :runs="runs" :theme="theme" @action="runCardAction" @loaded="rememberRun" @update:tab="(t) => { m.run_card.tab = t; persist() }" />
+          <RunChatCard v-if="m.run_card" :name="m.run_card.run" :initial-tab="m.run_card.tab" :initial-verdict="m.run_card.verdict || ''" :initial-reports="!!m.run_card.reports" :filters="m.run_card.filters || null" :runs="runs" :theme="theme" @action="runCardAction" @loaded="rememberRun" @update:tab="(t) => { m.run_card.tab = t; persist() }" />
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
@@ -191,7 +191,7 @@ import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
 import { canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
-import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
+import { evidencePrompt, funnelAnswer, localRunIntent, messageRun, nextStepChips, objectionAnswer, pricingAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
 import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
@@ -797,8 +797,11 @@ async function send(text, options = {}) {
    // near-exact questions and "show ..." about the selected run are answered from its saved files
    const intent = options.chip?.kind === 'agent' ? null : localRunIntent(text)
    if (intent) {
-    const content = intent.kind === 'objections' ? objectionAnswer(d.summary) : intent.kind === 'segments' ? segmentAnswer(d.summary) : runCardIntro(intent.tab, runTitle)
-    messages.value.push({ id: uid(), role: 'assistant', content, run_card: { run: runName, tab: intent.tab, ...(intent.verdict ? { verdict: intent.verdict } : {}), ...(intent.kind === 'segments' ? { focus: 'segments' } : {}) } })
+    // [chat-inline] funnel, pricing and the saved reports are answered here too, with the run card under the answer
+    const content = intent.kind === 'objections' ? objectionAnswer(d.summary) : intent.kind === 'segments' ? segmentAnswer(d.summary)
+      : intent.kind === 'funnel' ? funnelAnswer(d.summary) : intent.kind === 'pricing' ? pricingAnswer(d.summary)
+      : intent.kind === 'reports' ? `Every saved report of **${shortTitle(displayTitle(runTitle), 60)}**, read with no model call. Open any of them below, or download the full report.` : runCardIntro(intent.tab, runTitle)
+    messages.value.push({ id: uid(), role: 'assistant', content, run_card: { run: runName, tab: intent.tab, ...(intent.verdict ? { verdict: intent.verdict } : {}), ...(intent.kind === 'segments' ? { focus: 'segments' } : {}), ...(intent.kind === 'reports' ? { reports: true } : {}) } })
     return
    }
    if (/\b(3d|world|globe|audience|personas|map|people)\b/i.test(text) && /show|view|explore|visual|map|3d|world|globe/i.test(text)) {

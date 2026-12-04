@@ -173,6 +173,8 @@ const props = defineProps({
   name: { type: String, required: true },
   initialTab: { type: String, default: 'results' },
   initialVerdict: { type: String, default: '' },
+  // [chat-inline] open with the list of saved reports showing ("show the reports")
+  initialReports: { type: Boolean, default: false },
   // filters from the chat for the People and Buyer responses tabs ({ country, segment, verdict, objection, query })
   filters: { type: Object, default: null },
   runs: { type: Array, default: () => [] },
@@ -182,7 +184,7 @@ const emit = defineEmits(['action', 'update:tab', 'loaded'])
 const uid = useId()
 const detail = ref(null), loading = ref(true), error = ref('')
 const tab = ref(tabForView(props.initialTab)), visited = reactive(new Set([tab.value]))
-const allReports = ref(false), compareOpen = ref(false), moreOpen = ref(false), downloading = ref(false)
+const allReports = ref(props.initialReports), compareOpen = ref(false), moreOpen = ref(false), downloading = ref(false)
 const results = reactive({ loading: false, error: '', report: null })
 const buyers = reactive({ loading: false, error: '', survey: null, feed: null, stream: null, index: [], loaded: false })
 const activity = reactive({ loading: false, loaded: false, error: '', timeline: [], agents: [], panel: null, index: null })
@@ -317,8 +319,9 @@ function onTabKey(event) {
   select(next)
   nextTick(() => document.getElementById(`${uid}-tab-${next}`)?.focus())
 }
-watch(() => props.name, () => {
-  reads.clear(); results.report = null; allReports.value = false
+watch(() => props.name, (_, before) => {
+  reads.clear(); results.report = null
+  if (before !== undefined) allReports.value = false
   Object.assign(buyers, { survey: null, feed: null, stream: null, index: [], loaded: false })
   activity.loaded = false
   savedIndex.value = undefined
