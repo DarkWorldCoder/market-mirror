@@ -117,8 +117,27 @@ def _trim(result: Any) -> Any:
     return {"value": text[:2000] + "…"}
 
 
+def _step_label(name: str, args: Dict[str, Any]) -> str:
+    if name == "open_view":
+        view = str(args.get("view") or "view").replace("_", " ")
+        if args.get("runs"):
+            return f"Show {view}: {' and '.join(args['runs'])}"
+        return f"Show {view}" + (f": {args['run']}" if args.get("run") else "")
+    if name in ("results", "ideas") and isinstance(args.get("run"), str) and not args["run"].startswith("@"):
+        return f"{T.LABELS.get(name, name)}: {args['run']}"
+    return T.LABELS.get(name, name)
+
+
 def _result_note(tool: str, result: Any) -> str:
     """One plain line about a finished step."""
+    if tool == "doctor" and isinstance(result, dict):
+        return "The engine is ready." if result.get("ok") else "The engine check reported problems; later steps may fail."
+    if tool == "open_view" and isinstance(result, dict):
+        return "Shown in the chat" + (f": {result.get('title')}" if result.get("title") else "") + " (simulated)." \
+            if result.get("simulated") else "Shown in the chat."
+    if tool == "list_runs" and isinstance(result, (list, dict)):
+        rows = result.get("runs") if isinstance(result, dict) else result
+        return f"{len(rows)} saved runs." if isinstance(rows, list) else "Listed the saved runs."
     if not isinstance(result, dict):
         return "Finished."
     for key in ("message", "summary", "note", "stage"):
@@ -440,7 +459,7 @@ class Autopilot:
             sid = item.get("id") if keep_ids and isinstance(item.get("id"), str) and re.fullmatch(r"s\d{1,2}", item["id"]) \
                 else f"s{start + len(out)}"
             cls = T.classify(name, args)
-            out.append({"id": sid, "phase": phase, "tool": name, "label": T.LABELS.get(name, name),
+            out.append({"id": sid, "phase": phase, "tool": name, "label": _step_label(name, args),
                         "args": args, "why": _short(item.get("why") or "", 300), "cost": cls["cost"],
                         "outside_notes": cls["notes"], "estimate": None, "status": WAITING, "attempts": 0,
                         "note": "", "result": None, "error": None, "job": None, "cap_id": None, "spent_usd": 0.0,
