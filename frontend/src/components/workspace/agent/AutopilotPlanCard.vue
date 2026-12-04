@@ -22,7 +22,7 @@
               <span class="ap-chip" :data-cost="s.cost">{{ costLabel(s.cost) }}</span>
               <SimulatedBadge v-if="s.simulated" />
             </div>
-            <p class="ap-note">{{ stepCost(s) }}<template v-if="s.people"> · {{ s.people }} simulated people</template><template v-if="s.why"> · {{ s.why }}</template></p>
+            <p class="ap-note">{{ [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} simulated people` : '', s.why].filter(Boolean).join(' · ') }}</p>
             <p v-for="n in s.outside_notes" :key="n" class="ap-note"><Globe :size="12" aria-hidden="true" /> {{ capitalize(n) }}.</p>
           </li>
         </ol>

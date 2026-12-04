@@ -133,8 +133,8 @@ def _result_note(tool: str, result: Any) -> str:
     if tool == "doctor" and isinstance(result, dict):
         return "The engine is ready." if result.get("ok") else "The engine check reported problems; later steps may fail."
     if tool == "open_view" and isinstance(result, dict):
-        return "Shown in the chat" + (f": {result.get('title')}" if result.get("title") else "") + " (simulated)." \
-            if result.get("simulated") else "Shown in the chat."
+        return "Opened" + (f" {result.get('title')}" if result.get("title") else " the view") \
+            + (" (simulated)." if result.get("simulated") else ".")
     if tool == "list_runs" and isinstance(result, (list, dict)):
         rows = result.get("runs") if isinstance(result, dict) else result
         return f"{len(rows)} saved runs." if isinstance(rows, list) else "Listed the saved runs."
