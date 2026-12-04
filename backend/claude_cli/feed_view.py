@@ -341,6 +341,23 @@ def _provider_breakdown_html(by_prov: Optional[Dict[str, Any]]) -> str:
     )
 
 
+def _frequency_html(fc: Optional[Dict[str, Any]], ft: Dict[str, Any]) -> str:
+    """Response by exposure (#925): one row per exposure for all ads, with the wear-out multiplier the run used."""
+    rows = (fc or {}).get("all") or []
+    if len(rows) < 2:
+        return ""
+    ee = (ft.get("realism") or {}).get("exposure_effects") or {}
+    on = [w for w, v in (("wear-out", ee.get("wearout")), ("Weibull dwell", ee.get("dwell"))) if v]
+    body = ui.table(["Exposure", "Shown", "Noticed", "Thumb-stop", "Expected CTR", "Response vs first", "Notice multiplier"],
+                    [[r.get("exposure"), r.get("impressions"), ui.fnum(r.get("noticed"), ".0f", "%"),
+                      ui.fnum(r.get("thumb_stop"), ".0f", "%"), ui.fnum(r.get("expected_ctr"), ".2f", "%"),
+                      ui.fnum(r.get("response_index"), ".2f", "x"), ui.fnum(r.get("notice_multiplier"), ".2f", "x")]
+                     for r in rows], sortable=False)
+    return ('<div class="card"><h3>Frequency curve</h3><p class="muted small">How the simulated response changes with '
+            'each repeat of the same ad. Model: ' + _e((fc or {}).get("model") or "")
+            + (f'; {_e(" and ".join(on))} on' if on else "") + '. Simulated, not measured.</p>' + body + "</div>")
+
+
 def _projection_html(pr: Optional[Dict[str, Any]]) -> str:
     if not isinstance(pr, dict) or not pr:
         return ""
@@ -425,7 +442,9 @@ def feed_section(ft: Dict[str, Any], chart, insight: Optional[str] = None) -> Op
     comp_card = _competitor_shock_html(summary.get("competitor_shock"))
     base_card = _baseline_html(ft.get("generic_reader_baseline"))
     prov_card = _provider_breakdown_html(summary.get("by_provider"))
-    return ("feedtest", "Feed test", head + seeds_card + comp_card + base_card + prov_card + charts + '<div class="ftcs">' + "".join(cards) + "</div>")
+    freq_card = _frequency_html(summary.get("frequency_curve"), ft)
+    return ("feedtest", "Feed test", head + seeds_card + comp_card + base_card + prov_card + charts + freq_card
+            + '<div class="ftcs">' + "".join(cards) + "</div>")
 
 
 # --------------------------------------------------------------------------

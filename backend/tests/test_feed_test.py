@@ -428,3 +428,64 @@ def test_a_gateway_and_its_reported_name_are_one_provider_group():
     summary = ft.summarize(ft.normalize_creatives(CREATIVES[:1]), sessions)
     assert set(summary["by_provider"]) == {"claude"}
     assert summary["by_provider"]["claude"]["personas"] == 6
+
+
+def _strip(sessions):
+    return [{k: v for k, v in s.items() if k not in ("model_provider", "model_name")} for s in sessions]
+
+
+def test_wearout_and_dwell_off_change_nothing():
+    """#925: off (None, False or "off") keeps every draw and every number of a plain run."""
+    cs = ft.normalize_creatives(CREATIVES)
+    plain = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=2, exposures=3, parallel=1, seed=9)
+    off = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=2, exposures=3, parallel=1, seed=9,
+                           wearout=False, dwell="off")
+    assert _strip(plain["sessions"]) == _strip(off["sessions"])
+    assert not any("exposure_effects" in s for s in off["sessions"])
+    fc = off["summary"]["frequency_curve"]
+    assert fc["model"].startswith("flat") and [r["exposure"] for r in fc["all"]] == [1, 2, 3]
+    assert fc["all"][0]["response_index"] in (1.0, None)
+
+
+def test_wearout_is_seeded_recorded_and_declines_with_exposures():
+    cs = ft.normalize_creatives([{**c, "wearout": {"decay": 0.9}} if c["id"] == "rd1" else c for c in CREATIVES])
+    kw = dict(waves=2, exposures=5, parallel=1, seed=9, wearout={"decay": 0.4}, landing={"load_seconds": 2})
+    a = ft.run_feed_test(FakeLLM(), "m", cs, people(16), **kw)
+    b = ft.run_feed_test(FakeLLM(), "m", cs, people(16), **kw)
+    assert _strip(a["sessions"]) == _strip(b["sessions"])
+    moved = [s for s in a["sessions"] if (s.get("exposure_effects") or {}).get("wearout")]
+    assert moved and all(s["exposure"] > 1 for s in moved)
+    assert not any((s.get("exposure_effects") or {}).get("wearout") for s in a["sessions"] if s["exposure"] == 1)
+    rd = a["summary"]["frequency_curve"]["by_creative"]["rd1"]
+    ig = a["summary"]["frequency_curve"]["by_creative"]["ig1"]
+    mult_rd = [r["notice_multiplier"] for r in rd]
+    assert mult_rd[0] == 1.0 and mult_rd[-1] < [r["notice_multiplier"] for r in ig][-1] < 1.0   # per creative
+    assert a["realism"]["exposure_effects"]["wearout"]["decay"] == 0.4
+
+
+def test_dwell_scales_stated_chances_and_times_the_landing_page():
+    cs = ft.normalize_creatives(CREATIVES)
+    landing = {"load_seconds": 1, "form_fields": ["name", "phone", "email", "school"], "steps": 2}
+    base = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=1, exposures=2, parallel=1, seed=4, landing=landing)
+    res = ft.run_feed_test(FakeLLM(), "m", cs, people(12), waves=1, exposures=2, parallel=1, seed=4, landing=landing,
+                           dwell=True)
+    noticed = [s for s in res["sessions"] if s["ad"].get("noticed")]
+    assert noticed and all("dwell" in s["exposure_effects"] for s in noticed)
+    for s in noticed:
+        d = s["exposure_effects"]["dwell"]
+        assert 0 <= d["multiplier"] <= 1 and s["ad"]["dwell_stated"] is not None
+    # the same people noticed the same ads: dwell draws come from their own stream
+    assert [s["ad"]["noticed"] for s in base["sessions"]] == [s["ad"]["noticed"] for s in res["sessions"]]
+    assert res["summary"]["per_creative"]["ig1"]["expected_ctr"] <= base["summary"]["per_creative"]["ig1"]["expected_ctr"]
+    landed = [s for s in res["sessions"] if (s.get("landing") or {}).get("loaded")]
+    assert landed and all("time_on_page" in s["landing"] for s in landed)
+    early = [s for s in landed if s["landing"]["friction_gate"] == "left_early"]
+    assert all(not s["landing"]["completed"] and "simulated dwell" in s["landing"]["drop_reason"] for s in early)
+    assert res["realism"]["exposure_effects"]["dwell_medians_seconds"]["landing"] > 30
+
+
+def test_bad_wearout_settings_are_refused():
+    with pytest.raises(ValueError):
+        ft.normalize_creatives([{**CREATIVES[0], "wearout": {"decay": -2}}])
+    with pytest.raises(ValueError):
+        ft.run_feed_test(FakeLLM(), "m", ft.normalize_creatives(CREATIVES), people(4), wearout="sometimes")

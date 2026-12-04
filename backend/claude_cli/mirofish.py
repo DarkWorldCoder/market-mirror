@@ -1475,7 +1475,7 @@ def cmd_feedtest(c: Client, a) -> Any:
         res = market_cli.feedtest(c, a.simulation, a.creatives, out_dir, log, a.landing, a.benchmarks, a.waves,
                                   a.organic, a.limit, a.parallel, a.exposures, not a.no_attention_gate, a.seeds,
                                   competitor_arg=a.competitor, generic_baseline=True if a.generic_baseline else None,
-                                  vision=a.vision)
+                                  vision=a.vision, wearout=_on_or_json(a.wearout), dwell=_on_or_json(a.dwell))
     except (ValueError, RuntimeError, OSError) as e:
         raise CLIError(str(e))
     return _reexport(c, a, out_dir, res)
@@ -1742,6 +1742,16 @@ def spend_cap_stopped(e: Exception) -> bool:
     return "spend cap reached" in str(e) or "spend_cap_reached" in str(e)
 
 
+def _on_or_json(v: Optional[str]) -> Any:
+    """--wearout / --dwell: None (off), "on", or a JSON object inline or from @file."""
+    if v is None or v in ("on", "off"):
+        return v
+    try:
+        return json.loads(read_text_arg(v))
+    except ValueError as e:
+        raise CLIError(f"expected on, off or a JSON object: {e}")
+
+
 def cmd_market_test(c: Client, a) -> Any:
     """All-in-one market test from one JSON config (see _market_test). A spend cap the run arms is lifted on every
     exit path, so a failed cell of a study does not leave it armed for the next one."""
@@ -1975,7 +1985,8 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
                 state["feed_test"] = quota.guarded("the feed test", lambda: market_cli.feedtest(
                     c, sid, arg, out_dir, log, None, None, int(cfg.get("waves") or 3), int(cfg.get("organic") or 5), None,
                     int(cfg.get("parallel") or DEFAULT_PARALLEL), int(cfg.get("exposures") or 2), True,
-                    int(cfg.get("seeds_n") or 1), int(cfg.get("seed") or 5), vision=cfg.get("vision")), log)
+                    int(cfg.get("seeds_n") or 1), int(cfg.get("seed") or 5), vision=cfg.get("vision"),
+                    wearout=cfg.get("wearout"), dwell=cfg.get("dwell")), log)
             steps.append("feed_test")
             checkpoint()
         if cfg.get("brain_response") and creatives:
@@ -3787,6 +3798,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="creatives with image / video / frames: describe (default) = one vision call per creative writes "
                         "what it shows and a pre-flight checklist, then every buyer reads that; direct = every buyer's "
                         "scroll call also carries the picture (API providers; cached per creative); off = text only")
+    s.add_argument("--wearout", nargs="?", const="on", default=None,
+                   help="per-creative wear-out (build-up, decay, recovery): bare = documented defaults, or JSON / @file "
+                        "{build_up, peak, decay, recovery, gap_days}; off by default")
+    s.add_argument("--dwell", nargs="?", const="on", default=None,
+                   help="Weibull dwell times on the feed and landing page: bare = defaults, or JSON / @file "
+                        "{feed: {shape, scale}, landing: {shape, scale}}; off by default")
     s.add_argument("--generic-baseline", action="store_true",
                    help="also rank the ads with one zero-persona generic reader (summary.generic_baseline; one extra call)")
     s.add_argument("--parallel", type=int, default=DEFAULT_PARALLEL)

@@ -373,6 +373,9 @@ def start_feed_test():
         creatives = feed_test.normalize_creatives(data.get("creatives"))
         landing = feed_test.normalize_landing(data.get("landing"))
         competitor = feed_test.normalize_competitor(data.get("competitor"))
+        from ..services import exposure_effects
+        exposure_effects.parse_wearout(data.get("wearout"))      # bad settings fail now, not inside the task
+        exposure_effects.parse_dwell(data.get("dwell"))
         people, cfg = _people(sid)
     except LookupError as e:
         return jsonify({"success": False, "error": str(e)}), 404
@@ -424,7 +427,8 @@ def start_feed_test():
                                         benchmarks=data.get("benchmarks") if isinstance(data.get("benchmarks"), dict) else None,
                                         competitor=competitor,
                                         include_generic_baseline=bool(data.get("include_generic_baseline")),
-                                        vision=vision, emotions=emo)
+                                        vision=vision, emotions=emo, wearout=data.get("wearout"),
+                                        dwell=data.get("dwell"))
         if vision_info:
             result["vision_pass"] = vision_info
         return result

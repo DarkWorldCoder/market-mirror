@@ -207,11 +207,13 @@ def feedtest(c, simulation_id: str, spec_arg: str, out_dir: str, log, landing_ar
              bench_arg: Optional[str] = None, waves: int = 3, organic: int = 5, limit: Optional[int] = None,
              parallel: int = 8, exposures: int = 2, attention_gate: bool = True, seeds: int = 1, seed: int = 5,
              competitor_arg: Optional[str] = None, generic_baseline: Optional[bool] = None,
-             vision: Optional[str] = None) -> Dict[str, Any]:
+             vision: Optional[str] = None, wearout: Any = None, dwell: Any = None) -> Dict[str, Any]:
     """seeds > 1 repeats the test with different seeds and reports each creative's mean and min-max range; seed = the base seed.
     competitor_arg: @competitor.json or inline JSON {name, offer|text|headline, price?} shown in the same feeds (price
     shock); generic_baseline: also score the ads with one zero-persona generic reader. Both can also come from the
-    creatives spec ({creatives, competitor, generic_baseline})."""
+    creatives spec ({creatives, competitor, generic_baseline}).
+    wearout / dwell: per-creative wear-out and Weibull dwell times (app/services/exposure_effects.py); None = off,
+    True / "on" = documented defaults, an object = defaults with those values. Also read from the creatives spec."""
     spec = _load_json_arg(spec_arg)
     base_dir = os.path.dirname(os.path.abspath(spec_arg[1:])) if spec_arg.startswith("@") else os.getcwd()
     if isinstance(spec, list):
@@ -240,6 +242,10 @@ def feedtest(c, simulation_id: str, spec_arg: str, out_dir: str, log, landing_ar
                **({"benchmarks": bench} if bench else {}), **({"max_personas": limit} if limit else {}),
                **({"competitor": competitor} if competitor else {}),
                **({"include_generic_baseline": True} if generic_baseline else {})}
+    for key, val in (("wearout", wearout), ("dwell", dwell)):
+        val = val if val is not None else spec.get(key)
+        if val not in (None, False, "off"):
+            payload[key] = val
     started = c.data("POST", "/api/simulation/feed-test", json={**payload, **_scope(c)}, timeout=120)
     log(f"feedtest: {started.get('feeds')} person-platform pairs x {exposures} exposures, {started.get('personas')} personas, "
         f"{started.get('creatives')} creatives, {waves} waves. Only exposures that catch the eye call Claude"
