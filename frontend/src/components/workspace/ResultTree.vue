@@ -27,7 +27,7 @@ import EChart from './EChart.vue'
 import { palette } from '../../workspace/charts.js'
 import { readableLabel, tableRows, technicalKey } from '../../workspace/reportPresentation'
 const props = defineProps({ value: { default: null }, theme: { default: 'light' }, depth: { type: Number, default: 0 } })
-const fieldLabels = { n: 'Recorded count', people: 'Simulated participants', agents: 'Participant count', convert_yes: 'Would convert: yes', convert_maybe: 'Would convert: maybe', convert_no: 'Would convert: no', by_segment: 'Results by audience segment', by_country: 'Results by country', by_community: 'Results by community', by_age: 'Results by age', marketing: 'Audience findings', decision: 'Saved decision', persona_index: 'Persona profiles', funnel: 'Buyer funnel', pricing: 'Pricing reactions' }
+const fieldLabels = { n: 'Recorded count', people: 'Simulated participants', agents: 'Agents (people and accounts)', convert_yes: 'Would convert: yes', convert_maybe: 'Would convert: maybe', convert_no: 'Would convert: no', by_segment: 'Results by audience segment', by_country: 'Results by country', by_community: 'Results by community', by_age: 'Results by age', marketing: 'Audience findings', decision: 'Saved decision', persona_index: 'Persona profiles', funnel: 'Buyer funnel', pricing: 'Pricing reactions' }
 const label = key => fieldLabels[key] || readableLabel(key)
 const isSimple = (x) => x === null || typeof x !== 'object'
 const scalar = computed(() => isSimple(props.value))
