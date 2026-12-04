@@ -2,9 +2,10 @@
   <Dialog :open="open" @update:open="$emit('update:open',$event)">
     <DialogContent class="ws-overlay connections-dialog sm:max-w-2xl" :data-theme="theme">
       <DialogHeader class="connections-header"><DialogTitle>Connect your tools</DialogTitle><DialogDescription>Bring your data and models into the conversation.</DialogDescription></DialogHeader>
-      <div class="connection-tabs workspace-modal-tabs" role="tablist" aria-label="Connection category" @keydown="navigateTabs"><Button role="tab" :id="`${tabId}-data`" :aria-selected="tab === 'data'" :aria-controls="`${tabId}-panel`" :tabindex="tab === 'data' ? 0 : -1" :variant="tab === 'data' ? 'secondary' : 'ghost'" @click="tab='data'"><Database />Data sources</Button><Button role="tab" :id="`${tabId}-models`" :aria-selected="tab === 'models'" :aria-controls="`${tabId}-panel`" :tabindex="tab === 'models' ? 0 : -1" :variant="tab === 'models' ? 'secondary' : 'ghost'" @click="tab='models'"><Bot />Model providers</Button><Button role="tab" :id="`${tabId}-mcp`" :aria-selected="tab === 'mcp'" :aria-controls="`${tabId}-panel`" :tabindex="tab === 'mcp' ? 0 : -1" :variant="tab === 'mcp' ? 'secondary' : 'ghost'" @click="tab='mcp'"><Plug />MCP servers</Button></div>
-      <div class="connections-body" role="tabpanel" :id="`${tabId}-panel`" :aria-labelledby="`${tabId}-${tab}`" tabindex="0">
-      <p v-if="error" class="connection-error" role="alert">{{ error }} <button type="button" class="connection-retry" @click="load">Retry</button></p><p v-if="notice" class="connection-notice" role="status">{{ notice }}</p>
+      <TabsRoot v-model="tab" activation-mode="automatic" class="connections-tabs-root">
+      <TabsList class="connection-tabs" aria-label="Connection category"><TabsTrigger value="data" class="cc-tab"><Database aria-hidden="true" />Data sources</TabsTrigger><TabsTrigger value="models" class="cc-tab"><Bot aria-hidden="true" />Model providers</TabsTrigger><TabsTrigger value="mcp" class="cc-tab"><Plug aria-hidden="true" />MCP servers</TabsTrigger></TabsList>
+      <TabsContent v-for="id in tabIds" :key="id" :value="id" class="connections-body">
+      <div v-if="error && tab === 'models'" class="connection-error" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><Button variant="outline" size="sm" @click="load">Try again</Button></div><p v-if="notice" class="connection-notice" role="status">{{ notice }}</p>
       <div v-if="tab === 'data'" class="connection-list">
         <label class="connection-search"><Search :size="16" /><input v-model="search" type="search" placeholder="Find analytics, ads or documents" aria-label="Search data sources" /></label>
         <div class="connection-row"><span class="connection-icon"><FolderOpen /></span><div><b>Saved experiments</b><p>{{ runs.length }} saved runs with reports, responses and persona activity.</p></div><Button variant="outline" size="sm" @click="$emit('choose-run');$emit('update:open',false)">Choose run</Button></div>
@@ -31,14 +32,16 @@
         <details v-if="availableLogins.length" class="api-connections"><summary>Existing server logins</summary><p class="connection-note">These CLIs run on the MarketMirror server. Your browser’s personal subscriptions are not automatically connected.</p><div v-for="login in availableLogins" :key="login.id" class="connection-row provider-row"><span class="connection-icon"><BrandIcon v-if="brandFor(login.id)" :brand="brandFor(login.id)" :size="20" /><span v-else class="provider-initial">{{ login.label.slice(0,1) }}</span></span><div><b>{{ login.label }}</b><p>{{ login.installed ? 'Installed on this server · uses its existing login' : 'Not installed on this server' }}</p></div><Button variant="outline" size="sm" :disabled="!login.installed || !!connecting" @click="connectLogin(login)">{{ connecting === login.id ? 'Connecting…' : 'Connect' }}</Button></div></details>
         <p v-if="!loading && !cloudProviders.length && !selfHostedProviders.length && !connectedLogins.length && !availableLogins.length" class="connection-note">{{ modelSearch.trim() ? 'No providers match your search.' : error ? 'The provider list could not be loaded.' : 'No model providers are configured.' }}</p>
       </div>
-      </div>
+      </TabsContent>
+      </TabsRoot>
       <DialogFooter class="connections-footer"><Button variant="ghost" @click="configureModel('')"><Settings2 />Model settings</Button><Button variant="ghost" as-child><RouterLink to="/workspace/connectors" @click="emit('update:open', false)"><Plug />All connections</RouterLink></Button><Button @click="$emit('update:open',false)">Done</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 </template>
 <script setup>
-import { computed, ref, watch, useId, nextTick } from 'vue'
-import { Bot, Database, FileText, FolderOpen, ChartNoAxesCombined, ContactRound, Plug, Settings2, Search, MousePointerClick, Megaphone } from 'lucide-vue-next'
+import { computed, ref, watch, nextTick } from 'vue'
+import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { Bot, CircleAlert, Database, FileText, FolderOpen, ChartNoAxesCombined, ContactRound, Plug, Settings2, Search, MousePointerClick, Megaphone } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '../ui/dialog'
 import BrandIcon from '../BrandIcon.vue'
@@ -50,7 +53,7 @@ const props = defineProps({open:Boolean,theme:{type:String,default:'light'},runs
 const emit = defineEmits(['update:open','attach','choose-run','connected','configure-model'])
 function brandFor(id){return ({claude:'anthropic',anthropic:'anthropic',gemini:'googlegemini',ollama:'ollama'})[id] || ''}
 const mcpList=ref(null)
-async function preset(name){tab.value='mcp';await nextTick();mcpList.value?.openAdd(name==='Custom MCP'?'':name)}
+async function preset(name){tab.value='mcp';await nextTick();await nextTick();mcpList.value?.openAdd(name==='Custom MCP'?'':name)}
 const modelSearch=ref('')
 function matchesModel(item){return `${item.label} ${item.id}`.toLowerCase().includes(modelSearch.value.trim().toLowerCase())}
 const cloudProviders=computed(()=>(state.value.api_providers||[]).filter(p=>!['ollama','compatible'].includes(p.id)&&matchesModel(p)))
@@ -59,13 +62,7 @@ const connectedLogins=computed(()=>(state.value.logins||[]).filter(p=>isConnecte
 const availableLogins=computed(()=>(state.value.logins||[]).filter(p=>!isConnected(p.id)&&matchesModel(p)))
 function configureModel(id){emit('update:open',false);emit('configure-model',({anthropic:'claude',compatible:'custom'})[id]||id)}
 const search=ref('')
-const tabId = useId()
-function navigateTabs(event) {
- const tabs = ['data','models','mcp'], current = tabs.indexOf(tab.value)
- const index = event.key === 'ArrowRight' ? (current + 1) % tabs.length : event.key === 'ArrowLeft' ? (current + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1
- if (index < 0) return
- event.preventDefault(); tab.value = tabs[index]; nextTick(() => document.getElementById(`${tabId}-${tab.value}`)?.focus())
-}
+const tabIds = ['data', 'models', 'mcp']
 const tab=ref('data'),state=ref({}),loading=ref(false),error=ref(''),notice=ref(''),connecting=ref('')
 const sources=[
  {name:'Google Analytics',brand:'googleanalytics',icon:ChartNoAxesCombined,color:'#b96a0b',tint:'#fff5e6',description:'Explore traffic, acquisition and conversion data from GA4 exports.',export:'GA4 → Reports → Download CSV.'},
@@ -76,7 +73,9 @@ const sources=[
  {name:'Customer feedback',icon:ContactRound,color:'#3d816a',tint:'#eaf7f0',description:'Ground your decisions in reviews, survey exports and interview notes.',export:'CSV, JSON or text export from your survey tool.'}
 ]
 const filteredSources=computed(()=>sources.filter(c=>`${c.name} ${c.description}`.toLowerCase().includes(search.value.trim().toLowerCase())))
-async function load(){loading.value=true;error.value='';try{const results=await Promise.allSettled([api('/api/setup/state')]);if(results[0].status==='fulfilled')state.value=results[0].value;else error.value=results[0].reason.message}catch(e){error.value=e.message}finally{loading.value=false}}
+// A failed fetch says "Failed to fetch"; say what happened in plain words instead.
+function plainError(e){const message=String(e?.message||'');return !message||/failed to fetch|networkerror|load failed|network request failed/i.test(message)?'Could not reach MarketMirror to list the model providers. Check that it is running, then try again.':message}
+async function load(){loading.value=true;error.value='';try{state.value=await api('/api/setup/state')}catch(e){error.value=plainError(e)}finally{loading.value=false}}
 watch(()=>props.open,open=>{if(open){search.value='';modelSearch.value='';notice.value='';tab.value=['data','models','mcp'].includes(props.initialTab)?props.initialTab:'data';load()}},{immediate:true})
 function isConnected(id){return(state.value.gateways||[]).some(g=>g.backend===id&&g.available!==false)}
 function hasKey(p){return [p.key_env,...(p.alt_key_envs||[])].some(key=>key&&state.value.keys?.[key])}
@@ -86,7 +85,7 @@ async function connect(body,id){connecting.value=id;error.value='';notice.value=
 </script>
 <style scoped>
 :global(.connections-dialog){width:min(760px,calc(100vw - 32px));max-width:760px!important;max-height:min(850px,90dvh);overflow:hidden;gap:18px;display:flex!important;flex-direction:column;padding:24px!important}.connections-header,.connections-footer,.connection-tabs{flex-shrink:0}.connections-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:0 5px 4px 0}.connections-footer{padding-top:14px;border-top:1px solid var(--line)}.connection-tabs{display:flex;flex-wrap:wrap;gap:6px;padding:4px;border-radius:10px;background:var(--panel-2);width:fit-content}.connection-list{display:flex;flex-direction:column;gap:0}.connection-row{display:flex;gap:14px;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}.connection-row>div{min-width:0;flex:1}.connection-row b{font-size:13px;font-weight:550}.connection-row p{font-size:12px;line-height:1.7;color:var(--muted);margin-top:5px}.connection-icon{width:36px;height:36px;background:var(--panel-2);border-radius:9px;display:grid;place-items:center;flex-shrink:0}.connection-icon svg{width:18px;height:18px;color:inherit}.connection-method{font-size:10px;color:var(--muted);border:1px solid var(--line);border-radius:5px;padding:2px 5px;margin-left:8px;white-space:nowrap}.connection-note{font-size:12px;line-height:1.8;color:var(--muted);margin-top:16px}.connection-error,.connection-notice{font-size:13px;padding:12px;background:var(--panel-2);border-radius:8px;line-height:1.7}.connection-error{color:var(--no)}.connection-retry{margin-left:8px;padding:2px 8px;border:1px solid currentColor;border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}.api-connections{margin-top:16px}.api-connections summary{cursor:pointer;font-size:13px;font-weight:500}@media(max-width:500px){.connection-row{gap:10px;flex-wrap:wrap}.connection-row>div{min-width:180px}.connection-row>button,.connection-row>a{margin-left:46px}.connection-method{display:none}}
-.connection-search{display:flex;align-items:center;gap:9px;min-height:42px;margin-bottom:6px;padding:0 12px;border:1px solid var(--line);border-radius:9px;color:var(--muted)}.connection-search input{width:100%;min-width:0;background:transparent;border:0;outline:none;font:inherit;font-size:13px;color:var(--text)}.connection-search:focus-within{outline:2px solid var(--accent);outline-offset:2px}:global(.connections-dialog[data-theme='dark']) .connection-icon{background:var(--panel-2)!important;color:var(--text)!important}
+.connection-search{display:flex;align-items:center;gap:9px;min-height:42px;margin-bottom:6px;padding:0 12px;border:1px solid var(--line);border-radius:9px;color:var(--muted)}.connection-search input{width:100%;min-width:0;background:transparent;border:0;outline:none;font:inherit;font-size:13px;color:var(--text)}.connection-search:focus-within{outline:2px solid var(--accent);outline-offset:2px}:global(.connections-dialog[data-theme='dark'] .connection-icon){background:var(--panel-2)!important;color:var(--text)!important}
 .mcp-presets{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.mcp-form{display:grid;gap:16px;padding:20px;border:1px solid var(--line);border-radius:14px;margin:4px 0 18px}.mcp-form-title{display:flex;justify-content:space-between;gap:12px;font-size:14px}.mcp-form-title button,.mcp-controls button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px;cursor:pointer}.mcp-form label{display:grid;gap:8px;font-size:12px}.mcp-form input,.mcp-form select{width:100%;height:42px;padding:0 12px;border:1px solid var(--line);border-radius:9px;background:var(--panel);color:var(--text);font:inherit;font-size:13px}.mcp-form>.connection-note{margin:0}.mcp-form>button{justify-self:start;cursor:pointer}.mcp-docs{color:var(--accent);font-size:12px;text-decoration:underline;text-underline-offset:3px}.mcp-controls{display:flex;align-items:center;gap:16px;padding:14px 0}.mcp-controls label{display:flex;gap:9px;align-items:center;flex:1;font-size:12px}.mcp-tools{margin:16px 0}.mcp-tools summary{font-size:12px;cursor:pointer}.mcp-tools>label{display:flex;gap:10px;padding:14px 0;border-bottom:1px solid var(--line)}.mcp-tools input{margin-top:3px;flex-shrink:0}.mcp-tools span{display:grid;gap:6px;min-width:0}.mcp-tools b{font-size:12px;overflow-wrap:anywhere}.mcp-tools small{font-size:12px;line-height:1.7;color:var(--muted);overflow-wrap:anywhere}.mcp-server{border-top:1px solid var(--line);margin-top:14px}.mcp-endpoint{font-size:11px!important;overflow-wrap:anywhere}.mcp-controls input,.mcp-tools input{accent-color:var(--accent)}.mcp-form input:focus-visible,.mcp-form select:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .provider-group{margin:24px 0 8px;font-size:12px;font-weight:600;color:var(--text)}.provider-caption{margin:0 0 8px;font-size:12px;line-height:1.7;color:var(--muted)}.provider-row{padding:12px 0;gap:12px}.provider-row b{font-size:13px}.provider-row p{font-size:12px;margin-top:4px}.provider-row .connection-icon{width:34px;height:34px}.provider-initial{font-size:13px;font-weight:600;color:var(--text)}.provider-connected{font-size:12px;color:var(--muted)}
 </style>
@@ -94,7 +93,19 @@ async function connect(body,id){connecting.value=id;error.value='';notice.value=
 <style scoped>
 :global(.connections-dialog [data-slot=dialog-title]){font-size:20px;font-weight:600;line-height:1.4;letter-spacing:-.4px}
 :global(.connections-dialog [data-slot=dialog-description]){font-size:12px;line-height:1.7;color:var(--muted);margin-top:6px}
-.connection-tabs{padding:5px!important;gap:5px!important;border:1px solid var(--line);border-radius:13px!important}
-.connection-tabs [role=tab]{padding:9px 14px!important}
-@media(max-width:480px){.connection-tabs [role=tab]{padding:9px!important;gap:6px!important}}
+/* Top-level tabs: the same segmented control as the Connections page. */
+.connections-tabs-root{display:flex;flex-direction:column;gap:18px;flex:1;min-height:0}
+.connection-tabs{display:inline-flex;align-items:center;gap:4px;max-width:100%;padding:4px;border:1px solid var(--line);border-radius:12px;background:var(--panel-2);overflow-x:auto;scrollbar-width:none}
+.connection-tabs::-webkit-scrollbar{display:none}
+.cc-tab{display:inline-flex;flex-shrink:0;align-items:center;gap:8px;min-height:36px;padding:0 14px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);font-size:13px;font-weight:500;line-height:1.4;white-space:nowrap;cursor:pointer}
+.cc-tab svg{width:16px;height:16px;flex-shrink:0}
+.cc-tab:hover{color:var(--text)}
+.cc-tab[data-state='active']{border-color:var(--line);background:var(--panel);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgb(30 30 60 / 8%)}
+.cc-tab:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.connections-body:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.connection-error{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;border:1px solid color-mix(in srgb,var(--no) 35%,var(--line));background:color-mix(in srgb,var(--no) 7%,var(--panel))!important;color:var(--text)!important}
+.connection-error>svg{color:var(--no);flex-shrink:0}
+.connection-error>span{flex:1;min-width:180px}
+@media(max-width:560px){.connection-tabs{display:flex;width:100%}.cc-tab{flex:1 0 auto;justify-content:center;padding:0 10px}}
+@media(pointer:coarse){.cc-tab{min-height:44px}}
 </style>
