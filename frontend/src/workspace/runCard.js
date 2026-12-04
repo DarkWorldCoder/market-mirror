@@ -61,34 +61,143 @@ const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const pct = (v) => `${Math.round(v * 10) / 10}%`
 
 /**
- * The card header from GET /api/runs/<name>: verdict and key numbers. Every number is simulated and says so;
- * small samples read as counts ("3 of 28"), as on the run page.
+ * Who took part, from the saved files. A run can hold simulated people (personas, the buyers) and accounts (the
+ * brand, communities and other graph entities that post in the social rounds). The people are the persona_index rows
+ * with kind "persona"; a run made from a seed document alone has accounts and no people.
+ *
+ * `index` is config.json's persona_index when it was read: an array, even an empty one, means "known". Without it the
+ * summary's marketing.people counts the people and summary.agents everyone in the social run.
+ * Returns { people, accounts, agents }; people and accounts are null when the files cannot tell them apart.
  */
-export function runCardStats(detail) {
+export function runAudience({ summary = null, people = null, index = undefined } = {}) {
+  const s = summary || {}
+  const agentsSaved = num(s.agents) ?? (Array.isArray(s.agents) ? s.agents.length : null)
+  if (Array.isArray(index)) {
+    const persons = index.filter((r) => (r?.kind || 'persona') === 'persona').length
+    // an index without rows (a seed-only run): everyone in the social run is an account
+    const accounts = index.length ? index.length - persons : (agentsSaved ?? num(people) ?? 0)
+    return { people: persons, accounts, agents: index.length || accounts }
+  }
+  const mkPeople = num(s.marketing?.people)
+  if (mkPeople != null) {
+    const agents = Math.max(agentsSaved ?? mkPeople, mkPeople)
+    return { people: mkPeople, accounts: agents - mkPeople, agents }
+  }
+  return { people: null, accounts: null, agents: agentsSaved ?? num(people) }
+}
+
+/** The headline count: "1,008 people", "14 accounts" (no buyers) or "24 agents" (people and accounts), or null. */
+export function audienceNumber(audience) {
+  const fmt = (n) => Number(n).toLocaleString('en-US')
+  const a = audience || {}
+  if (a.people) return { key: 'people', value: fmt(a.people), label: plural(a.people, { one: 'person', other: 'people' }) }
+  if (a.people === 0 && a.accounts) return { key: 'accounts', value: fmt(a.accounts), label: plural(a.accounts, { one: 'account', other: 'accounts' }), note: 'not buyers' }
+  if (a.people == null && a.agents) return { key: 'agents', value: fmt(a.agents), label: plural(a.agents, { one: 'agent', other: 'agents' }), note: 'people and accounts' }
+  return null
+}
+
+/**
+ * The card header from GET /api/runs/<name>: verdict and key numbers. Every number is simulated and says so;
+ * small samples read as counts ("3 of 28"), as on the run page. Pass config.json's persona_index as `index` once it
+ * is loaded, so a seed-only run reads "14 accounts" rather than "14 people".
+ */
+export function runCardStats(detail, { index } = {}) {
   const summary = detail?.summary || {}
   const mk = summary.marketing || {}
   const overall = mk.overall || {}
   const decision = summary.decision?.decision || detail?.decision || ''
-  const people = num(detail?.people) ?? num(mk.people) ?? num(summary.agents)
+  const audience = runAudience({ summary, people: detail?.people, index })
   const segments = Array.isArray(mk.by_segment) ? mk.by_segment.filter((s) => s && s.key != null).length : null
-  const answered = Number.isInteger(overall.n) ? overall.n : people
+  const answered = Number.isInteger(overall.n) ? overall.n : audience.people
   const numbers = []
-  if (people != null) numbers.push({ key: 'people', value: Number(people).toLocaleString('en-US'), label: 'people' })
+  const who = audienceNumber(audience)
+  if (who) numbers.push(who)
   if (segments) numbers.push({ key: 'segments', value: String(segments), label: plural(segments, { one: 'segment', other: 'segments' }) })
-  for (const [key, label] of [['convert_yes', 'would buy'], ['convert_maybe', 'maybe']]) {
+  for (const [key, label] of [['convert_yes', 'would buy'], ['convert_maybe', 'maybe'], ['convert_no', 'would not']]) {
     const v = num(overall[key])
     if (v == null) continue
     const small = sampleCount(v, answered)
     numbers.push(small ? { key, value: small.text, label, note: small.pct } : { key, value: pct(v), label })
   }
+  const heading = runHeading(detail)
   return {
-    title: detail?.title || summary.project_name || detail?.name || '',
+    title: heading.title,
+    folder: heading.folder,
     decision,
     decisionLabel: decision ? decisionText(decision) : '',
     tone: decision ? decisionTone(decision) : '',
     summary: summary.decision?.summary || '',
+    audience,
     numbers
   }
+}
+
+// a saved title that is only a file or folder name ("csca_mirofish_seed"): no spaces, words joined by _ . or -
+const identifierLike = (v) => /^[\w.-]+$/.test(v) && /[_.-]/.test(v)
+const firstSentence = (v) => String(v || '').trim().split(/(?<=[.!?:])\s|\n/)[0].trim()
+
+/**
+ * The run's heading: the saved title or project name, or, when those are only a folder name, the first sentence of
+ * the question the run was asked, shortened. `folder` is the run folder, shown muted as an id.
+ */
+export function runHeading(detail) {
+  const summary = detail?.summary || {}
+  const folder = String(detail?.name || '')
+  const saved = [detail?.title, summary.project_name, summary.report_title].map((v) => String(v || '').trim()).filter(Boolean)
+  const readable = saved.find((v) => !identifierLike(v))
+  if (readable) return { title: readable, folder, fromBrief: false }
+  const brief = firstSentence(summary.simulation_requirement)
+  if (brief) return { title: brief.length <= 90 ? brief : `${brief.slice(0, 90).replace(/\s+\S*$/, '').replace(/[\s,:;(-]+$/, '')}…`, folder, fromBrief: true }
+  const raw = saved[0] || folder
+  return { title: raw.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase()), folder, fromBrief: false }
+}
+
+const LIVE = /^(running|preparing|processing|in_progress|queued)$/i
+
+/**
+ * Whether a run is running now, from GET /api/runs/<name>. A saved "running" status is only a record, and
+ * run_status.json is written only when the run's results are collected, so the manifest decides too:
+ * - `unfinished`: run_manifest.json has a start and no finish or error, so the CLI may still be working.
+ * - `live`: running or unfinished, not finished, and its simulation is on this backend or the run folder changed in
+ *   the last `freshMinutes` (the later of updated_at and the folder's mtime; updated_at alone is the start time).
+ * - `poll`: refresh often (every few seconds) while live or unfinished.
+ * `label` is '' for a finished run; a stale running status reads "Not running now".
+ */
+export function savedStatus(detail, now = Date.now(), freshMinutes = 15) {
+  const manifest = detail?.manifest && typeof detail.manifest === 'object' ? detail.manifest : {}
+  const status = String(detail?.status || detail?.summary?.runner_status || manifest.status || '')
+  const parsed = Date.parse(detail?.updated_at || '')
+  const mtime = num(detail?.mtime) != null ? detail.mtime * 1000 : NaN
+  const changed = Math.max(Number.isFinite(parsed) ? parsed : -Infinity, Number.isFinite(mtime) ? mtime : -Infinity)
+  const fresh = Number.isFinite(changed) && now - changed < freshMinutes * 60000
+  const finished = !!manifest.finished_at
+  const unfinished = !!manifest.started_at && !finished && !manifest.error
+  const recordedRunning = LIVE.test(status)
+  const live = (recordedRunning || unfinished) && !finished && (detail?.simulation_on_backend === true || fresh)
+  // the date shown is the run's own record (finish, else start); the folder's mtime only when there is none
+  const saved = Number.isFinite(parsed) ? parsed : mtime
+  return {
+    status,
+    live,
+    unfinished,
+    poll: live || unfinished,
+    stale: recordedRunning && !live,
+    label: live ? 'Running now' : unfinished ? 'Not finished' : recordedRunning ? 'Not running now' : '',
+    savedAt: Number.isFinite(saved) ? new Date(saved) : null
+  }
+}
+
+/** A failed run load: 'missing' when the server says the run does not exist, otherwise 'error' (offline, refused). */
+export function loadProblem(message) {
+  return /unknown run|not found|no such run|\(404\)/i.test(String(message || '')) ? 'missing' : 'error'
+}
+
+/** The page URL query for a selected run page tab. Results is the default, so it leaves ?view= out. */
+export function queryForTab(query, tab) {
+  const next = { ...(query || {}) }
+  if (!tab || tab === 'results') delete next.view
+  else next.view = tab
+  return next
 }
 
 /** The file "Download report" saves: the plain-language report first, then the structured ones. */

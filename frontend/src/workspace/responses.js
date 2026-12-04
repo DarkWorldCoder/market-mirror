@@ -77,6 +77,37 @@ export function summarizeResponses(rows) {
 /** "trust" -> "Trust", "price_value" -> "Price value". */
 export const plainLabel = (key) => { const s = String(key || '').replace(/[_-]+/g, ' ').trim(); return s ? s[0].toUpperCase() + s.slice(1) : '' }
 
+/**
+ * agent_stats rows split into simulated people and accounts (brand, communities, graph entities) using
+ * config.json's persona_index. Pass null when config.json was not read: `known` is then false and every row stays in
+ * `unknown`. An empty index (a run made from a seed document alone) means every agent is an account.
+ */
+export function splitAgents(agents, index) {
+  const rows = Array.isArray(agents) ? agents : []
+  if (!Array.isArray(index)) return { known: false, people: [], accounts: [], unknown: rows }
+  const list = index
+  const kind = new Map(list.map((p) => [String(p.agent_id), p.kind || 'persona']))
+  const names = new Map(list.map((p) => [String(p.agent_id), p.name]))
+  const people = [], accounts = []
+  for (const a of rows) {
+    const id = String(a?.agent_id ?? '')
+    const k = kind.get(id)
+    // an agent the index does not list, or lists as brand / community / graph, is an account
+    const row = { ...a, kind: k || 'account', agent_name: a?.agent_name || names.get(id) }
+    ;(k === 'persona' ? people : accounts).push(row)
+  }
+  return { known: true, people, accounts, unknown: [] }
+}
+
+/** Per-round totals for a short line under the round chart: rounds, all actions and the busiest round. */
+export function roundTotals(byRound) {
+  const rounds = byRound?.rounds || []
+  const series = Object.entries(byRound?.series || {})
+  const totals = rounds.map((round, i) => ({ round, total: series.filter(([k]) => k !== 'only read').reduce((n, [, data]) => n + (+data[i] || 0), 0) }))
+  const busiest = totals.reduce((best, r) => (!best || r.total > best.total ? r : best), null)
+  return { rounds: rounds.length, actions: totals.reduce((n, r) => n + r.total, 0), busiest, totals }
+}
+
 /** Per-round action counts by plain kind, for a stacked chart. DO_NOTHING is kept apart as "Only read". */
 export function actionsByRound(timeline) {
   const kinds = { posted: ['CREATE_POST'], commented: ['CREATE_COMMENT'], liked: ['LIKE_POST', 'LIKE_COMMENT'], disliked: ['DISLIKE_POST', 'DISLIKE_COMMENT'], shared: ['REPOST', 'QUOTE_POST'], followed: ['FOLLOW'], 'only read': ['DO_NOTHING'] }

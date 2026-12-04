@@ -5,7 +5,7 @@
     <ul class="ovi-live-list">
       <li v-for="run in runs" :key="run.name">
         <span class="ovi-live-dot" aria-hidden="true"></span>
-        <RouterLink :to="`/workspace/runs/${encodeURIComponent(run.name)}`">{{ run.title || run.name }}</RouterLink>
+        <RouterLink :to="`/workspace/runs/${encodeURIComponent(run.name)}`" :title="run.title || run.name">{{ run.title || run.name }}</RouterLink>
         <span class="ovi-live-stage">{{ liveStage(statuses[run.name], run) }}</span>
         <progress v-if="progress(run) !== null" :value="progress(run)" max="100" :aria-label="`${run.title || run.name} progress`"></progress>
       </li>
