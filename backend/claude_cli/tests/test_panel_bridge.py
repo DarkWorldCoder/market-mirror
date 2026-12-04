@@ -158,6 +158,77 @@ class RoundTrip(unittest.TestCase):
             pb.export(self.run)
 
 
+class ReviewFixes(unittest.TestCase):
+    def setUp(self):
+        self.d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.run = make_run(self.d)
+
+    def write(self, text):
+        path = os.path.join(self.d, "plain.csv")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def test_synthetic_responses_are_not_real(self):
+        path = self.write("id,Status,Finished,y\na,IP Address,1,yes\nb,256,1,yes\nc,Synthetic,1,yes\nd,0,1,no\n")
+        rep = pb.import_answers(self.run, path)
+        self.assertEqual(rep["kept"], 2)
+        self.assertEqual(rep["dropped"], {"synthetic response (Qualtrics synthetic panel)": 2})
+        self.assertEqual(rep["real_yes_pct"], 50.0)
+
+    def test_an_unusable_row_does_not_reserve_the_id(self):
+        rep = pb.import_answers(self.run, self.write("id,y\nA,\nA,yes\nA,no\n"))
+        self.assertEqual(rep["kept"], 1)
+        self.assertEqual(rep["dropped"], {"no valid answer to the first question (y)": 1, "duplicate respondent": 1})
+        self.assertEqual(rep["real_yes_pct"], 100.0)
+
+    def test_contact_details_are_scrubbed_before_shortening(self):
+        country = "x" * 115 + " alice@example.com"
+        rep = pb.import_answers(self.run, self.write(f"id,y,country\na,yes,{country}\n"))
+        with open(rep["real_answers"], encoding="utf-8") as f:
+            row = next(csv.DictReader(f))
+        self.assertNotIn("alice", row["country"])
+        self.assertLessEqual(len(row["country"]), 120)
+        self.assertEqual(rep["contact_details_removed"], 1)
+
+    def test_non_decimal_choice_code_is_an_invalid_answer(self):
+        rep = pb.import_answers(self.run, self.write("id,y,gender\na,yes,\u00b2\nb,yes,2\n"))
+        self.assertEqual(rep["kept"], 2)
+        self.assertEqual(rep["invalid_answers"], {"gender": 1})
+        self.assertEqual(pb._choice("2", ["A", "B"]), "B")
+
+    def test_command_is_quoted(self):
+        run = os.path.join(self.d, "My Runs", "fitloop")
+        shutil.copytree(self.run, run)
+        rep = pb.import_answers(run, self.write("id,Q1\na,yes\n"), {"y": "Q1"})
+        import shlex
+        args = shlex.split(rep["calibrate_command"])
+        self.assertEqual(args[args.index("--run-dir") + 1], os.path.abspath(run))
+        self.assertEqual(args[-2:], ["--real", rep["real_answers"]])
+        self.assertIn(" ", rep["real_answers"])
+        self.assertEqual(shlex.split(pb.calibrate_command("/a b", "/c d.csv", ["--map", "y=Q 1"]))[-1], "y=Q 1")
+
+    def test_answers_and_report_change_together(self):
+        first = pb.import_answers(self.run, self.write("id,y\na,yes\n"))
+        with open(first["real_answers"], encoding="utf-8") as f:
+            before = f.read()
+        real_replace = os.replace
+
+        def fail_on_report(src, dst):
+            if dst.endswith("panel_import.json"):
+                raise PermissionError("read-only")
+            return real_replace(src, dst)
+        with mock.patch.object(pb.os, "replace", side_effect=fail_on_report):
+            with self.assertRaises(OSError):
+                pb.import_answers(self.run, self.write("id,y\nb,no\nc,no\n"))
+        with open(first["real_answers"], encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)                         # the old answers are back
+        with open(os.path.join(self.run, "panel_import.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["kept"], 1)
+        self.assertEqual([n for n in os.listdir(self.run) if n.endswith(".tmp")], [])
+
+
 class CLI(unittest.TestCase):
     def test_cli_round_trip(self):
         d = tempfile.mkdtemp()

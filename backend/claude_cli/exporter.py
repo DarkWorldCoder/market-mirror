@@ -1344,7 +1344,10 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
                                                                    states_by_agent=behavior_states(bundle))) or ""
     files = feed_view.export_files(bundle, mk, md)
     files["summary.json"] = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
-    mr = bundle.get("market_report") or {}
+    # a report saved before a guardrail hold must not be republished as a go (the page and the download)
+    mr = _safe("guardrail rule (report)", lambda: guardrail_rule().cap_saved_report(bundle.get("market_report"),
+                                                                                    decision), None) \
+        or bundle.get("market_report") or {}
     if mr.get("markdown"):
         files = {"market_report.md": mr["markdown"],
                  "action_plan.json": json.dumps(mr.get("action_plan") or {}, ensure_ascii=False, indent=2), **files}

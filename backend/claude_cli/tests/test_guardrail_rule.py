@@ -119,6 +119,33 @@ class Export(unittest.TestCase):
         with open(os.path.join(self.run, "dashboard.html"), encoding="utf-8") as f:
             self.assertIn("Real A/B test guardrail", f.read())
 
+    def test_saved_go_report_is_capped_when_republished(self):
+        # market_report.json was written (go) before the held abtest.json arrived
+        import exporter
+        import feed_view
+        md = ("# Acme: market test report\n\n> Exploratory simulation.\n\n**Decision: GO.** Launch it.\n\n"
+              "- Buyers liked it\n\n## What we tested\n\nAn ad.\n")
+        mr = {"sections": {"executive_summary": {"decision": "go", "headline": "Launch it.",
+                                                 "bullets": ["Buyers liked it"]}}, "markdown": md, "method": "llm"}
+        with open(os.path.join(self.run, "market_report.json"), "w", encoding="utf-8") as f:
+            json.dump(mr, f)
+        with mock.patch.object(feed_view, "decision", return_value=dict(GO)):
+            exporter.export_run_dir(self.run)
+        with open(os.path.join(self.run, "market_report.md"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn("**Decision: ITERATE.**", text)
+        self.assertNotIn("**Decision: GO.**", text)
+        self.assertLess(text.index("Not a go:"), text.index("Buyers liked it"))
+        with open(os.path.join(self.run, "dashboard.html"), encoding="utf-8") as f:
+            self.assertNotIn("Decision: GO", f.read())
+        with open(os.path.join(self.run, "market_report.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f), mr)                        # the saved report itself is left as written
+        self.assertIs(RULE.cap_saved_report(mr, GO), mr)              # no hold: unchanged
+        held = RULE.apply(GO, AB.analyze(ROWS, guardrails=["refunds:0.1pp:lower"]))
+        capped = RULE.cap_saved_report(mr, held)
+        self.assertEqual(capped["sections"]["executive_summary"]["decision"], "iterate")
+        self.assertEqual(RULE.cap_saved_report(capped, held)["markdown"], capped["markdown"])   # idempotent
+
     def test_report_request_carries_the_abtest_before_any_export(self):
         # summary.json still says go (no export since `abtest analyze`): the report request must carry abtest.json
         # so the backend's fact sheet can apply the rule

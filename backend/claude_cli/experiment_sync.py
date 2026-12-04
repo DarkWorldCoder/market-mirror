@@ -203,6 +203,40 @@ def _guard_name(spec: str) -> str:
     return str(spec).split(":", 1)[0].strip()
 
 
+# columns abtest.analyze reads with a meaning of their own: a guardrail with one of these names would replace the
+# primary exposures or conversions, or switch the parser to another row shape
+_RESERVED = {"variant", "visitors", "conversions", "numerator", "denominator", "converted", "value", "revenue",
+             "pre_value", "date", "day", "user_id", "user", "visitor_id", "customer_id", "uid", "arm", "group",
+             "version", "bucket", "treatment"}
+
+
+def _guard_names(guardrails: Sequence[str]) -> List[str]:
+    """The guardrail column names, refused when one would overwrite an analysis column or repeat another."""
+    out: List[str] = []
+    for g in guardrails:
+        name = _guard_name(g)
+        norm = name.lower().replace(" ", "_")
+        if not name:
+            continue
+        if norm in _RESERVED:
+            raise ValueError(f"guardrail {name!r} has the name of a column the analysis uses itself; pass the "
+                             "metric's id instead of its name")
+        if norm in (o.lower().replace(" ", "_") for o in out):
+            raise ValueError(f"guardrail {name!r} is given twice")
+        out.append(name)
+    return out
+
+
+def _binary_spread(var: Optional[float], users: int, k: int) -> bool:
+    """True when a reported per-person variance is what 0/1 values give. For whole-number values per person,
+    E[x^2] >= E[x] with equality only when every value is 0 or 1, so a count of events (or any sum) has a larger
+    variance than a proportion with the same mean. A little room is left for rounding in the reported figure."""
+    if var is None or users <= 0:
+        return False
+    m = k / users
+    return var <= m * (1 - m) * 1.05 + 1e-6
+
+
 def _pick_metric(metrics: List[Dict[str, Any]], want: Optional[str], ids: Tuple[str, ...], names: Tuple[str, ...],
                  what: str) -> Dict[str, Any]:
     if not metrics:
@@ -255,6 +289,14 @@ def growthbook_rows(body: Dict[str, Any], metric: Optional[str] = None,
             if k > users:
                 raise ValueError(f"{what}: variation {vid} has {k} conversions for {users} users, so the metric is "
                                  "not a count of converted users; pick a binomial (proportion) metric with --metric")
+            # a total below the user count does not prove the metric counts people (300 people can make 600
+            # events): the spread must be the one 0/1 values give
+            sd = _num(an.get("stddev"))
+            if not _binary_spread(None if sd is None else sd * sd, users, k):
+                raise ValueError(f"{what}: variation {vid} " + (
+                    "reports no stddev, so it cannot be checked as a count of converted people"
+                    if sd is None else "varies more than a yes/no metric can, so it counts events or a sum, not "
+                    "converted people") + "; pick a binomial (proportion) metric with --metric")
             out[vid] = (users, k)
         return out
 
@@ -265,19 +307,54 @@ def growthbook_rows(body: Dict[str, Any], metric: Optional[str] = None,
     order = sorted(base, key=lambda vid: (names.get(vid, (10 ** 6, ""))[0], vid))
     rows = [{"variant": names.get(vid, (0, vid))[1], "visitors": base[vid][0], "conversions": base[vid][1]}
             for vid in order]
-    for g in guardrails:
-        gname = _guard_name(g)
+    for gname in _guard_names(guardrails):
         gm = _pick_metric(metrics, gname, ("metricId",), ("metricName",), "GrowthBook result")
         gv = per_variation(gm, f"guardrail {gname}")
         for row, vid in zip(rows, order):
             if vid not in gv:
                 raise ValueError(f"guardrail {gname} has no numbers for variation {vid}")
+            if gv[vid][0] != row["visitors"]:
+                raise ValueError(f"guardrail {gname} has {gv[vid][0]} users for variation {vid}, but the primary "
+                                 f"metric has {row['visitors']}; its rate cannot use the primary denominator")
             row[gname] = gv[vid][1]
     srm = (entry.get("checks") or {}).get("srm") if isinstance(entry.get("checks"), dict) else None
     info = {"experiment_name": exp.get("name"), "metric": mname, "metric_id": main.get("metricId"),
             "phase": res.get("phase"), "date_start": res.get("dateStart"), "date_end": res.get("dateEnd"),
-            "date_updated": res.get("dateUpdated"), "platform_srm_p": srm}
+            "date_updated": res.get("dateUpdated"), "platform_srm_p": srm,
+            "split": _growthbook_split(exp, res, order)}
     return rows, info
+
+
+def _weights(pairs: Dict[str, Any], order: Sequence[str]) -> Optional[List[float]]:
+    """Planned weights in row order, or None when any arm's weight is missing or not positive."""
+    out = []
+    for key in order:
+        w = _num(pairs.get(key))
+        if w is None or w <= 0:
+            return None
+        out.append(w)
+    return out
+
+
+def _growthbook_split(exp: Dict[str, Any], res: Dict[str, Any], order: Sequence[str]) -> Optional[List[float]]:
+    """The traffic split of the phase the results cover (result.phase, else the last phase)."""
+    phases = [p for p in exp.get("phases") or [] if isinstance(p, dict)]
+    if not phases:
+        return None
+    try:
+        phase = phases[int(str(res.get("phase")))]
+    except (ValueError, IndexError):
+        phase = phases[-1]
+    pairs = {str(t.get("variationId")): t.get("weight") for t in phase.get("trafficSplit") or []
+             if isinstance(t, dict) and t.get("variationId") is not None}
+    return _weights(pairs, order)
+
+
+def _posthog_split(exp: Dict[str, Any], order: Sequence[str]) -> Optional[List[float]]:
+    params = exp.get("parameters") if isinstance(exp.get("parameters"), dict) else {}
+    pairs = {str(v.get("key")): v.get("rollout_percentage") for v in params.get("feature_flag_variants") or []
+             if isinstance(v, dict) and v.get("key") is not None}
+    return _weights(pairs, order)
 
 
 def posthog_rows(latest: Dict[str, Any], experiment: Optional[Dict[str, Any]] = None, metric: Optional[str] = None,
@@ -297,9 +374,15 @@ def posthog_rows(latest: Dict[str, Any], experiment: Optional[Dict[str, Any]] = 
             done.append({**r, "uuid": uid, "name": (meta.get(uid) or {}).get("name") or ""})
     if not done:
         raise ValueError("the PostHog experiment has no completed metric results yet")
-    if not metric and meta:                         # the experiment's first (primary) metric when it has a result
+    if not metric:                                  # only the experiment's first (primary) metric, never a guess
         first = [str(m["uuid"]) for m in exp.get("metrics") or [] if isinstance(m, dict) and m.get("uuid")]
-        done.sort(key=lambda r: first.index(r["uuid"]) if r["uuid"] in first else len(first))
+        if not first:
+            raise ValueError("the experiment's metadata (its metric order) is not available, so the primary metric "
+                             "is unknown; pass --metric with the metric's UUID")
+        if not any(r["uuid"] == first[0] for r in done):
+            raise ValueError("the experiment's primary metric has no completed result yet; pass --metric to read "
+                             "another one")
+        metric = first[0]
 
     def per_variant(r: Dict[str, Any], what: str) -> List[Tuple[str, int, int]]:
         q = r["result"]
@@ -312,10 +395,20 @@ def posthog_rows(latest: Dict[str, Any], experiment: Optional[Dict[str, Any]] = 
                 raise ValueError(f"{what}: a variant has no key")
             n = _count(a.get("number_of_samples"), f"{what}: exposures (number_of_samples) of {key}")
             steps = a.get("step_counts")
-            k = _count(steps[-1] if isinstance(steps, list) and steps else a.get("sum"), f"{what}: conversions of {key}")
+            funnel = isinstance(steps, list) and bool(steps)
+            k = _count(steps[-1] if funnel else a.get("sum"), f"{what}: conversions of {key}")
             if k > n:
                 raise ValueError(f"{what}: {key} has a sum of {k} for {n} exposures, so it is a mean or sum metric, not "
                                  "a count of converted users; pick a funnel or conversion metric with --metric")
+            if not funnel:
+                # a mean metric counts converted people only when every person's value is 0 or 1, which for whole
+                # numbers is exactly sum_squares == sum (300 people with 600 events have sum_squares above sum)
+                sq = _num(a.get("sum_squares"))
+                if sq is None or sq > k * (1 + 1e-9) + 1e-6:
+                    raise ValueError(f"{what}: {key} " + ("has no sum_squares, so it cannot be checked as a count of "
+                                     "converted people" if sq is None else "has values above 1 per person, so it "
+                                     "counts events, not converted people") +
+                                     "; pick a funnel metric or a unique-users metric with --metric")
             out.append((key, n, k))
         return out
 
@@ -325,17 +418,21 @@ def posthog_rows(latest: Dict[str, Any], experiment: Optional[Dict[str, Any]] = 
     if len(arms) < 2:
         raise ValueError(f"metric {mname} has fewer than two variants with numbers")
     rows = [{"variant": k, "visitors": n, "conversions": c} for k, n, c in arms]
-    for g in guardrails:
-        gname = _guard_name(g)
+    for gname in _guard_names(guardrails):
         gr = _pick_metric(done, gname, ("uuid", "metric_uuid"), ("name",), "PostHog run")
-        gv = {k: c for k, _, c in per_variant(gr, f"guardrail {gname}")}
+        gv = {k: (n, c) for k, n, c in per_variant(gr, f"guardrail {gname}")}
         for row in rows:
             if row["variant"] not in gv:
                 raise ValueError(f"guardrail {gname} has no numbers for variant {row['variant']}")
-            row[gname] = gv[row["variant"]]
+            if gv[row["variant"]][0] != row["visitors"]:
+                raise ValueError(f"guardrail {gname} has {gv[row['variant']][0]} exposures for {row['variant']}, but "
+                                 f"the primary metric has {row['visitors']}; its rate cannot use the primary "
+                                 "denominator")
+            row[gname] = gv[row["variant"]][1]
     info = {"experiment_name": exp.get("name"), "metric": mname, "metric_id": main["uuid"],
             "query_to": latest.get("query_to"), "completed_at": latest.get("completed_at"),
-            "result_source": latest.get("result_source") or "recalculation"}
+            "result_source": latest.get("result_source") or "recalculation",
+            "split": _posthog_split(exp, [r["variant"] for r in rows])}
     return rows, info
 
 
@@ -376,7 +473,10 @@ def fetch(platform: str, experiment: str, base_url: Optional[str] = None, projec
         except ValueError as e:
             if "HTTP 404" in str(e) or "HTTP 401" in str(e) or "HTTP 403" in str(e):
                 raise
-            exp = None                                              # names only; the results call decides
+            if not metric:          # the metadata names the primary metric: stop rather than read whichever is first
+                raise ValueError(f"{e}; without the experiment's metadata the primary metric is unknown, so pass "
+                                 "--metric with the metric's UUID") from None
+            exp = None                                              # names only; the explicit metric decides
         calls.append(f"GET {root}/metrics_recalculation/latest/")
         rows, info = posthog_rows(get_json(base + root + "/metrics_recalculation/latest/", secret), exp, metric,
                                   guardrails)
@@ -433,7 +533,9 @@ def pull(platform: str, experiment: str, run_dir: str, base_url: Optional[str] =
             raise ValueError(f"refusing to write through a link: {p}")
     got = fetch(platform, experiment, base_url, project, metric, guardrails, key, env, allow_custom_host)
     ab = _abtest()
-    res = ab.analyze(got["rows"], control=control, guardrails=list(guardrails), seed=seed)
+    # the platform's planned allocation, so the sample-ratio check tests a 90/10 test against 90/10
+    res = ab.analyze(got["rows"], control=control, split=got["info"].get("split"), guardrails=list(guardrails),
+                     seed=seed)
     res["source"] = {"platform": platform, "experiment": got["experiment"], "host": got["host"],
                      "project": got["project"], "metric": got["info"].get("metric"), "fetched_at": got["fetched_at"],
                      "read_only": True}
