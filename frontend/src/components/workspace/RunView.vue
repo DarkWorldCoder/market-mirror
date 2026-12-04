@@ -313,7 +313,8 @@ function refreshVisibleRun() {
   ticks++
   if (status.value.poll || ticks % 8 === 0) load(true)
 }
-function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
+// a run left unfinished long ago polls slowly, so check it again whenever the tab comes back
+function onVisible() { if (!document.hidden && detail.value && (status.value.poll || status.value.unfinished)) load(true) }
 function onModeKey(e) {
   if (!e.altKey || !/^[1-4]$/.test(e.key)) return
   e.preventDefault()

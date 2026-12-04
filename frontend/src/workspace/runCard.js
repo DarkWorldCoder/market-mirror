@@ -164,10 +164,13 @@ const LIVE = /^(running|preparing|processing|in_progress|queued)$/i
  * - `unfinished`: run_manifest.json has a start and no finish or error, so the CLI may still be working.
  * - `live`: running or unfinished, not finished, and its simulation is on this backend or the run folder changed in
  *   the last `freshMinutes` (the later of updated_at and the folder's mtime; updated_at alone is the start time).
- * - `poll`: refresh often (every few seconds) while live or unfinished.
+ * - `poll`: refresh often (every few seconds) while live, or while unfinished and the folder changed in the last
+ *   `pollMinutes` (about 2 hours). A CLI killed by SIGKILL, sleep or the OOM killer never writes a finish or an error,
+ *   so past that the page polls slowly and refreshes when the tab becomes visible.
  * `label` is '' for a finished run; a stale running status reads "Not running now".
  */
-export function savedStatus(detail, now = Date.now(), freshMinutes = 15) {
+export const POLL_FRESH_MINUTES = 120
+export function savedStatus(detail, now = Date.now(), freshMinutes = 15, pollMinutes = POLL_FRESH_MINUTES) {
   const manifest = detail?.manifest && typeof detail.manifest === 'object' ? detail.manifest : {}
   const status = String(detail?.status || detail?.summary?.runner_status || manifest.status || '')
   const parsed = Date.parse(detail?.updated_at || '')
@@ -178,13 +181,14 @@ export function savedStatus(detail, now = Date.now(), freshMinutes = 15) {
   const unfinished = !!manifest.started_at && !finished && !manifest.error
   const recordedRunning = LIVE.test(status)
   const live = (recordedRunning || unfinished) && !finished && (detail?.simulation_on_backend === true || fresh)
+  const recent = detail?.simulation_on_backend === true || (Number.isFinite(changed) && now - changed < pollMinutes * 60000)
   // the date shown is the run's own record (finish, else start); the folder's mtime only when there is none
   const saved = Number.isFinite(parsed) ? parsed : mtime
   return {
     status,
     live,
     unfinished,
-    poll: live || unfinished,
+    poll: live || (unfinished && recent),
     stale: recordedRunning && !live,
     label: live ? 'Running now' : unfinished ? 'Not finished' : recordedRunning ? 'Not running now' : '',
     savedAt: Number.isFinite(saved) ? new Date(saved) : null
