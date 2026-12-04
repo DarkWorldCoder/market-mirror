@@ -141,7 +141,8 @@ class Resources(unittest.TestCase):
         with open(os.path.join(self.home, "mirofish_runs", "run99", "summary.json"), "w", encoding="utf-8") as fh:
             fh.write("{}")
         out = call([self.rpc(2, "resources/list", {"cursor": first["nextCursor"]}),
-                    self.rpc(3, "resources/list", {"cursor": "../x"}), self.rpc(4, "resources/list", {"cursor": 7})],
+                    self.rpc(3, "resources/list", {"cursor": "../x"}), self.rpc(4, "resources/list", {"cursor": 7}),
+                    self.rpc(5, "resources/list", {"cursor": "run\\invalid"})],
                    self.home)
         second = out[2]["result"]
         self.assertNotIn("nextCursor", second)
@@ -151,6 +152,39 @@ class Resources(unittest.TestCase):
         self.assertEqual(len(set(seen)), 27)
         self.assertEqual(out[3]["error"]["code"], -32602)
         self.assertEqual(out[4]["error"]["code"], -32602)
+        self.assertEqual(out[5]["error"]["code"], -32602)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow backslashes in directory names")
+    def test_resources_list_skips_run_names_that_cannot_be_cursors(self):
+        shutil.rmtree(os.path.join(self.home, "mirofish_runs", "demo"))
+        runs = os.path.join(self.home, "mirofish_runs")
+        for i in range(20):
+            run = os.path.join(runs, f"run{i:02d}")
+            os.makedirs(run)
+            with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+        invalid = os.path.join(runs, "run20\\invalid")
+        os.makedirs(invalid)
+        with open(os.path.join(invalid, "summary.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        # Empty directories are still eligible page entries, even though they expose no resources.
+        os.makedirs(os.path.join(runs, "run21-empty"))
+        for i in range(22, 42):
+            run = os.path.join(runs, f"run{i:02d}")
+            os.makedirs(run)
+            with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+
+        first = call([self.rpc(1, "resources/list")], self.home)[1]["result"]
+        second = call([self.rpc(2, "resources/list", {"cursor": first["nextCursor"]})], self.home)[2]["result"]
+        third = call([self.rpc(3, "resources/list", {"cursor": second["nextCursor"]})], self.home)[3]["result"]
+
+        self.assertEqual(first["nextCursor"], "run19")
+        self.assertEqual(second["nextCursor"], "run40")
+        self.assertNotIn("marketmirror://runs/run20\\invalid/summary.json",
+                         [resource["uri"] for resource in second["resources"]])
+        self.assertEqual([r["uri"] for r in third["resources"] if r["uri"].endswith("/summary.json")],
+                         ["marketmirror://runs/run41/summary.json"])
 
 
 class HomeCache(unittest.TestCase):
@@ -194,6 +228,11 @@ class HomeCache(unittest.TestCase):
         self.assertEqual(self.mod.home(), "/engine")
         self.assertEqual(self.mod.home(), "/engine")
         self.assertEqual(len(self.calls), 2)
+
+    def test_run_names_filter_cursor_invalid_directories(self):
+        with unittest.mock.patch.object(self.mod.os, "listdir", return_value=["valid", "bad\\name", "empty"]), \
+                unittest.mock.patch.object(self.mod.os.path, "isdir", return_value=True):
+            self.assertEqual(self.mod._run_names("/runs"), ["empty", "valid"])
 
 
 if __name__ == "__main__":

@@ -331,13 +331,23 @@ def _run_dir(name: str) -> str:
 RESOURCE_PAGE_RUNS = 20   # run folders per resources/list page
 
 
+def _plain_run_name(name: Any) -> bool:
+    """Whether a directory name can round-trip as a resources/list cursor."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and name == os.path.basename(name)
+        and "\\" not in name
+    )
+
+
 def list_resources(cursor: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """One page of resources and the cursor for the next page (None on the last page). Runs are paged in name
     order; the cursor is the name of the last run on the page, so a run that is written or modified between
     pages keeps its place and is neither skipped nor listed twice. The dashboard entry comes on the first page."""
     after = None
     if cursor not in (None, ""):
-        if not isinstance(cursor, str) or cursor in (".", "..") or cursor != os.path.basename(cursor) or "\\" in cursor:
+        if not _plain_run_name(cursor):
             raise ValueError(f"bad cursor: {cursor!r}")
         after = cursor
     out: List[Dict[str, Any]] = []
@@ -361,7 +371,10 @@ def list_resources(cursor: Optional[str] = None) -> Tuple[List[Dict[str, Any]], 
 def _run_names(root: str) -> List[str]:
     if not os.path.isdir(root):
         return []
-    return sorted(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)))
+    return sorted(
+        n for n in os.listdir(root)
+        if _plain_run_name(n) and os.path.isdir(os.path.join(root, n))
+    )
 
 
 def _newest_run() -> Optional[str]:
