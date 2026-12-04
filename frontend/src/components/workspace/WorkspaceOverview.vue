@@ -11,8 +11,8 @@
 
     <div v-if="runsUnavailable" class="overview-alert" role="alert">
       <CircleAlert :size="18" aria-hidden="true" />
-      <div><strong>Couldn’t load your experiments</strong><p>{{ error || 'The list of saved runs did not load. Your runs are still saved.' }}</p></div>
-      <Button variant="outline" size="sm" @click="$emit('refresh')"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
+      <div><strong>Couldn’t load your experiments</strong><p>{{ error || checkError || 'The list of saved runs did not load. Your runs are still saved.' }}</p></div>
+      <Button variant="outline" size="sm" :disabled="checking" @click="retryRuns"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
     </div>
 
     <div v-if="!isReports && (pending || runs.length)" class="overview-stats" role="group" aria-label="Workspace totals" :aria-busy="pending">
@@ -123,7 +123,7 @@ import LiveNow from './overview/LiveNow.vue'
 import { api } from '../../workspace/api.js'
 import { palette } from '../../workspace/charts.js'
 import { formatDate, formatNumber as number } from '../../workspace/format.js'
-import { decisionChartOption, decisionClass, decisionLabel, exportPlan, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
+import { decisionChartOption, decisionClass, decisionLabel, exportPlan, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runListState, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
 import { plural } from '../../workspace/plural.js'
 const AudienceWorldMap = defineAsyncComponent(() => import('./overview/AudienceWorldMap.vue'))
 
@@ -133,10 +133,28 @@ const search = ref(''), decision = ref(''), sort = ref('latest'), day = ref('')
 const runsSection = ref(null), activeOpen = ref(false)
 const isReports = computed(() => props.mode === 'reports')
 // the run list has not arrived yet: placeholders instead of zeros
-const pending = computed(() => props.loading && !props.runs.length && !props.error)
-// No runs arrived, but the shell reported an error or the cross-run summary counted saved runs: the list failed
-// to load, so say that instead of the first-run empty state.
-const runsUnavailable = computed(() => !props.runs.length && !props.loading && (Boolean(props.error) || insights.value.total_runs > 0))
+// An empty list is told apart only by real request results: the shell's own load (`loading`, `error`) and, while
+// the shell does not pass its error, one check of /api/runs from this page. The cross-run summary is never used
+// for this: it counts every run folder, including ones this workspace may not open.
+const checking = ref(false), checkError = ref('')
+async function checkRuns() {
+  if (checking.value) return
+  checking.value = true
+  checkError.value = ''
+  try {
+    const list = await api('/api/runs')
+    if (Array.isArray(list?.runs) && list.runs.length) emit('refresh')   // the shell missed them: load again
+  } catch (e) {
+    checkError.value = e?.message || 'The list of saved runs did not load.'
+  } finally {
+    checking.value = false
+  }
+}
+function retryRuns() { checkError.value = ''; emit('refresh'); if (!props.error) checkRuns() }
+const listState = computed(() => runListState({ runs: props.runs, loading: props.loading, error: props.error, checking: checking.value, checkError: checkError.value }))
+const pending = computed(() => listState.value === 'loading')
+const runsUnavailable = computed(() => listState.value === 'error')
+watch(() => !props.loading && !props.runs.length && !props.error, (empty) => { if (empty) checkRuns() }, { immediate: true })
 
 // Cross-run insights (GET /api/runs/insights): loaded once on the dashboard, then again with the Refresh button.
 const insights = ref(normalizeInsights(null))
@@ -210,7 +228,7 @@ const decisionChart = computed(() => {
 const exporting = computed(() => exportPlan({ search: search.value, decision: decision.value, day: day.value }, props.runs.length, filteredRuns.value.length))
 function exportRuns() {
   const plan = exporting.value
-  const list = plan.filtered ? filteredRuns.value : ordered.value
+  const list = filteredRuns.value   // the rows as shown, in the chosen sort (every run when no filter is set)
   const escape = value => `"${String(value ?? '').replaceAll('"', '""')}"`
   const rows = [['Run', 'Title', 'Decision', 'Participants', 'Artifacts', 'Status', 'Updated'], ...list.map(r => [r.name, r.title, r.decision, r.people, r.file_count, r.status, r.updated_at])]
   const url = URL.createObjectURL(new Blob([rows.map(row => row.map(escape).join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }))

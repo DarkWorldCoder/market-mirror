@@ -5,18 +5,24 @@
       <p>Two saved runs side by side. Every number is simulated: read which way a difference points, not its size.</p>
     </header>
 
-    <div v-if="runs.length" class="compare-pick">
+    <div v-if="runList.length" class="compare-pick">
       <label v-for="side in ['a', 'b']" :key="side">
         <span>Experiment {{ side.toUpperCase() }}</span>
         <select :value="picks[side]" :aria-label="`Experiment ${side.toUpperCase()}`" @change="choose(side, $event.target.value)">
           <option value="">Choose a run…</option>
-          <option v-for="r in runs" :key="r.name" :value="r.name" :title="r.title || r.name" :disabled="r.name === picks[side === 'a' ? 'b' : 'a']">{{ r.title || r.name }}{{ r.name === picks[side === 'a' ? 'b' : 'a'] ? ` (Experiment ${side === 'a' ? 'B' : 'A'})` : '' }}</option>
+          <option v-for="r in runList" :key="r.name" :value="r.name" :title="r.title || r.name" :disabled="r.name === picks[side === 'a' ? 'b' : 'a']">{{ r.title || r.name }}{{ r.name === picks[side === 'a' ? 'b' : 'a'] ? ` (Experiment ${side === 'a' ? 'B' : 'A'})` : '' }}</option>
         </select>
       </label>
       <Button type="button" variant="outline" size="icon" class="compare-swap" aria-label="Swap A and B" title="Swap A and B" :disabled="!picks.a || !picks.b" @click="swap"><ArrowLeftRight :size="16" aria-hidden="true" /></Button>
     </div>
 
-    <div v-if="!runs.length && !picks.a && !picks.b" class="compare-empty big">
+    <LoadingSkeleton v-if="listState === 'loading' && !picks.a && !picks.b" variant="cards" :lines="3" label="Loading saved experiments" />
+    <div v-else-if="listState === 'error' && !picks.a && !picks.b" class="compare-alert" role="alert">
+      <CircleAlert :size="18" aria-hidden="true" />
+      <div><strong>Couldn’t load your experiments</strong><p>{{ listError || checkError || 'The list of saved runs did not load. Your runs are still saved.' }}</p></div>
+      <Button variant="outline" size="sm" :disabled="checking" @click="retryList"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
+    </div>
+    <div v-else-if="listState === 'empty' && !picks.a && !picks.b" class="compare-empty big">
       <GitCompare :size="30" aria-hidden="true" />
       <b>No saved experiments yet</b>
       <span>Run a market test from the chat. Once two runs are saved you can compare them here.</span>
@@ -89,6 +95,7 @@ import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api'
 import { intentOption } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
+import { runListState } from '../../workspace/overviewInsights'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -96,9 +103,33 @@ const props = defineProps({
   // inside a chat message: no page header, and the picks live on the message instead of the address
   embedded: { type: Boolean, default: false },
   a: { type: String, default: '' },
-  b: { type: String, default: '' }
+  b: { type: String, default: '' },
+  // the run list's own load, when the parent passes it: still loading, or the error it failed with
+  listLoading: { type: Boolean, default: false },
+  listError: { type: String, default: '' }
 })
-const emit = defineEmits(['pick'])
+const emit = defineEmits(['pick', 'refresh'])
+
+// "No saved experiments" only after a list request really came back empty. While the parent does not pass its
+// load state, this page asks /api/runs once itself and uses that answer (and its runs) instead.
+const fetchedRuns = ref([]), checking = ref(false), checkError = ref('')
+const runList = computed(() => (props.runs.length ? props.runs : fetchedRuns.value))
+async function checkList() {
+  if (checking.value) return
+  checking.value = true
+  checkError.value = ''
+  try {
+    const list = await api('/api/runs')
+    fetchedRuns.value = Array.isArray(list?.runs) ? list.runs : []
+  } catch (e) {
+    checkError.value = e?.message || 'The list of saved runs did not load.'
+  } finally {
+    checking.value = false
+  }
+}
+function retryList() { checkError.value = ''; emit('refresh'); if (!props.listError) checkList() }
+const listState = computed(() => runListState({ runs: runList.value, loading: props.listLoading, error: props.listError, checking: checking.value, checkError: checkError.value }))
+watch(() => !props.runs.length && !props.listLoading && !props.listError, (missing) => { if (missing) checkList() }, { immediate: true })
 const route = useRoute(), router = useRouter()
 const picks = computed(() => (props.embedded
   ? { a: props.a || '', b: props.b || '' }
