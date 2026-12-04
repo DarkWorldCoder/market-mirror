@@ -395,7 +395,7 @@ def compact_material(bundle: Dict[str, Any]) -> Dict[str, Any]:
     lets the backend compact them, so the two never drift."""
     keep = {}
     for k in ("summary", "project", "config", "feed_test", "survey", "analyst_panel", "feed_story", "research",
-              "email_test", "calibration", "pitch"):
+              "email_test", "calibration", "pitch", "abtest"):
         v = bundle.get(k)
         if v:
             keep[k] = v
@@ -610,8 +610,19 @@ def ads_import(path: str, out_md: str, out_json: Optional[str] = None, title: st
     out_json = out_json or os.path.splitext(out_md)[0] + ".json"
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(summary, f, ensure_ascii=False, indent=2)
-    return {"seed": os.path.abspath(out_md), "json": os.path.abspath(out_json), "rows": summary["rows"],
-            "benchmarks": summary["benchmarks"]}
+    res = {"seed": os.path.abspath(out_md), "json": os.path.abspath(out_json), "rows": summary["rows"],
+           "benchmarks": summary["benchmarks"]}
+    try:                                       # per-creative hook, hold, CTR, CPA and fatigue when the export allows
+        import creative_metrics as cmx
+        cm_out = cmx.analyze([path])
+        res["creative_metrics"] = cmx.write(cm_out, os.path.join(os.path.dirname(os.path.abspath(out_md)),
+                                                                 "creative_metrics.json"))["json"]
+        res["fatigued"] = cm_out["fatigued"]
+    except ValueError:                         # not a per-creative export (no ad names): nothing to add
+        pass
+    except Exception as e:  # noqa: BLE001 - the import itself must not fail on the optional extra
+        res["creative_metrics_error"] = str(e)
+    return res
 
 
 # --------------------------------------------------------------------------

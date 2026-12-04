@@ -28,7 +28,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -178,9 +178,9 @@ PHASE_TOOLS: Dict[str, tuple] = {
                  "research", "browse_page"),
     "test": ("market_test", "design_audience", "run_test", "study", "pitch", "email_test", "website_test",
              "creative_check", "push_context", "ad_patterns", "ideas", "campaign_plan", "results", "triage", "ab_test", "norms",
-             "bass", "cli"),
+             "bass", "mmm", "geo_holdout", "creative_metrics", "cli"),
     "review": ("results", "compare_runs", "open_view", "read_run_file", "ask_buyers", "calibrate", "backtest",
-               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "scorecard", "triage", "library", "norms", "bass", "cli"),
+               "holdout_backtest", "predict", "real_split", "ideas", "brain_response", "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "cli"),
 }
 
 LABELS = {
@@ -195,9 +195,14 @@ LABELS = {
     "job_status": "Checking the job", "results": "Reading the results", "list_runs": "Listing saved runs",
     "compare_runs": "Comparing two runs", "ask_buyers": "Asking the simulated buyers", "calibrate": "Checking against real answers",
     "backtest": "Scoring against real ads", "holdout_backtest": "Scoring held-out experiments", "predict": "Predicting",
-    "ab_test": "Reading the real A/B test", "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
+    "ab_test": "Reading the real A/B test", "experiment_sync": "Pulling the real experiment (read-only)",
+    "scorecard": "Checking the track record", "triage": "Picking variants for a real test",
     "library": "Searching the experiment library", "norms": "Comparing with category norms",
-    "bass": "Fitting a launch curve (simulated)",
+    "bass": "Fitting a launch curve (simulated)", "mmm": "Working with your MMM (priors, curves, budget)",
+    "human_panel": "Preparing the real-people check",
+    "geo_holdout": "Planning or reading a geo-holdout test",
+    "calibrate_regression": "Calibrating coefficients with real answers",
+    "creative_metrics": "Reading real creative metrics",
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -208,7 +213,8 @@ LABELS = {
 SIMULATED = {"market_test", "run_test", "study", "pitch", "email_test", "website_test", "results", "compare_runs",
              "ask_buyers", "open_view", "predict", "ideas", "quickstart", "design_audience", "bass"}
 
-FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass"}
+FREE_CLI = {"forecast", "list", "status", "health", "export", "abtest", "scorecard", "triage", "library", "norms", "bass",
+            "mmm", "geo", "calibrate-regression", "creative-metrics"}
 OUTSIDE_NOTES = {
     "research": "contacts public websites (Hacker News, the App Store, Reddit and any page you gave)",
     "browse_page": "opens the public page you gave in a read-only browser",
@@ -218,6 +224,7 @@ OUTSIDE_NOTES = {
     "provider_setup": "asks your model provider which models it offers (no model call)",
     "website_test": "sends simulated visitors to the live website",
     "brain_response": "sends the ads to your own TRIBE v2 brain-response server (MM_BRAIN_RESPONSE_URL)",
+    "experiment_sync": "reads the experiment's results from GrowthBook or PostHog with your read-only key (no writes)",
 }
 
 
@@ -276,13 +283,17 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     if name == "website_test":
         bump(SPEND)
         bump(OUTSIDE, OUTSIDE_NOTES["website_test"])
-    if name in ("research", "browse_page", "brain_response"):
+    if name in ("research", "browse_page", "brain_response", "experiment_sync"):
         bump(OUTSIDE, OUTSIDE_NOTES[name])
     if name == "provider_setup" and args.get("action") == "check":
         bump(OUTSIDE, OUTSIDE_NOTES["provider_setup"])
     if name == "cli":
         argv = args.get("args") if isinstance(args.get("args"), list) else []
-        if not argv or str(argv[0]) not in FREE_CLI:
+        if argv and str(argv[0]) == "experiment-sync":
+            bump(OUTSIDE, OUTSIDE_NOTES["experiment_sync"])
+        elif argv and str(argv[0]) == "panel" and len(argv) > 1 and str(argv[1]) in ("export", "import"):
+            pass                                  # human panel export / import: files only, no model call
+        elif not argv or str(argv[0]) not in FREE_CLI:
             bump(SPEND)
     return {"cost": cost, "notes": notes}
 
@@ -295,7 +306,27 @@ def refusal(name: str, args: Dict[str, Any]) -> Optional[str]:
         argv = args.get("args") if isinstance(args.get("args"), list) else []
         if argv and str(argv[0]) in ("setup", "configure", "provider") or any("key" in str(a).lower() for a in argv[:2]):
             return "That command changes the installation or keys; use Settings instead."
+        if _host_flag(argv):
+            return EXPERIMENT_HOST_REFUSAL
+    if name == "experiment_sync" and any(args.get(k) for k in ("base_url", "api_url", "allow_custom_host")):
+        return EXPERIMENT_HOST_REFUSAL
     return None
+
+
+EXPERIMENT_HOST_REFUSAL = ("The chat does not choose where an experiment platform's key is sent: it goes to "
+                           "GrowthBook's or PostHog's own host, or to a self-hosted one set on the server "
+                           "(GROWTHBOOK_API_URL, POSTHOG_HOST).")
+
+
+def _host_flag(argv: List[Any]) -> bool:
+    """An experiment-sync call that sets where the key goes (--api-url / --allow-custom-host, or a prefix argparse
+    would accept for them)."""
+    toks = [str(a) for a in argv]
+    if "experiment-sync" not in toks:
+        return False
+    opts = [t.split("=", 1)[0] for t in toks]
+    return any(o.startswith("--") and len(o) > 2 and any(f.startswith(o) for f in ("--api-url", "--allow-custom-host"))
+               for o in opts)
 
 
 # ---------------------------------------------------------------------------

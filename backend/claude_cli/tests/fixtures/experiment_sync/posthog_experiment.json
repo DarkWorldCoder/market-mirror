@@ -1,0 +1,12 @@
+{
+  "id": 4211,
+  "name": "Onboarding checklist",
+  "feature_flag_key": "onboarding-checklist",
+  "parameters": {"feature_flag_variants": [{"key": "control", "rollout_percentage": 50},
+                                           {"key": "test", "rollout_percentage": 50}]},
+  "metrics": [
+    {"uuid": "1b7c6e2a-0000-4000-8000-000000000001", "name": "Activated", "kind": "ExperimentMetric", "metric_type": "funnel"},
+    {"uuid": "1b7c6e2a-0000-4000-8000-000000000002", "name": "Pageviews per user", "kind": "ExperimentMetric", "metric_type": "mean"}
+  ],
+  "metrics_secondary": []
+}

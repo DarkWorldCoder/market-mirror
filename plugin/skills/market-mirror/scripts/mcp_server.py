@@ -85,6 +85,23 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
             "hint": "Poll job_status with this job_id. Progress lines appear in the log tail."}
 
 
+_HOST_FLAGS = ("--api-url", "--allow-custom-host")
+
+
+def custom_host_flag(argv: Any) -> Optional[str]:
+    """The experiment-sync host flag in a `cli` call, or None. Those flags decide where a platform key is sent, so
+    only a person at a terminal sets them. argparse also accepts any unique prefix (--api, --allow), so prefixes
+    count."""
+    toks = [str(x) for x in argv] if isinstance(argv, list) else []
+    if "experiment-sync" not in toks:
+        return None
+    for t in toks:
+        opt = t.split("=", 1)[0]
+        if opt.startswith("--") and len(opt) > 2 and any(f.startswith(opt) for f in _HOST_FLAGS):
+            return opt
+    return None
+
+
 JOB_ID = re.compile(r"^[a-f0-9]{10}$")
 
 
@@ -851,9 +868,11 @@ TOOLS = [
         "group sequential boundary (spending obf or pocock, or ld-obf / ld-pocock when looks drift); `looks` on plan "
         "gives the boundaries per look and the inflated maximum sample size. Guardrails take a non-inferiority margin: "
         "refunds:0.5pp:lower or retention:-2%:higher; the verdict ships only when the primary metric wins and every "
-        "guardrail passes."),
+        "guardrail passes. action=guardrail_check (`run`) reads the run's real abtest.json and says whether a failed "
+        "guardrail holds the run's go / iterate / no-go decision back; when it does, the dashboard and the market "
+        "report never say go and name the guardrail."),
      "inputSchema": {"type": "object", "properties": {
-         "action": {"type": "string", "enum": ["analyze", "plan", "score"]},
+         "action": {"type": "string", "enum": ["analyze", "plan", "score", "guardrail_check"]},
          "data": {"type": "string", "description": "analyze: absolute path of the results CSV or JSON"},
          "control": {"type": "string"}, "split": {"type": "string", "description": "analyze: planned split, e.g. 50,50"},
          "metric": {"type": "string"}, "exposure": {"type": "string"},
@@ -873,6 +892,68 @@ TOOLS = [
          "map": {"type": "string", "description": "score: real=simulated arm pairs, e.g. A=#1,B=#2"},
          "out": {"type": "string", "description": "analyze: absolute path for abtest.json (default next to data, or in run)"}},
          "required": ["action"]}},
+    {"name": "experiment_sync", "description": (
+        "Close the sim-to-real loop with a real experiment platform. Pulls one GrowthBook or PostHog experiment's "
+        "per-variant exposures and conversions with read-only GETs (GrowthBook GET /v1/experiments/{id}/results; "
+        "PostHog GET /api/projects/{project}/experiments/{id}/metrics_recalculation/latest/), analyses them like "
+        "ab_test analyze into the run's abtest.json and abtest.md, and with `map` (real=simulated arm pairs, e.g. "
+        "control=#1,test=#2) scores the run's simulated split test and appends the score to the forecast ledger, "
+        "naming the platform and experiment. Writes experiment_sync.json (map, rows, where they came from) into the "
+        "run. The key comes from GROWTHBOOK_API_KEY or POSTHOG_API_KEY in the server's environment, never from the "
+        "arguments, and is never saved. It is sent only to the platform's own API host, or to a self-hosted host the "
+        "owner set on the server (GROWTHBOOK_API_URL, POSTHOG_HOST); the host is not a tool argument. No write call "
+        "is made to either platform. Report the numbers as real and the split it is scored against as simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "platform": {"type": "string", "enum": ["growthbook", "posthog"]},
+         "experiment": {"type": "string", "description": "the experiment id on that platform"},
+         "run": {"type": "string", "description": "run name under mirofish_runs (or its absolute path)"},
+         "project": {"type": "string", "description": "posthog: project id (default POSTHOG_PROJECT_ID)"},
+         "metric": {"type": "string", "description": "metric id, uuid or name (default the first metric)"},
+         "guardrails": {"type": "array", "items": {"type": "string"},
+                        "description": "guardrail metric ids or names, optionally with a margin: refunds:0.5pp:lower"},
+         "control": {"type": "string"},
+         "map": {"type": "string", "description": "real=simulated arm pairs, e.g. control=#1,test=#2"}},
+         "required": ["platform", "experiment", "run"]}},
+    {"name": "mmm", "description": (
+        "MMM bridge (offline, no model calls, nothing simulated). action=export_priors turns a verified real lift test "
+        "(absolute path of an abtest.json from ab_test analyze) into a Google Meridian ROI prior for one channel: "
+        "incremental conversions with a 95% interval, ROI = incremental value / spend, and a LogNormal (mu, sigma) "
+        "fitted like Meridian's lognormal_dist_from_range; it refuses an untrusted test and a non-significant one "
+        "unless allow_null. Writes priors.json/.md (one entry per channel, with the Meridian code) next to the "
+        "abtest.json when that is inside mirofish_runs, else into mirofish_runs. action=import_curves reads the team's "
+        "MMM response curves (absolute path of a JSON or CSV: Hill ec, slope, max_response with geometric adstock "
+        "decay, or spend -> response points per channel) into mirofish_runs/mmm_curves.json. action=budget splits "
+        "`total` per period across those channels by greedy marginal return and writes mmm_budget.json/.md. Say the "
+        "budget comes from the imported MMM, not the simulation, and quote the prior's interval."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["export_priors", "import_curves", "budget"]},
+         "abtest": {"type": "string", "description": "export_priors: absolute path of abtest.json"},
+         "channel": {"type": "string"}, "spend": {"type": "number"},
+         "value_per_conversion": {"type": "number"}, "variant": {"type": "string"},
+         "allow_null": {"type": "boolean"},
+         "file": {"type": "string", "description": "import_curves: absolute path of curves.json or curves.csv"},
+         "source": {"type": "string", "description": "import_curves: which model the curves come from"},
+         "total": {"type": "number", "description": "budget: total budget per period"},
+         "step": {"type": "number"}},
+         "required": ["action"]}},
+    {"name": "human_panel", "description": (
+        "Hybrid human panel, export and import only (offline, no connectors, no spend). action=export writes the run's "
+        "real-check questions (the few that decided its verdict, from real_check.md / real_check.csv) as a survey "
+        "file a panel provider can import: Qualtrics TXT in the Advanced format (default) or a generic CSV of "
+        "questions, plus short audience, country, gender and age questions; the simulated answers are never in it. "
+        "Fielding and paying happen in the provider's own tool. action=import reads the provider's answer CSV "
+        "(absolute path; a Qualtrics export or one row per person), drops previews, unfinished and duplicate "
+        "responses, checks answers against the choices, removes contact details from free text, writes "
+        "real_answers.csv, panel_import.json and panel_import.md into the run and returns the exact calibrate "
+        "command. Call the imported answers real."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["export", "import"]},
+         "run": {"type": "string", "description": "run name under mirofish_runs (or its absolute path)"},
+         "format": {"type": "string", "enum": ["qualtrics", "csv"]},
+         "answers": {"type": "string", "description": "import: absolute path of the answer CSV"},
+         "map": {"type": "array", "items": {"type": "string"},
+                 "description": "import: column=answer column when the names differ, e.g. y=Q1"}},
+         "required": ["action", "run"]}},
     {"name": "scorecard", "description": (
         "Track record: how simulated results compared with real ones across every run. Reads the forecast ledger (scored "
         "forecasts locked before the real result), backtest.json and calibration.json in each run, and A/B test scores. "
@@ -912,6 +993,57 @@ TOOLS = [
          "run": {"type": "string", "description": "show: run name under mirofish_runs or an absolute path"},
          "category": {"type": "string"}, "platform": {"type": "string"}, "market": {"type": "string"}},
          "required": ["action"]}},
+    {"name": "geo_holdout", "description": (
+        "Geo-holdout test from real market history (offline, no model calls). plan: picks test markets and a weighted "
+        "synthetic control from a CSV of a KPI per market per week, then estimates power by injecting the planning lift "
+        "into placebo windows of the real history; returns power, the smallest lift with 80% power and the weeks needed. "
+        "With run, the planning lift is that run's simulated lift halved and labelled simulated. analyze: reads a "
+        "finished test (treated markets and start date) with a synthetic control and a 95% placebo interval, as real "
+        "incrementality. Writes geo_plan.json/.md or geo_analysis.json/.md into the run folder or mirofish_runs/geo."),
+     "inputSchema": {"type": "object", "properties": {
+         "action": {"type": "string", "enum": ["plan", "analyze"]},
+         "history": {"type": "string", "description": "absolute path of the market history CSV or JSON"},
+         "kpi": {"type": "string"}, "date_col": {"type": "string"}, "market_col": {"type": "string"},
+         "treat": {"type": "integer", "minimum": 1, "maximum": 50},
+         "treated": {"type": "string", "description": "comma-separated markets (analyze: required; plan: fixes them)"},
+         "weeks": {"type": "integer", "minimum": 1, "maximum": 52},
+         "lift": {"type": "number", "description": "plan: relative planning lift, e.g. 0.05"},
+         "run": {"type": "string", "description": "plan: run under mirofish_runs whose simulated lift (halved) is the planning lift"},
+         "sims": {"type": "integer", "minimum": 50, "maximum": 5000}, "seed": {"type": "integer"},
+         "start": {"type": "string", "description": "analyze: first day of the test, e.g. 2026-11-01"},
+         "end": {"type": "string"}, "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["action", "history"]}},
+    {"name": "calibrate_regression", "description": (
+        "PPI++ regression coefficients (offline, no model calls): real answers plus the simulated panel give coefficients "
+        "with intervals that stay valid however good or bad the panel is (Angelopoulos et al. 2023). model=logistic: "
+        "log-odds of the survey answer by audience (real_csv like calibrate's). model=conjoint: the run's conjoint "
+        "part-worths and price sensitivity from real choices (real_csv with respondent, task, choice, task 1-based into "
+        "the run's design and choice 0 for none; or one row per option shown with the attribute columns and chosen). "
+        "Reports lambda, the real-only interval next to the calibrated one and how many real answers the panel is worth. "
+        "Writes calibration_logistic.json or calibration_conjoint.json into the run; the dashboard's Choice tests "
+        "section shows the calibrated conjoint."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "real_csv": {"type": "string", "description": "absolute path of the real answers CSV"},
+         "model": {"type": "string", "enum": ["logistic", "conjoint"]},
+         "by": {"type": "array", "items": {"type": "string"}, "description": "logistic: audience columns (default segment)"},
+         "field": {"type": "string"}, "map": {"type": "array", "items": {"type": "string"}},
+         "price_attribute": {"type": "string"}},
+         "required": ["run", "real_csv", "model"]}},
+    {"name": "creative_metrics", "description": (
+        "Real per-creative metrics from Meta, TikTok and Google Ads exports (offline, read-only: no connector, nothing is "
+        "written to an ad account). Hook rate (3-second plays / impressions, Meta), thumbstop (the platform's own "
+        "early-view column / impressions: Meta 3-second plays, TikTok 2-second views), hold rate (Meta ThruPlays / "
+        "3-second plays; TikTok 6-second / 2-second views), Google view rate, CTR, CPC, CPA, and a fatigue flag (CTR "
+        "falling while frequency rises over 5+ dated rows, Mann-Kendall). A metric whose columns are missing stays "
+        "empty, never 0. Writes creative_metrics.json/.md into the run folder or mirofish_runs/creative_metrics."),
+     "inputSchema": {"type": "object", "properties": {
+         "ads": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10,
+                 "description": "absolute paths of the CSV / JSON exports (one platform per file)"},
+         "platform": {"type": "string", "enum": ["auto", "meta", "tiktok", "google"]},
+         "run": {"type": "string", "description": "optional run under mirofish_runs to write into"},
+         "out": {"type": "string", "description": "absolute .json path inside mirofish_runs"}},
+         "required": ["ads"]}},
     {"name": "bass", "description": (
         "Simulated launch curve (offline, no model calls). Counts new simulated adopters per social round (first "
         "positive post, comment, like or repost of a brand post per person), fits a Bass diffusion model (p outside "
@@ -1477,8 +1609,11 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         return _cli_result(sh(args, timeout=300))
     if name == "ab_test":
         action = a.get("action")
-        if action not in ("analyze", "plan", "score"):
-            raise ValueError("action must be analyze, plan or score")
+        if action not in ("analyze", "plan", "score", "guardrail_check"):
+            raise ValueError("action must be analyze, plan, score or guardrail_check")
+        if action == "guardrail_check":
+            return _cli_result(sh(["cli", "abtest", "guardrail-check", "--run-dir", _contained_run(a.get("run"))],
+                                  timeout=120))
         args = ["cli", "abtest", action]
         run_dir = _contained_run(a["run"]) if a.get("run") else None
         for key in ("data", "real", "out"):
@@ -1532,6 +1667,97 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             if a.get("map"):
                 args += ["--map", str(a["map"])]
         return _cli_result(sh(args, timeout=300))
+    if name == "experiment_sync":
+        try:
+            if any(a.get(k) for k in ("base_url", "api_url", "allow_custom_host")):
+                raise ValueError("the API host is not a tool argument (the key would go wherever it points); a "
+                                 "self-hosted instance is set on the server with GROWTHBOOK_API_URL or POSTHOG_HOST")
+            run_dir = _contained_run(a.get("run"))
+            platform = a.get("platform")
+            if platform not in ("growthbook", "posthog"):
+                raise ValueError("platform must be growthbook or posthog")
+            exp = str(a.get("experiment") or "").strip()
+            if not exp or len(exp) > 200 or any(ch in exp for ch in "/?#\\"):
+                raise ValueError("experiment must be a plain id")
+            if any(os.path.islink(os.path.join(run_dir, f)) for f in
+                   ("abtest.json", "abtest.prev.json", "experiment_sync.json")):
+                raise ValueError("refusing to write through a link in the run folder")
+            _contained_write(os.path.join(run_dir, "abtest.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "experiment-sync", "pull", "--platform", platform, "--experiment", exp, "--run-dir", run_dir]
+        for k, flag in (("project", "--project"), ("metric", "--metric"), ("control", "--control"), ("map", "--map")):
+            if a.get(k):
+                args += [flag, str(a[k])[:300]]
+        for g in a.get("guardrails") or []:
+            args += ["--guardrail", str(g)[:200]]
+        return _cli_result(sh(args, timeout=300))
+    if name == "mmm":
+        action = a.get("action")
+        try:
+            runs = os.path.realpath(_runs_root())
+            if action == "export_priors":
+                ab = _regular_file(a.get("abtest"), "abtest")
+                if a.get("spend") in (None, ""):
+                    raise ValueError("export_priors needs spend")
+                folder = os.path.dirname(ab) if _inside(os.path.dirname(ab), runs) else runs
+                os.makedirs(folder, exist_ok=True)
+                out = _contained_write(os.path.join(folder, "priors.json"))
+                args = ["cli", "mmm", "export-priors", "--abtest", ab, "--spend", str(float(a["spend"])), "--out", out]
+                for k in ("channel", "variant"):
+                    if a.get(k):
+                        args += ["--" + k, str(a[k])[:120]]
+                if a.get("value_per_conversion") not in (None, ""):
+                    args += ["--value-per-conversion", str(float(a["value_per_conversion"]))]
+                if a.get("allow_null"):
+                    args.append("--allow-null")
+            elif action == "import_curves":
+                src = _regular_file(a.get("file"), "file")
+                os.makedirs(runs, exist_ok=True)
+                out = _contained_write(os.path.join(runs, "mmm_curves.json"))
+                args = ["cli", "mmm", "import-curves", "--file", src, "--out", out]
+                if a.get("source"):
+                    args += ["--source", str(a["source"])[:200]]
+            elif action == "budget":
+                if a.get("total") in (None, ""):
+                    raise ValueError("budget needs total")
+                out = _contained_write(os.path.join(runs, "mmm_budget.json"))
+                args = ["cli", "mmm", "budget", "--total", str(float(a["total"])), "--runs", runs, "--out", out]
+                if a.get("step") not in (None, ""):
+                    args += ["--step", str(float(a["step"]))]
+            else:
+                raise ValueError("action must be export_priors, import_curves or budget")
+        except (ValueError, TypeError) as e:
+            return {"error": str(e)}
+        return _cli_result(sh(args, timeout=300))
+    if name == "human_panel":
+        action = a.get("action")
+        try:
+            if action not in ("export", "import"):
+                raise ValueError("action must be export or import")
+            run_dir = _contained_run(a.get("run"))
+            args = ["cli", "panel", action, "--run-dir", run_dir]
+            if action == "export":
+                fmt = a.get("format") or "qualtrics"
+                if fmt not in ("qualtrics", "csv"):
+                    raise ValueError("format must be qualtrics or csv")
+                out = _contained_write(os.path.join(run_dir, "panel_survey.txt" if fmt == "qualtrics"
+                                                    else "panel_survey.csv"), suffix=".txt" if fmt == "qualtrics"
+                                       else ".csv")
+                _contained_write(os.path.join(run_dir, "panel_export.json"))   # the manifest written beside it
+                args += ["--format", fmt, "--out", out]
+            else:
+                answers = _regular_file(a.get("answers"), "answers")
+                out = _contained_write(os.path.join(run_dir, "real_answers.csv"), suffix=".csv")
+                _contained_write(os.path.join(run_dir, "panel_import.json"))
+                args += ["--answers", answers, "--out", out]
+                for m in a.get("map") or []:
+                    if "=" not in str(m):
+                        raise ValueError("map entries look like y=Q1")
+                    args += ["--map", str(m)[:200]]
+        except ValueError as e:
+            return {"error": str(e)}
+        return _cli_result(sh(args, timeout=300))
     if name == "scorecard":
         try:
             if a.get("runs"):
@@ -1547,6 +1773,77 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         if ledger:
             args += ["--ledger", ledger]
         return _cli_result(sh(args, timeout=300))
+    if name == "geo_holdout":
+        action = a.get("action")
+        if action not in ("plan", "analyze"):
+            return {"error": "action must be plan or analyze"}
+        try:
+            hist = _regular_file(a.get("history"), "history")      # reads may sit outside mirofish_runs
+            run_dir = _contained_run(a["run"]) if a.get("run") else None
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif run_dir and action == "plan":
+                out = _contained_write(os.path.join(run_dir, "geo_plan.json"))
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(hist))[0])[:60] or "history"
+                os.makedirs(os.path.join(_runs_root(), "geo"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "geo")),
+                                                    f"geo_{action}_{stem}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        if action == "analyze" and not (a.get("treated") and a.get("start")):
+            return {"error": "analyze needs treated (A,B) and start (e.g. 2026-11-01)"}
+        args = ["cli", "geo", action, "--history", hist, "--out", out]
+        if run_dir and action == "plan":
+            args += ["--run-dir", run_dir]
+        for k in ("kpi", "date_col", "market_col", "treat", "treated", "weeks", "lift", "sims", "seed", "start", "end"):
+            if a.get(k) not in (None, ""):
+                args += ["--" + k.replace("_", "-"), str(a[k])]
+        return _cli_result(sh(args, timeout=600))
+    if name == "calibrate_regression":
+        model = a.get("model")
+        if model not in ("logistic", "conjoint"):
+            return {"error": "model must be logistic or conjoint"}
+        try:
+            run_dir = _contained_run(a.get("run"))
+            real = _regular_file(a.get("real_csv"), "real_csv")
+            out = _contained_write(os.path.join(run_dir, f"calibration_{model}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        args = ["cli", "calibrate-regression", "--run-dir", run_dir, "--real", real, "--model", model, "--out", out]
+        if model == "logistic":
+            if a.get("by"):
+                args += ["--by", *[str(x) for x in a["by"]]]
+            if a.get("field"):
+                args += ["--field", str(a["field"])]
+            if a.get("map"):
+                args += ["--map", *[str(x) for x in a["map"]]]
+        elif a.get("price_attribute"):
+            args += ["--price-attribute", str(a["price_attribute"])]
+        return _cli_result(sh(args, timeout=600))
+    if name == "creative_metrics":
+        files = a.get("ads")
+        if isinstance(files, str):
+            files = [files]
+        if not isinstance(files, list) or not files or len(files) > 10:
+            return {"error": "ads must list 1 to 10 absolute export paths"}
+        try:
+            ads = [_regular_file(f, "ads") for f in files]          # reads may sit outside mirofish_runs
+            if a.get("out"):
+                out = _contained_write(a["out"])
+            elif a.get("run"):
+                out = _contained_write(os.path.join(_contained_run(a["run"]), "creative_metrics.json"))
+            else:
+                stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(os.path.basename(ads[0]))[0])[:60] or "ads"
+                os.makedirs(os.path.join(_runs_root(), "creative_metrics"), exist_ok=True)
+                out = _contained_write(os.path.join(_contained_dir(os.path.join(_runs_root(), "creative_metrics")),
+                                                    f"creative_metrics_{stem}.json"))
+        except ValueError as e:
+            return {"error": str(e)}
+        platform = a.get("platform") or "auto"
+        if platform not in ("auto", "meta", "tiktok", "google"):
+            return {"error": "platform must be auto, meta, tiktok or google"}
+        return _cli_result(sh(["cli", "creative-metrics", "--ads", *ads, "--platform", platform, "--out", out], timeout=300))
     if name == "bass":
         try:
             run_dir = _contained_run(a.get("run"))
@@ -1612,6 +1909,10 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
                 args += ["--" + k, str(a[k])]
         return _cli_result(sh(args, timeout=300))
     if name == "cli":
+        bad = custom_host_flag(a.get("args"))
+        if bad:
+            raise ValueError(f"{bad} is not available here: the experiment platform's key goes only to its own host "
+                             "or the one set on the server (GROWTHBOOK_API_URL, POSTHOG_HOST)")
         return job(["cli", *[str(x) for x in a["args"]]], "cli " + " ".join(map(str, a["args"][:2])))
     raise ValueError(f"unknown tool {name}")
 

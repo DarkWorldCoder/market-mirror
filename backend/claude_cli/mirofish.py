@@ -1575,6 +1575,10 @@ def cmd_website_test(c: Client, a) -> Any:
 
 
 def cmd_panel(c: Client, a) -> Any:
+    if getattr(a, "action", None):
+        return _panel_bridge(a)
+    if not a.simulation:
+        raise CLIError("panel needs --simulation (the analyst panel), or export / import for a real human panel")
     out_dir = _run_dir_for(a)
     try:
         res = market_cli.panel(c, a.simulation, out_dir, log, a.analysts, read_text_arg(a.brief) or "",
@@ -1584,11 +1588,55 @@ def cmd_panel(c: Client, a) -> Any:
     return _reexport(c, a, out_dir, res)
 
 
+def _panel_bridge(a) -> Any:
+    """Hybrid human panel, export and import only: the run's real-check questions as a Qualtrics TXT or generic CSV
+    survey, and the panel's answers validated into real_answers.csv for calibrate. No connectors, no spend."""
+    import panel_bridge as pb
+    if not a.run_dir or not os.path.isdir(a.run_dir):
+        raise CLIError(f"panel {a.action}: --run-dir must be a run folder")
+    try:
+        if a.action == "export":
+            res = pb.export(a.run_dir, a.format or "qualtrics", a.out)
+            log(f"panel: wrote {res['questions']} real-check questions to {res['survey']}")
+            return res
+        if not a.answers:
+            raise ValueError("panel import needs --answers answers.csv")
+        mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+        res = pb.import_answers(a.run_dir, a.answers, mapping, a.out)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"panel {a.action}: {e}")
+    log(f"panel: kept {res['kept']} of {res['rows_read']} real answers; next: {res['calibrate_command']}")
+    return res
+
+
 def cmd_ads_import(c: Optional[Client], a) -> Any:
     try:
         return market_cli.ads_import(a.file, a.out, a.json, a.title or "Past ad results")
     except (ValueError, OSError) as e:
         raise CLIError(str(e))
+
+
+def cmd_creative_metrics(c: Optional[Client], a) -> Any:
+    """Real per-creative hook rate, thumbstop, hold rate, CTR, CPC, CPA and a fatigue flag from Meta, TikTok and
+    Google Ads exports. Offline, no connectors, nothing is written to an ad account."""
+    import creative_metrics as cmx
+    try:
+        for p in a.ads:
+            if not os.path.isfile(p):
+                raise ValueError(f"no export at {p}")
+        out_path = a.out or os.path.join(os.path.dirname(os.path.abspath(a.ads[0])), "creative_metrics.json")
+        if any(os.path.realpath(p) == os.path.realpath(out_path) for p in a.ads):
+            raise ValueError("the output is an input export; pass --out to write elsewhere")
+        res = cmx.analyze(a.ads, None if a.platform == "auto" else a.platform)
+        paths = cmx.write(res, out_path)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"creative-metrics: {e}")
+    log("creative-metrics: " + res["reading"])
+    keep = ("hook_rate", "thumbstop", "hold_rate", "view_rate", "ctr", "cpc", "cpa")
+    return {"reading": res["reading"], "evidence": "real", "fatigued": res["fatigued"], "notes": res["notes"],
+            "creatives": [{"creative": x["creative"], "platform": x["platform"], **{k: x[k] for k in keep},
+                           "fatigue": (x.get("fatigue") or {}).get("status")} for x in res["creatives"][:50]],
+            **paths}
 
 
 def cmd_backtest(c: Optional[Client], a) -> Any:
@@ -2153,6 +2201,15 @@ def cmd_choice_test(c: Client, a) -> Any:
         res = market_cli.choice_test(c, a.simulation, a.kind, spec, out_dir, log, a.limit, a.segment or "")
     except (ValueError, RuntimeError, OSError) as e:
         raise CLIError(str(e))
+    if a.real:
+        if a.kind != "conjoint":
+            raise CLIError("choice-test: --real calibrates a conjoint only (use calibrate for rates)")
+        try:
+            cal = calibrate_conjoint(out_dir, a.real, spec.get("price_attribute"))
+        except (ValueError, OSError, KeyError) as e:
+            raise CLIError(f"choice-test: the conjoint ran, but calibrating it with {a.real} failed: {e}")
+        log("choice-test: " + cal["reading"])
+        res["calibrated"] = {"reading": cal["reading"], **cal.pop("_paths")}
     if os.path.exists(os.path.join(out_dir, "run_manifest.json")):
         res["export"] = do_export(out_dir, os.path.join(out_dir, "dashboard.html"), None)
     return res
@@ -2284,6 +2341,33 @@ def _map_arg(v: Optional[List[str]]) -> Optional[Dict[str, str]]:
     return out
 
 
+def _guardrail_check(a) -> Dict[str, Any]:
+    """Does the run's real abtest.json hold the decision back on a guardrail? The same rule the dashboard's decision
+    card and the market report apply (app/services/guardrail_rule.py). Reads only; the decision changes on export."""
+    if not a.run_dir:
+        raise ValueError("abtest guardrail-check needs --run-dir")
+    rule = market_cli.load_service("guardrail_rule")
+    path = (a.real[1:] if a.real.startswith("@") else a.real) if a.real else os.path.join(a.run_dir, "abtest.json")
+    if not os.path.isfile(path):
+        return {"hold": None, "note": f"no real A/B test at {path}, so the guardrail rule does not apply"}
+    with open(path, encoding="utf-8") as f:
+        res = json.load(f)
+    decision = None
+    sp = os.path.join(a.run_dir, "summary.json")
+    if os.path.isfile(sp):
+        with open(sp, encoding="utf-8") as f:
+            decision = (json.load(f) or {}).get("decision")
+    h = rule.hold(res)
+    after = rule.apply(decision, res) if decision else None
+    if h:
+        log("abtest: " + h["line"])
+    return {"hold": h, "abtest": os.path.abspath(path), "evidence": "real",
+            "decision_before": (decision or {}).get("capped_from") or (decision or {}).get("decision"),
+            "decision_after": (after or {}).get("decision") if after else None,
+            "note": (h["line"] if h else "The real A/B test does not hold the decision on a guardrail.")
+            + ("" if decision else " The run has no decision yet (export it first).")}
+
+
 def cmd_abtest(c: Optional[Client], a) -> Any:
     """Real A/B test results: analyze them, plan a test (from a baseline or a run's simulated split), or score a run's
     simulated winner against the real result. Offline, stdlib only, no model calls."""
@@ -2330,6 +2414,8 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
                 with open(os.path.splitext(a.out)[0] + ".md", "w", encoding="utf-8") as f:
                     f.write(ab.render_plan_markdown(res))
             return res
+        if a.action == "guardrail-check":
+            return _guardrail_check(a)
         if not a.run_dir or not a.real:
             raise ValueError("abtest score needs --run-dir and --real abtest.json")
         real = market_cli._load_json_arg(a.real if a.real.startswith("@") else "@" + a.real)
@@ -2341,6 +2427,78 @@ def cmd_abtest(c: Optional[Client], a) -> Any:
         return res
     except (ValueError, OSError) as e:
         raise CLIError(f"abtest {a.action}: {e}")
+
+
+def cmd_experiment_sync(c: Optional[Client], a) -> Any:
+    """Pull a real experiment's per-variant results from GrowthBook or PostHog (read-only GETs; the key comes from
+    GROWTHBOOK_API_KEY / POSTHOG_API_KEY and is never saved), analyse them into the run's abtest.json and, with an
+    explicit --map, score the run's simulated split test and append the score to the forecast ledger."""
+    import experiment_sync as es
+    try:
+        res = es.pull(a.platform, a.experiment, a.run_dir, base_url=a.api_url, project=a.project, metric=a.metric,
+                      mapping=_map_arg(a.map), control=a.control, guardrails=a.guardrail or [], ledger=a.ledger,
+                      allow_custom_host=bool(a.allow_custom_host))
+    except (ValueError, OSError) as e:
+        raise CLIError(f"experiment-sync {a.action}: {e}")
+    if res.get("replaced"):
+        log("experiment-sync: " + res["replaced"]["note"])
+    log(f"experiment-sync: {res['verdict']} (real data from {res['platform']} experiment {res['experiment']})")
+    if res.get("score"):
+        log(f"experiment-sync: scored the simulated split, {res['score']['hits']} of {res['score']['total']} checks "
+            f"hit; appended to {res['score']['ledger']}")
+    elif res.get("score_note"):
+        log("experiment-sync: " + res["score_note"])
+    return res
+
+
+def cmd_mmm(c: Optional[Client], a) -> Any:
+    """MMM bridge: export a real lift test as a Meridian ROI prior, import a team's MMM response curves, and split a
+    budget under those curves (greedy marginal return). Offline, stdlib only; nothing here is simulated."""
+    import mmm_bridge as mb
+    runs = a.runs or "mirofish_runs"
+    try:
+        if a.action == "export-priors":
+            if not a.abtest or a.spend is None:
+                raise ValueError("export-priors needs --abtest abtest.json and --spend (the channel's spend in the test)")
+            with open(a.abtest[1:] if a.abtest.startswith("@") else a.abtest, encoding="utf-8") as f:
+                res = json.load(f)
+            entry = mb.export_priors(res, a.channel, a.spend, a.value_per_conversion, a.variant, a.exposed,
+                                     a.allow_null, a.start, a.end, source=os.path.abspath(a.abtest.lstrip("@")))
+            out = a.out or "priors.json"
+            existing = None
+            if os.path.isfile(out):
+                with open(out, encoding="utf-8") as f:
+                    existing = json.load(f)
+            doc = mb.merge_priors(existing, entry)
+            paths = mb.write(doc, out, mb.priors_markdown(doc))
+            r = entry["roi"]
+            log(f"mmm: {entry['channel']} ROI {r['value']:.4g} ({r['lo']:.4g} to {r['hi']:.4g}) from the real test; "
+                f"LogNormal mu {entry['prior']['mu']:.4f}, sigma {entry['prior']['sigma']:.4f}")
+            return {"priors": paths["json"], "markdown": paths["markdown"], "channel": entry["channel"],
+                    "evidence": entry["evidence"], "roi": entry["roi"], "prior": entry["prior"],
+                    "incremental_conversions": entry["incremental_conversions"], "channels": doc["channel_order"],
+                    "meridian_code": doc["meridian_code"]}
+        if a.action == "import-curves":
+            if not a.file:
+                raise ValueError("import-curves needs --file curves.json or curves.csv")
+            doc = mb.import_curves(a.file, a.out or os.path.join(runs, mb.CURVES_FILE), a.source or "",
+                                   a.period or "week")
+            log(f"mmm: imported {len(doc['channels'])} response curves into {doc['saved']}")
+            return {"curves": doc["saved"], "evidence": doc["evidence"], "channels": list(doc["channels"]),
+                    "described": doc["described"], "note": doc.get("note")}
+        if a.total is None:
+            raise ValueError("budget needs --total (budget per period)")
+        cpath = a.curves or os.path.join(runs, mb.CURVES_FILE)
+        if not os.path.isfile(cpath):
+            raise ValueError(f"no imported curves at {cpath}: run `mmm import-curves --file curves.json` first")
+        with open(cpath, encoding="utf-8") as f:
+            doc = json.load(f)
+        b = mb.budget(doc, a.total, a.step)
+        paths = mb.write(b, a.out or os.path.join(runs, mb.BUDGET_FILE), mb.budget_markdown(b))
+        log("mmm: " + b["notes"][0])
+        return {**b, "saved": paths["json"], "markdown": paths["markdown"]}
+    except (ValueError, OSError) as e:
+        raise CLIError(f"mmm {a.action}: {e}")
 
 
 def cmd_scorecard(c: Optional[Client], a) -> Any:
@@ -2385,6 +2543,47 @@ def cmd_library(c: Optional[Client], a) -> Any:
             "win_rates": [r["reading"] for r in st["win_rates"]],
             "simulated_vs_real": st["simulated_vs_real"]["reading"],
             "top_audiences": st["top_audiences"], "top_messages": st["top_messages"]}
+
+
+def cmd_geo(c: Optional[Client], a) -> Any:
+    """Geo-holdout test: plan (test and control markets, power, minimum detectable lift, weeks) from real market history,
+    or analyze a finished test with a synthetic control and a placebo interval. Offline, stdlib only."""
+    import geo as gm
+    try:
+        if not os.path.isfile(a.history):
+            raise ValueError(f"no history file at {a.history}")
+        anchor = gm._parse_date(a.start) if a.action == "analyze" and a.start else None
+        hist = gm.read_history(a.history, kpi=a.kpi, date_col=a.date_col, market_col=a.market_col, anchor=anchor)
+        treated = [x.strip() for x in (a.treated or "").split(",") if x.strip()] or None
+        if a.action == "plan":
+            lift, info = a.lift, None
+            if a.run_dir:
+                if a.lift is not None:
+                    raise ValueError("pass --lift or --run-dir, not both")
+                info = gm.simulated_lift(a.run_dir)
+                lift = info["planning_lift"]
+            if lift is not None and not (0 < lift < 1):
+                raise ValueError("--lift must be a relative lift above 0 and below 1, e.g. 0.05")
+            res = gm.plan(hist, treat=a.treat, weeks=a.weeks, lift=lift, sims=a.sims, seed=a.seed, treated=treated,
+                          controls=a.controls, lift_info=info)
+            default = os.path.join(a.run_dir, "geo_plan.json") if a.run_dir else \
+                os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_plan.json")
+        else:
+            if not treated or not a.start:
+                raise ValueError("geo analyze needs --treated A,B and --start 2026-11-01")
+            res = gm.analyze(hist, treated, a.start, a.end, controls=a.controls)
+            default = os.path.join(os.path.dirname(os.path.abspath(a.history)), "geo_analysis.json")
+        out = a.out or default
+        if os.path.realpath(out) == os.path.realpath(a.history):
+            raise ValueError("the output is the history file; pass --out to write elsewhere")
+        paths = gm.write(res, out)
+    except (ValueError, OSError) as e:
+        raise CLIError(f"geo {a.action}: {e}")
+    log(f"geo {a.action}: {res['reading']}")
+    keys = (("treated", "power", "mde", "weeks_needed", "planning_lift", "planning_lift_info", "evidence")
+            if a.action == "plan" else ("treated", "lift", "ci", "incremental", "incremental_ci", "interval_basis",
+                                        "significant", "evidence"))
+    return {"reading": res["reading"], **{k: res.get(k) for k in keys}, **paths}
 
 
 def cmd_norms(c: Optional[Client], a) -> Any:
@@ -2766,13 +2965,9 @@ def cmd_spend_cap(c: Client, a) -> Any:
     return {"spend_cap": c.data("GET", "/api/simulation/spend-cap")}
 
 
-def cmd_calibrate(c: Client, a) -> Any:
-    """Check the run's survey against real answers (CSV) and write calibration.json with the verdict + corrected rate."""
-    import csv
-    out_dir = a.run_dir
-    bundle = exporter.load_run_dir(out_dir)
+def _survey_synthetic(bundle: Dict[str, Any], field: str) -> List[Dict[str, Any]]:
+    """The run's survey answers on `field` as 0-1 rows with each person's audience columns and raking weight."""
     meta = marketing.agent_meta(bundle)
-    field = a.field
     synthetic = []
     for r in (bundle.get("survey") or {}).get("responses") or []:
         ans = r.get("answer") or {}
@@ -2785,14 +2980,12 @@ def cmd_calibrate(c: Client, a) -> Any:
             continue
         synthetic.append({"segment": m.get("segment"), "country": m.get("country"), "gender": m.get("gender"), "age": m.get("age"),
                           "weight": m.get("weight") or 1.0, "y": y})
-    mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+    return synthetic
+
+
+def _real_answers(raw_rows: List[Dict[str, Any]], mapping: Dict[str, str], field: str) -> List[Dict[str, Any]]:
+    """Real CSV rows as 0-1 answers (yes / maybe / no, 1 / 0, true / false, or a 0-10 score) with audience columns."""
     real = []
-    try:
-        with open(a.real, encoding="utf-8-sig") as f:
-            raw_rows = list(csv.DictReader(f))
-    except OSError as e:
-        raise CLIError(f"calibrate: cannot read {a.real}: {e}")
-    raw_rows, holdout = _holdout_check(a, out_dir, raw_rows)
     for row in raw_rows:
         def col(k):
             return row.get(mapping.get(k, k))
@@ -2805,6 +2998,91 @@ def cmd_calibrate(c: Client, a) -> Any:
             except ValueError:
                 continue
         real.append({"segment": col("segment"), "country": col("country"), "gender": col("gender"), "age": col("age"), "y": y})
+    return real
+
+
+def calibrate_conjoint(run_dir: str, real_path: str, price_attribute: Optional[str] = None,
+                       choice_path: Optional[str] = None, out: Optional[str] = None) -> Dict[str, Any]:
+    """PPI++ part-worths for the run's conjoint from real choices; writes calibration_conjoint.json/.md."""
+    import csv
+    pr = market_cli.load_service("ppi_regression")
+    path = choice_path or os.path.join(run_dir, "choice_conjoint.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            choice = json.load(f)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"no readable conjoint at {path} ({e}); run choice-test --kind conjoint first")
+    with open(real_path, encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    tasks, shape = pr.real_conjoint_tasks(rows, choice)
+    res = pr.conjoint(choice, tasks, price_attribute=price_attribute)
+    res["real_file"] = os.path.abspath(real_path)
+    res["real_shape"] = shape
+    res["evidence"] = "real answers, made more precise by the simulated panel"
+    return _write_ppi_regression(res, out or os.path.join(run_dir, "calibration_conjoint.json"), pr)
+
+
+def _write_ppi_regression(res: Dict[str, Any], out: str, pr) -> Dict[str, Any]:
+    os.makedirs(os.path.dirname(os.path.abspath(out)) or ".", exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    md = os.path.splitext(out)[0] + ".md"
+    with open(md, "w", encoding="utf-8") as f:
+        f.write(pr.markdown(res))
+    res["_paths"] = {"json": os.path.abspath(out), "markdown": os.path.abspath(md)}
+    return res
+
+
+def cmd_calibrate_regression(c: Optional[Client], a) -> Any:
+    """PPI++ regression coefficients from real answers plus the simulated panel: logistic coefficients on the survey
+    answer by audience, or the conjoint part-worths and price sensitivity. Offline, no model calls."""
+    import csv
+    pr = market_cli.load_service("ppi_regression")
+    if not os.path.isdir(a.run_dir):
+        raise CLIError(f"calibrate-regression: no run folder at {a.run_dir}")
+    try:
+        if a.model == "conjoint":
+            res = calibrate_conjoint(a.run_dir, a.real, a.price_attribute, a.choice, a.out)
+        else:
+            cal = market_cli.load_service("calibration")
+            bundle = exporter.load_run_dir(a.run_dir)
+            synthetic = _survey_synthetic(bundle, a.field)
+            with open(a.real, encoding="utf-8-sig") as f:
+                raw_rows = list(csv.DictReader(f))
+            raw_rows, holdout = _holdout_check(a, a.run_dir, raw_rows)
+            mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+            real = _real_answers(raw_rows, mapping, a.field)
+            if not synthetic or not real:
+                raise ValueError("need survey answers in the run and rows in the real CSV")
+            res = pr.logistic(real, synthetic, cal.panel_predictor(synthetic), by=a.by or ["segment"])
+            res.update({"field": a.field, "holdout": holdout, "real_file": os.path.abspath(a.real),
+                        "evidence": "real answers, made more precise by the simulated panel"})
+            res = _write_ppi_regression(res, a.out or os.path.join(a.run_dir, "calibration_logistic.json"), pr)
+    except (ValueError, OSError, KeyError) as e:
+        raise CLIError(f"calibrate-regression: {e}")
+    log("calibrate-regression: " + res["reading"])
+    paths = res.pop("_paths")
+    return {"model": res["model"], "reading": res["reading"], "lambda": res["lambda"], "n_real": res["n_real"],
+            "effective_n": res["effective_n"], "worth_extra_real": res["worth_extra_real"],
+            "coefficients": {r["name"]: {"estimate": r["estimate"], "ci": r["ci"]} for r in res["coefficients"]},
+            "price": res.get("price"), "evidence": res["evidence"], **paths}
+
+
+def cmd_calibrate(c: Client, a) -> Any:
+    """Check the run's survey against real answers (CSV) and write calibration.json with the verdict + corrected rate."""
+    import csv
+    out_dir = a.run_dir
+    bundle = exporter.load_run_dir(out_dir)
+    field = a.field
+    synthetic = _survey_synthetic(bundle, field)
+    mapping = dict(x.split("=", 1) for x in (a.map or []) if "=" in x)
+    try:
+        with open(a.real, encoding="utf-8-sig") as f:
+            raw_rows = list(csv.DictReader(f))
+    except OSError as e:
+        raise CLIError(f"calibrate: cannot read {a.real}: {e}")
+    raw_rows, holdout = _holdout_check(a, out_dir, raw_rows)
+    real = _real_answers(raw_rows, mapping, field)
     if not synthetic or not real:
         raise CLIError("calibrate: need survey answers in the run and rows in the real CSV")
     log(f"calibrate: {len(synthetic)} simulated vs {len(real)} real answers on '{field}'")
@@ -3490,8 +3768,18 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--loop-limit", type=int, help="stop before this repeated action on equivalent state, 2–10; default 3")
     s.add_argument("--out", help="export folder; default a separate website run")
 
-    s = sub.add_parser("panel", help="independent, anonymized analyst panel over posts, comments, feed test and survey")
-    s.add_argument("--simulation", required=True)
+    s = sub.add_parser("panel", help="independent, anonymized analyst panel over posts, comments, feed test and survey; "
+                                     "`panel export|import` fields the run's real-check questions with a human panel")
+    s.add_argument("action", nargs="?", choices=["export", "import"],
+                   help="human panel: export the real-check questions as a survey file, or import the answers "
+                        "(no connectors, no spend); leave out for the simulated analyst panel")
+    s.add_argument("--simulation", help="analyst panel: the simulation")
+    s.add_argument("--format", choices=["qualtrics", "csv"], help="export: Qualtrics TXT (Advanced format, default) "
+                                                                  "or a generic CSV of questions")
+    s.add_argument("--answers", help="import: the provider's answer CSV (a Qualtrics export or one row per person)")
+    s.add_argument("--map", action="append", help="import: column=answer column when the names differ (y=Q1)")
+    s.add_argument("--out", help="export: survey file (default <run>/panel_survey.txt|csv); import: default "
+                                 "<run>/real_answers.csv")
     s.add_argument("--analysts", type=int, default=5, help="2-9 analysts, each with a different lens")
     s.add_argument("--brief", help="what you want to decide (text or @file)")
     s.add_argument("--run-dir", help="default mirofish_runs/<simulation>")
@@ -3503,6 +3791,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--out", required=True, help="seed markdown to write, e.g. scenarios/x/past_ads.md")
     s.add_argument("--json", help="summary + benchmarks JSON (default next to --out)")
     s.add_argument("--title")
+
+    s = sub.add_parser("creative-metrics", help="real per-creative hook rate, thumbstop, hold rate, CTR, CPC, CPA and a "
+                                                "fatigue flag from Meta, TikTok and Google Ads exports (offline)")
+    s.add_argument("--ads", nargs="+", required=True, help="one or more CSV / JSON exports (one platform per file)")
+    s.add_argument("--platform", choices=["auto", "meta", "tiktok", "google"], default="auto",
+                   help="the exports' platform (default: told from the column names)")
+    s.add_argument("--out", help="JSON path (default creative_metrics.json next to the first export); Markdown next to it")
 
     s = sub.add_parser("actuals-import", help="normalize ads, email, website, CRM or survey export with provenance and validation errors")
     s.add_argument("file", help="CSV or JSON export")
@@ -3594,6 +3889,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--limit", type=int, help="ask at most this many people")
     s.add_argument("--segment", help="only this segment")
     s.add_argument("--run-dir", help="where choice_<kind>.json lands (default mirofish_runs/<simulation>)")
+    s.add_argument("--real", help="conjoint: real choices CSV; adds PPI++ part-worths with intervals "
+                                  "(calibration_conjoint.json, see calibrate-regression)")
 
     s = sub.add_parser("ask", help="talk to one saved simulated person after the run (no live environment needed)")
     s.add_argument("--simulation", required=True)
@@ -3626,7 +3923,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("abtest", help="real A/B test results: analyze (lift, intervals, SRM, sequential, CUPED, "
                                       "guardrails, verdict), plan a test, or score a run's simulated winner (offline)")
-    s.add_argument("action", choices=["analyze", "plan", "score"])
+    s.add_argument("action", choices=["analyze", "plan", "score", "guardrail-check"])
     s.add_argument("--data", help="analyze: results.csv / rows.json (or @rows.json): aggregate rows {variant, visitors, "
                                   "conversions}, per-user rows {variant, converted, value?, pre_value?} or per-user "
                                   "ratio rows {variant, numerator, denominator} / {variant, user_id, clicks, impressions}")
@@ -3676,6 +3973,51 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--map", action="append", help="score: real=simulated arm pairs (A=#1,B=#2; repeatable) when names "
                                                   "or positions don't match the arms one to one")
     s.add_argument("--out", help="analyze: abtest.json path (abtest.md is written next to it); plan: optional JSON path")
+    s = sub.add_parser("experiment-sync", help="pull a real experiment's results from GrowthBook or PostHog (read-only), "
+                                               "analyse them into the run's abtest.json and score the simulated split")
+    s.add_argument("action", choices=["pull"])
+    s.add_argument("--platform", required=True, choices=["growthbook", "posthog"])
+    s.add_argument("--experiment", required=True, help="the experiment id on that platform")
+    s.add_argument("--run-dir", required=True, help="the run with the simulated split test; abtest.json lands here")
+    s.add_argument("--api-url", help="the platform's API host (default GROWTHBOOK_API_URL / POSTHOG_HOST, else "
+                                     "https://api.growthbook.io/api or https://us.posthog.com). The key is sent only "
+                                     "to the platform's own hosts or the one set in that environment variable; https "
+                                     "only, except localhost. --base-url stays the MarketMirror backend URL")
+    s.add_argument("--allow-custom-host", action="store_true",
+                   help="send the key to an --api-url that is neither the platform's own host nor the configured "
+                        "one (a person at a terminal only; the MCP tool and the chat cannot set this)")
+    s.add_argument("--project", help="posthog: project id (default POSTHOG_PROJECT_ID)")
+    s.add_argument("--metric", help="metric id, uuid or name (default: the experiment's first metric)")
+    s.add_argument("--guardrail", action="append", help="a guardrail metric id or name, optionally with a "
+                                                       "non-inferiority margin (refunds:0.5pp:lower; repeatable)")
+    s.add_argument("--control", help="control variant name (default: the platform's first variant)")
+    s.add_argument("--map", action="append", help="real=simulated arm pairs (A=#1,B=#2; repeatable); without it the "
+                                                  "result is analysed but not scored")
+    s.add_argument("--ledger", help="ledger to append the score to (default: the runs folder's forecast_ledger.jsonl)")
+    s = sub.add_parser("mmm", help="MMM bridge: real lift test -> Meridian ROI prior; import MMM response curves; "
+                                   "split a budget under them (offline, not simulated)")
+    s.add_argument("action", choices=["export-priors", "import-curves", "budget"])
+    s.add_argument("--abtest", help="export-priors: abtest.json from abtest analyze (a real test)")
+    s.add_argument("--channel", default="media", help="export-priors: the media channel the test measured")
+    s.add_argument("--spend", type=float, help="export-priors: spend on the channel for the variant arm during the test")
+    s.add_argument("--value-per-conversion", type=float, help="export-priors: revenue per conversion, for revenue ROI "
+                                                              "(default: ROI in conversions per unit of spend)")
+    s.add_argument("--variant", help="export-priors: which variant (default the verdict's winner)")
+    s.add_argument("--exposed", type=float, help="export-priors: people the lift applies to (default the variant arm)")
+    s.add_argument("--allow-null", action="store_true", help="export-priors: export a test that was not significant")
+    s.add_argument("--start", help="export-priors: test start date (for CalibrationBuilder)")
+    s.add_argument("--end", help="export-priors: test end date")
+    s.add_argument("--file", help="import-curves: curves.json ({channels: {name: {ec, slope, max_response, decay} or "
+                                  "{points: [[spend, response], ...]}}}) or curves.csv (channel,spend,response or "
+                                  "channel,ec,slope,max_response,decay)")
+    s.add_argument("--source", help="import-curves: which model the curves come from (e.g. Meridian 2026-11)")
+    s.add_argument("--period", help="import-curves: the period one curve covers (default week)")
+    s.add_argument("--total", type=float, help="budget: total budget per period to split")
+    s.add_argument("--step", type=float, help="budget: allocation step (default total / 1000)")
+    s.add_argument("--curves", help="budget: curves file (default <runs>/mmm_curves.json)")
+    s.add_argument("--runs", help="runs folder (default mirofish_runs)")
+    s.add_argument("--out", help="export-priors: priors.json (merged per channel); import-curves: default "
+                                 "<runs>/mmm_curves.json; budget: default <runs>/mmm_budget.json")
     s = sub.add_parser("scorecard", help="track record: how simulated results compared with real ones across runs "
                                          "(forecast ledger, backtests, calibrations, A/B scores), misses included (offline)")
     s.add_argument("--runs", help="runs folder (default mirofish_runs)")
@@ -3701,6 +4043,29 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--market", help="show: compare with this market instead of the run's own")
     s.add_argument("--real", action="append", help="extra real results: an ads-import JSON, normalized actuals or "
                                                    "abtest.json (repeatable)")
+
+    s = sub.add_parser("geo", help="geo-holdout test from real market history: plan (test and control markets, power, "
+                                   "minimum detectable lift, weeks) or analyze (synthetic control lift with a placebo "
+                                   "interval) (offline)")
+    s.add_argument("action", choices=["plan", "analyze"])
+    s.add_argument("--history", required=True, help="CSV / JSON of a KPI per market per week (date, market, kpi) or a "
+                                                    "wide CSV (date + one column per market); daily rows are summed into weeks")
+    s.add_argument("--kpi", help="KPI column (default sales, revenue, conversions ... or the first numeric column)")
+    s.add_argument("--date-col", default="date")
+    s.add_argument("--market-col", default="market")
+    s.add_argument("--treat", type=int, default=3, help="plan: number of test markets to pick (default 3)")
+    s.add_argument("--treated", help="plan: fix the test markets; analyze: the markets that were treated (A,B)")
+    s.add_argument("--weeks", type=int, default=4, help="plan: test length in weeks (default 4)")
+    s.add_argument("--lift", type=float, help="plan: planning lift, relative (0.05 = 5%%)")
+    s.add_argument("--run-dir", help="plan: take the planning lift from this run's simulated lift, halved and labelled "
+                                     "simulated")
+    s.add_argument("--sims", type=int, default=500, help="plan: placebo draws for power (default 500)")
+    s.add_argument("--seed", type=int, default=7)
+    s.add_argument("--controls", type=int, default=10, help="most-correlated control markets the weights use (default 10)")
+    s.add_argument("--start", help="analyze: first day of the test, e.g. 2026-11-01")
+    s.add_argument("--end", help="analyze: last day of the test (default: the end of the history)")
+    s.add_argument("--out", help="JSON path (default geo_plan.json / geo_analysis.json next to the history, or in --run-dir); "
+                                 "Markdown next to it")
 
     s = sub.add_parser("bass", help="Bass diffusion launch curve from the simulated adoption over the social rounds "
                                     "(simulated), with a bootstrap band, locked into the forecast ledger when "
@@ -3871,6 +4236,23 @@ def build_parser() -> argparse.ArgumentParser:
                                    "persona-building side are left out of the check")
     s.add_argument("--budget", type=int, help="how many more real answers you can collect; the plan says which audiences "
                                               "they should come from (default: what the +-halfwidth target needs)")
+
+    s = sub.add_parser("calibrate-regression", help="PPI++ regression coefficients from real answers plus the simulated "
+                                                    "panel: logistic coefficients by audience, or conjoint part-worths "
+                                                    "and price sensitivity, with valid intervals (offline)")
+    s.add_argument("--run-dir", required=True)
+    s.add_argument("--real", required=True, help="logistic: CSV like calibrate's (segment,country,gender,age,y); conjoint: "
+                                                 "{respondent, task, choice} (task 1-based into the run's design, choice 0 "
+                                                 "= none) or one row per option shown with the attribute columns and chosen")
+    s.add_argument("--model", choices=["logistic", "conjoint"], default="logistic")
+    s.add_argument("--by", nargs="*", help="logistic: audience columns to regress on (default segment)")
+    s.add_argument("--field", default="would_convert", help="logistic: survey field (default %(default)s)")
+    s.add_argument("--map", nargs="*", help="logistic: column mapping, e.g. segment=Audience y=Converted")
+    s.add_argument("--split", help="logistic: real_split.json (default: one next to --real, if any)")
+    s.add_argument("--choice", help="conjoint: choice_conjoint.json (default <run-dir>/choice_conjoint.json)")
+    s.add_argument("--price-attribute", help="conjoint: the price attribute (default: the one in the spec)")
+    s.add_argument("--out", help="JSON path (default calibration_logistic.json / calibration_conjoint.json in the run); "
+                                 "Markdown next to it")
 
     s = sub.add_parser("real-split", help="split a fixed set of real answers between building personas (intake) and the "
                                           "held-out check (calibrate), with the interval width at each split (offline)")
@@ -4209,11 +4591,11 @@ COMMANDS = {
     "stop": cmd_stop, "close-env": cmd_close_env, "status": cmd_status, "report": cmd_report,
     "chat": cmd_chat, "interview": cmd_interview, "profiles": cmd_profiles, "list": cmd_list,
     "export": cmd_export, "live": cmd_live, "survey": cmd_survey, "feedtest": cmd_feedtest,
-    "panel": cmd_panel, "ads-import": cmd_ads_import, "actuals-import": cmd_actuals_import,
+    "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart,
-    "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
     "geo-audit": cmd_gtm, "voc-grounding": cmd_gtm, "dark-social": cmd_gtm, "search": cmd_search,
@@ -4228,7 +4610,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
-        offline = offline_export or offline_live or offline_search or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "scorecard", "triage", "brain-response", "library", "norms", "bass") or \
+        offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

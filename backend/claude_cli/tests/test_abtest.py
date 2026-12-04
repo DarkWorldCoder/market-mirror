@@ -739,13 +739,13 @@ class GroupSequentialSpeed(unittest.TestCase):
         # uneven fractions and an unusual alpha miss the boundary cache, as a fresh API request would
         fr = (0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.85, 1.0)
         for spending in ("obf", "pocock", "ld-obf"):
-            t0 = time.perf_counter()
+            t0 = time.process_time()   # CPU time: steady when the machine is busy
             d = ab.gs_boundaries(10, 0.0493, spending, fr)
-            self.assertLess(time.perf_counter() - t0, 2.0, spending)
+            self.assertLess(time.process_time() - t0, 2.0, spending)
             self.assertAlmostEqual(d["boundaries"][-1]["alpha_spent"], 0.0493, places=5)
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         ab.plan(0.03, mde_rel=0.1, looks=10, spending="pocock", fractions=fr, alpha=0.0487)
-        self.assertLess(time.perf_counter() - t0, 2.0)
+        self.assertLess(time.process_time() - t0, 2.0)
 
     def test_more_than_ten_looks_are_refused_on_every_path(self):
         self.assertEqual(ab.MAX_LOOKS, 10)
