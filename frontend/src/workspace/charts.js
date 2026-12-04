@@ -58,9 +58,13 @@ function base(p) {
   }
 }
 
-/** Would-convert split (yes / maybe / no) per segment, best first, with the shrunk "yes" when the run has it. */
+/** Chart height for a horizontal bar chart with `rows` categories: every row keeps a readable band. */
+export const barsHeight = (rows, { min = 260, per = 28, extra = 60 } = {}) => Math.max(min, extra + per * Math.max(0, Number(rows) || 0))
+
+/** Would-convert split (yes / maybe / no) per segment, with the shrunk "yes" when the run has it. Every saved
+ *  segment is drawn; size the chart with barsHeight(rows). */
 export function segmentsOption(mk) {
-  const rows = (mk?.by_segment || []).filter((r) => num(r.convert_yes) !== null).slice(0, 12)
+  const rows = (mk?.by_segment || []).filter((r) => num(r.convert_yes) !== null)
   if (rows.length < 2) return null
   const p = palette()
   const cats = rows.map((r) => short(r.key)).reverse()
@@ -129,16 +133,33 @@ export function creativesOption(feed) {
   }
 }
 
-/** Purchase intent on the 1-5 scale from free-text answers (SSR), as a distribution. */
-export function intentOption(mk) {
+const intentShares = (mk) => {
+  const pmf = mk?.overall?.ssr?.purchase?.pmf
+  return Array.isArray(pmf) && pmf.length === 5 ? pmf.map((v) => Math.round(v * 1000) / 10) : null
+}
+
+/**
+ * One y-axis top for purchase intent charts shown side by side (Compare), so equal bars mean equal shares: the
+ * largest share across the runs, rounded up to the next 10%. Null when no run has the 1-5 distribution.
+ */
+export function sharedIntentMax(mks) {
+  const values = (mks || []).flatMap((mk) => intentShares(mk) || [])
+  if (!values.length) return null
+  return Math.min(100, Math.max(10, Math.ceil(Math.max(...values) / 10) * 10))
+}
+
+/** Purchase intent on the 1-5 scale from free-text answers (SSR), as a distribution. `max` fixes the y-axis top
+ *  (see sharedIntentMax). Every scale label is drawn and long ones wrap, so none drops out on a narrow chart. */
+export function intentOption(mk, { max = null } = {}) {
   const pmf = mk?.overall?.ssr?.purchase?.pmf
   const p = palette()
   if (Array.isArray(pmf) && pmf.length === 5) {
     const labels = ['Definitely not', 'Probably not', 'Maybe', 'Probably', 'Definitely']
     return {
       ...base(p),
-      xAxis: { type: 'category', data: labels, axisLabel: { color: p.muted, fontSize: 11 } },
-      yAxis: { type: 'value', axisLabel: { formatter: '{value}%', color: p.muted, hideOverlap: true }, splitNumber: 4, splitLine: { lineStyle: { color: p.line } } },
+      grid: { left: 8, right: 16, top: 30, bottom: 8, containLabel: true },
+      xAxis: { type: 'category', data: labels, axisLabel: { color: p.muted, fontSize: 11, interval: 0, width: 58, overflow: 'break', lineHeight: 14 } },
+      yAxis: { type: 'value', ...(num(max) ? { max, min: 0 } : {}), axisLabel: { formatter: '{value}%', color: p.muted, hideOverlap: true }, splitNumber: 4, splitLine: { lineStyle: { color: p.line } } },
       tooltip: { trigger: 'axis', valueFormatter: (v) => `${v}% of people (simulated)`, confine: true },
       series: [{
         type: 'bar',
@@ -162,11 +183,27 @@ export function intentOption(mk) {
   }
 }
 
+/**
+ * People per country (or segment), largest first. Past `top` places the rest are summed into one "Other (N places)"
+ * row, so the bars still add up to everyone. People with no saved value are counted as "Not saved".
+ */
+export function peopleRows(index, key = 'country', top = 10) {
+  const counts = {}
+  for (const r of index || []) {
+    if ((r?.kind || 'persona') !== 'persona') continue
+    const k = String(r[key] ?? '').trim() || 'Not saved'
+    counts[k] = (counts[k] || 0) + 1
+  }
+  const all = Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  if (all.length <= top + 1) return all
+  const rest = all.slice(top)
+  const noun = key === 'country' ? (rest.length === 1 ? 'country' : 'countries') : rest.length === 1 ? 'group' : 'groups'
+  return [...all.slice(0, top), [`Other (${rest.length} ${noun})`, rest.reduce((n, [, v]) => n + v, 0)]]
+}
+
 /** People by country (or segment), for "who did we simulate". */
 export function peopleOption(index, key = 'country') {
-  const counts = {}
-  for (const r of index || []) if (r[key] && (r.kind || 'persona') === 'persona') counts[r[key]] = (counts[r[key]] || 0) + 1
-  const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 10)
+  const rows = peopleRows(index, key)
   if (!rows.length) return null
   const p = palette()
   return {
