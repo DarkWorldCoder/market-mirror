@@ -109,15 +109,19 @@ export function runCardStats(detail, { index } = {}) {
   const audience = runAudience({ summary, people: detail?.people, index })
   const segments = Array.isArray(mk.by_segment) ? mk.by_segment.filter((s) => s && s.key != null).length : null
   const answered = Number.isInteger(overall.n) ? overall.n : audience.people
+  // each number also carries `tick`, the same value as a number for a counting tile (fx StatTile / NumberTicker)
   const numbers = []
   const who = audienceNumber(audience)
-  if (who) numbers.push(who)
-  if (segments) numbers.push({ key: 'segments', value: String(segments), label: plural(segments, { one: 'segment', other: 'segments' }) })
+  if (who) numbers.push({ ...who, tick: { value: who.key === 'people' ? audience.people : who.key === 'accounts' ? audience.accounts : audience.agents } })
+  if (segments) numbers.push({ key: 'segments', value: String(segments), label: plural(segments, { one: 'segment', other: 'segments' }), tick: { value: segments } })
   for (const [key, label] of [['convert_yes', 'would buy'], ['convert_maybe', 'maybe'], ['convert_no', 'would not']]) {
     const v = num(overall[key])
     if (v == null) continue
     const small = sampleCount(v, answered)
-    numbers.push(small ? { key, value: small.text, label, note: small.pct } : { key, value: pct(v), label })
+    const rounded = Math.round(v * 10) / 10
+    numbers.push(small
+      ? { key, value: small.text, label, note: small.pct, tick: { value: small.count, suffix: ` of ${small.n}` } }
+      : { key, value: pct(v), label, tick: { value: rounded, format: 'percent', decimals: Number.isInteger(rounded) ? 0 : 1 } })
   }
   const heading = runHeading(detail)
   return {
