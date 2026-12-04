@@ -120,6 +120,11 @@ defineExpose({ setValue, focus })
   .library-connector-action>span { display: none; }
 }
 @media (max-width: 360px) { .library-composer .an-model-trigger { max-width: 125px; padding-inline: 6px; } }
+/* Touch screens: every composer control is at least 44 px (#564). */
+@media (pointer: coarse) {
+  .library-composer button, .library-composer .library-add-trigger { min-width: 44px; min-height: 44px; }
+  .ws .direct-chat .direct-composer-options > button { height: auto !important; min-height: 44px !important; }
+}
 @media (prefers-reduced-motion: reduce) { .library-composer *, .library-composer *::before, .library-composer *::after { animation: none !important; transition: none !important; } }
 /* Keep the registry model picker outside the composer clipping edge. */
 .ws .direct-composer-wrap { overflow: visible; }
