@@ -10,8 +10,9 @@
       <p v-if="problem === 'missing'">No saved run is called <code>{{ name }}</code>. It may have been moved, renamed or deleted.</p>
       <p v-else>The local MarketMirror service did not answer. {{ error }}</p>
       <div class="run-empty-actions">
-        <Button v-if="problem !== 'missing'" size="sm" @click="load()"><RotateCw aria-hidden="true" />Try again</Button>
-        <Button as-child size="sm" :variant="problem === 'missing' ? 'default' : 'outline'"><RouterLink to="/workspace/reports">Go to Reports</RouterLink></Button>
+        <!-- outline buttons: the default (filled) variant's text colour is not settled across the themes yet (WP1) -->
+        <Button v-if="problem !== 'missing'" variant="outline" size="sm" @click="load()"><RotateCw aria-hidden="true" />Try again</Button>
+        <Button as-child variant="outline" size="sm"><RouterLink to="/workspace/reports" class="run-empty-link">Go to Reports</RouterLink></Button>
       </div>
     </section>
 
@@ -591,6 +592,8 @@ async function openDashboard() {
 .run-empty p { margin: 0; font-size: 14px; line-height: 1.6; }
 .run-empty code { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
 .run-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.run-empty-actions > * { color: var(--text); text-decoration: none; }
+.run-empty-actions :deep(svg) { color: var(--muted); }
 
 .run-head { flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; padding: 20px var(--run-pad) 0; min-width: 0; }
 .run-head-text { min-width: 0; flex: 1 1 auto; }

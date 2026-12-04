@@ -242,7 +242,10 @@ async function loadResults() {
 // the card header already shows the verdict, people, would buy and maybe; the Results tab keeps the rest
 function withoutHeaderCards(report) {
   if (!report?.cards) return report
-  return { ...report, cards: report.cards.filter((c) => !/^(decision|simulated people|people|would buy|maybe|would not|agents in the social run)$/i.test(String(c.label || '').trim())) }
+  // nothing left once the header numbers are taken out (a seed-only run): show the empty note instead
+  const rest = report.cards.filter((c) => !/^(decision|simulated people|people|would buy|maybe|would not|agents in the social run)$/i.test(String(c.label || '').trim()))
+  if (!rest.length && !(report.sections || []).length) return null
+  return { ...report, cards: rest }
 }
 // one read per saved file, shared by the tabs that need it
 const reads = new Map()
