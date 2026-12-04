@@ -4,7 +4,7 @@
     <div ref="el" class="rwm-canvas" :style="{ height: height + 'px' }" role="region" :aria-label="label" tabindex="0"></div>
     <div v-if="$slots.overlay" class="rwm-overlay"><slot name="overlay" /></div>
     <div v-if="$slots.corner" class="rwm-corner"><slot name="corner" /></div>
-    <div v-if="!failed" class="rwm-ctrls" role="toolbar" aria-label="Map controls" aria-orientation="vertical">
+    <div v-if="!failed" class="rwm-ctrls" :class="{ 'menu-open': menuOpen }" role="toolbar" aria-label="Map controls" aria-orientation="vertical">
       <div class="rwm-ctrl-group">
         <button type="button" aria-label="Zoom in" title="Zoom in" @click="map?.zoomIn()"><Plus :size="16" aria-hidden="true" /></button>
         <button type="button" aria-label="Zoom out" title="Zoom out" @click="map?.zoomOut()"><Minus :size="16" aria-hidden="true" /></button>
@@ -447,6 +447,8 @@ onBeforeUnmount(() => {
 .rwm.compact .rwm-corner { bottom: 10px; }
 .rwm-ctrls { position: absolute; right: 10px; bottom: 40px; z-index: 3; display: grid; gap: 8px; justify-items: end; }
 .rwm.compact .rwm-ctrls { gap: 6px; }
+/* the open menu draws above the search and person card */
+.rwm-ctrls.menu-open { z-index: 6; }
 .rwm.compact :deep(.maplibregl-ctrl-scale) { display: none; }
 .rwm-ctrl-group { display: grid; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.14); }
 .rwm-ctrl-group button + button { border-top: 1px solid var(--line); }
