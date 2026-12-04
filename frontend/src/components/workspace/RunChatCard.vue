@@ -108,7 +108,7 @@
   </section>
 </template>
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import { Download, Ellipsis, ExternalLink, FileChartColumn, GitCompare, Link2, MessageCircleQuestion, UsersRound } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
@@ -120,14 +120,20 @@ import { presentReport } from '../../workspace/reportPresentation.js'
 import { decisionText, decisionTone } from '../../workspace/compareRuns.js'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { cardTabs, compareChoices, fullPageTab, hasFeed, loadProblem, moveTab, queryForTab, reportDownloadFile, resultsFile, runCardStats, savedStatus, tabForView } from '../../workspace/runCard.js'
-const RunAudienceCard = defineAsyncComponent(() => import('./RunAudienceCard.vue'))
-const PeopleExplorer = defineAsyncComponent(() => import('./PeopleExplorer.vue'))
-const SocialFeedPlatform = defineAsyncComponent(() => import('./SocialFeedPlatform.vue'))
-const ReportBrowser = defineAsyncComponent(() => import('./ReportBrowser.vue'))
-const LandingAnalysis = defineAsyncComponent(() => import('./LandingAnalysis.vue'))
-const BuyerResponses = defineAsyncComponent(() => import('./BuyerResponses.vue'))
-const RunActivity = defineAsyncComponent(() => import('./RunActivity.vue'))
-const BrainResponseSection = defineAsyncComponent(() => import('./BrainResponseSection.vue'))
+// each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
+const lazy = (loader, label) => defineAsyncComponent({
+  loader, delay: 120,
+  loadingComponent: { render: () => h(LoadingSkeleton, { lines: 4, label }) },
+  errorComponent: { render: () => h('p', { class: 'ws-empty', role: 'alert' }, 'This view could not load. Reload the page to try again.') }
+})
+const RunAudienceCard = lazy(() => import('./RunAudienceCard.vue'), 'Loading the audience')
+const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the simulated people')
+const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
+const ReportBrowser = lazy(() => import('./ReportBrowser.vue'), 'Loading the saved reports')
+const LandingAnalysis = lazy(() => import('./LandingAnalysis.vue'), 'Loading the landing page analysis')
+const BuyerResponses = lazy(() => import('./BuyerResponses.vue'), 'Loading what the buyers said')
+const RunActivity = lazy(() => import('./RunActivity.vue'), 'Loading the recorded activity')
+const BrainResponseSection = lazy(() => import('./BrainResponseSection.vue'), 'Loading the brain response')
 
 const copiedLink = ref(false)
 const inWorkspace = ref(null)

@@ -171,7 +171,7 @@
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ChevronRight, CloudOff, Download, FileQuestion, Globe2, LayoutDashboard, Map as MapIcon, RotateCw, TriangleAlert } from 'lucide-vue-next'
 import { Button } from '../ui/button'
@@ -184,13 +184,19 @@ import LandingAnalysis from './LandingAnalysis.vue'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { funnelRows, pricingText, reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { hasFeed, loadProblem, queryForTab, reportDownloadFile, runCardStats, runHeading, savedStatus } from '../../workspace/runCard.js'
-const PersonaScene = defineAsyncComponent(() => import('./PersonaScene.vue'))
-const WorldFlowMap = defineAsyncComponent(() => import('./WorldFlowMap.vue'))
-const BuyerResponses = defineAsyncComponent(() => import('./BuyerResponses.vue'))
-const RunActivity = defineAsyncComponent(() => import('./RunActivity.vue'))
-const AudiencePersonCard = defineAsyncComponent(() => import('./AudiencePersonCard.vue'))
-const PeopleExplorer = defineAsyncComponent(() => import('./PeopleExplorer.vue'))
-const SocialFeedPlatform = defineAsyncComponent(() => import('./SocialFeedPlatform.vue'))
+// each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
+const lazy = (loader, label) => defineAsyncComponent({
+  loader, delay: 120,
+  loadingComponent: { render: () => h(LoadingSkeleton, { lines: 5, label }) },
+  errorComponent: { render: () => h('p', { class: 'ws-empty', role: 'alert' }, 'This view could not load. Reload the page to try again.') }
+})
+const PersonaScene = lazy(() => import('./PersonaScene.vue'), 'Loading the 3D audience')
+const WorldFlowMap = lazy(() => import('./WorldFlowMap.vue'), 'Loading the world map')
+const BuyerResponses = lazy(() => import('./BuyerResponses.vue'), 'Loading what the buyers said')
+const RunActivity = lazy(() => import('./RunActivity.vue'), 'Loading the recorded activity')
+const AudiencePersonCard = lazy(() => import('./AudiencePersonCard.vue'), 'Loading the person')
+const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the simulated people')
+const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
 import {
   barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
