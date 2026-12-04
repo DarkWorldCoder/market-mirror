@@ -98,7 +98,7 @@ const cardProps = computed(() => {
   const id = selectedId.value, person = selectedPerson.value
   const answer = (survey.value?.responses || []).find(r => String(r.agent_id) === id)?.answer || null
   return {
-    person, answer, names: names.value,
+    person, answer, names: names.value, run: props.name,
     askTo: person && (person.kind || 'persona') === 'persona' ? { path: `/workspace/runs/${props.name}`, query: { ask: String(person.agent_id) } } : null,
     color: segmentPalette(segments.value).colorOf(person?.segment || 'Unspecified segment'),
     stats: activity.value.find(r => String(r.agent_id) === id) || null,
