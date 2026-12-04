@@ -11,7 +11,7 @@
       <ul v-if="recent.length" class="ovi-trust-runs" aria-label="Evidence grade per run">
         <li v-for="row in recent" :key="row.run">
           <span class="ovi-grade" :class="`g${row.grade || 'none'}`" :aria-label="row.grade ? `Grade ${row.grade}` : 'Not graded'">{{ row.grade || '–' }}</span>
-          <RouterLink :to="`/workspace/runs/${encodeURIComponent(row.run)}`">{{ row.title || row.run }}</RouterLink>
+          <RouterLink :to="`/workspace/runs/${encodeURIComponent(row.run)}`" :title="row.title || row.run">{{ row.title || row.run }}</RouterLink>
           <span v-if="row.calibrated" class="ovi-tag ok">Checked with {{ row.n_real ? `${row.n_real} real answers` : 'real answers' }}</span>
           <details v-if="row.reasons?.length" class="ovi-trust-why">
             <summary>Why grade {{ row.grade || '–' }}</summary>
@@ -27,7 +27,7 @@
           <ul class="ovi-ledger-list" aria-label="Locked forecasts, newest first">
             <li v-for="e in forecasts.entries.slice(0, 6)" :key="e.id" :class="e.outcome">
               <component :is="icon(e.outcome)" :size="15" aria-hidden="true" />
-              <span><RouterLink :to="`/workspace/runs/${encodeURIComponent(e.run)}`">{{ runTitle(e.run) }}</RouterLink><small>{{ summary(e) }}</small></span>
+              <span><RouterLink :to="`/workspace/runs/${encodeURIComponent(e.run)}`" :title="runTitle(e.run)">{{ runTitle(e.run) }}</RouterLink><small>{{ summary(e) }}</small></span>
               <span class="ovi-ledger-outcome">{{ outcomeText(e.outcome) }}<template v-if="e.scored && e.total"> ({{ e.hits }}/{{ e.total }})</template></span>
             </li>
           </ul>
@@ -58,3 +58,9 @@ function summary(e) {
   return [parts.filter(Boolean).join(', '), when].filter(Boolean).join(' · ')
 }
 </script>
+
+<style scoped>
+.ovi-grades li.none { opacity: 1; }
+.ovi-grades li.none strong, .ovi-grades li.none span { color: var(--muted); }
+.ovi-tag.ok { color: color-mix(in srgb, var(--yes) 60%, var(--text)); }
+</style>

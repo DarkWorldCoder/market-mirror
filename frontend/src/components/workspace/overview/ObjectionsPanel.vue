@@ -5,7 +5,7 @@
     <template v-else>
       <ol class="ovi-bars" :aria-label="`Top ${rows.length} objections across runs`">
         <li v-for="(row, i) in rows" :key="row.label">
-          <div class="ovi-bar-top"><strong>{{ row.label }}</strong><span>{{ row.runs }} {{ plural(row.runs, { one: 'run', other: 'runs' }) }} · {{ number(row.people) }} {{ plural(row.people, { one: 'person', other: 'people' }) }}</span></div>
+          <div class="ovi-bar-top"><strong :title="row.label">{{ row.label }}</strong><span>{{ row.runs }} {{ plural(row.runs, { one: 'run', other: 'runs' }) }} · {{ number(row.people) }} {{ plural(row.people, { one: 'person', other: 'people' }) }}</span></div>
           <div class="ovi-bar" aria-hidden="true"><span :style="{ width: widths[i] + '%' }"></span></div>
         </li>
       </ol>
