@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import run_index_tools  # [run-index]
 from . import tools as T
 
 REPO = Path(__file__).resolve().parents[4]
@@ -114,6 +115,8 @@ class Executor:
                 raise ValueError("Choose a page address you gave in this chat.")
             from ..workspace_browser import observe
             return observe({"url": args["url"]})
+        if name in run_index_tools.TOOLS:            # [run-index] free reads of the run's local index
+            return run_index_tools.execute(name, args)
         if name not in T.MCP_TOOLS:
             raise ValueError(f"unknown tool {name}")
         try:
