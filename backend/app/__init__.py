@@ -130,6 +130,8 @@ def create_app(config_class=Config):
     app.register_blueprint(jobs_bp)
     from .api.abtest import abtest_bp
     app.register_blueprint(abtest_bp)
+    from .api.advisor import advisor_bp            # [advisor]
+    app.register_blueprint(advisor_bp)
 
     # Team mode fails at start, not at the first sign-in, when its password hasher or database is missing.
     from . import auth

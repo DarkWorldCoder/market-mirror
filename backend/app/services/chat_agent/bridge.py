@@ -164,6 +164,17 @@ class Executor:
             out[tool["name"]] = {"description": description[:1800], "parameters": tool["inputSchema"]}
         return out
 
+    def advice_chips(self, run: str) -> List[Dict[str, Any]]:
+        """[advisor] 2-3 follow-up chips for a run, from its saved files (free, no model call). Never fails a turn."""
+        try:
+            from ...api import runs
+            from .. import advisor
+            path = runs._run_dir(run)
+            return advisor.advise(str(path.parent), path.name, scope="run", allowed=T.refusal,
+                                  with_track_record=False).get("chips") or []
+        except Exception:  # noqa: BLE001 - chips are a convenience
+            return []
+
     def job_status(self, job_id: str) -> Dict[str, Any]:
         return self.m.job_status(job_id, tail=15)
 

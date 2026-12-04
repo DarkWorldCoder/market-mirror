@@ -1124,6 +1124,21 @@ TOOLS = [
          "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
          "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
          "required": ["run"]}},
+    {"name": "advise", "description": (
+        "Advice from saved files, no model call (free). For one run (`run`, default the newest): what worked "
+        "(strongest message, creative, audience, price, each with its margin), what did not (weakest ones, top "
+        "objections, where people dropped off), one best next step and why, 3-5 ranked ideas each with its cost class "
+        "(free, or spend with a rough estimate) and the tool that does it, what to check with real people "
+        "(real_check.md and the triage plan) and how far to trust it (evidence grade, answer flags, fit-check "
+        "warnings). scope=workspace: which audiences and messages keep leading or trailing across every run, "
+        "objections that keep coming back, the simulated-vs-real track record and win rates, with misses kept and "
+        "'too few to judge' under 5. Writes nothing. explain=true adds a plain-words explanation: one model call, "
+        "only after the user approves the spend. Report the numbers as directions with their margins."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs (default: the newest run)"},
+         "scope": {"type": "string", "enum": ["auto", "run", "workspace"],
+                   "description": "run: one run; workspace: across every run (auto: the run when one is given)"},
+         "explain": {"type": "boolean", "description": "add a plain-words explanation (one model call; off by default)"}}}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -2063,6 +2078,20 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             if not str(a.get("q") or "").strip():
                 return {"error": "search needs q: the words to find"}
             args += ["--q", str(a["q"])[:300]]
+        return _cli_result(sh(args, timeout=300))
+    if name == "advise":
+        scope = a.get("scope") or "auto"
+        if scope not in ("auto", "run", "workspace"):
+            return {"error": "scope must be auto, run or workspace"}
+        runs = os.path.realpath(_runs_root())
+        args = ["cli", "advise", "--runs", runs, "--scope", scope]
+        if a.get("run"):
+            try:
+                args += ["--run-dir", _contained_run(a["run"])]
+            except ValueError as e:
+                return {"error": str(e)}
+        if a.get("explain"):
+            args += ["--explain", "--approve-spend"]     # the chat and outside agents ask the user before this
         return _cli_result(sh(args, timeout=300))
     if name == "triage":
         try:
