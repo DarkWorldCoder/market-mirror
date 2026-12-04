@@ -23,7 +23,7 @@
         <div class="run-head-text">
           <h1 :title="heading.title">{{ heading.title }}</h1>
           <p class="run-meta">
-            <span v-if="decision" class="run-verdict"><span class="sr-only">Verdict: </span><VerdictBadge :decision="decision" :label="decisionText(decision)" size="sm" simulated /></span>
+            <span v-if="decision" class="run-verdict"><span class="sr-only">Verdict: </span><VerdictBadge :decision="decision" :label="decisionText(decision)" size="sm" /></span>
             <span v-else class="dw-decision">No verdict saved</span>
             <span class="run-meta-item">Run <code :title="`Run folder: ${name}`">{{ name }}</code></span>
             <span v-if="savedText" class="run-meta-item">{{ savedText }}</span>
@@ -52,7 +52,7 @@
           <p v-if="detail.summary?.decision?.summary" class="run-summary">{{ detail.summary.decision.summary }}</p>
           <ul v-if="kpis.length" class="run-kpis" aria-label="Key numbers, simulated">
             <li v-for="k in kpis" :key="k.key">
-              <StatTile :label="k.label" :value="k.tick?.value ?? null" :format="k.tick?.format || 'decimal'" :decimals="k.tick?.decimals || 0" :suffix="k.tick?.suffix || ''" :caption="k.note || ''" simulated compact />
+              <StatTile :label="k.label" :value="k.tick?.value ?? null" :format="k.tick?.format || 'decimal'" :decimals="k.tick?.decimals || 0" :suffix="k.tick?.suffix || ''" :caption="k.note || ''" compact />
             </li>
           </ul>
 
@@ -83,7 +83,7 @@
           <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary><ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" />Ask about this experiment</summary>
           <div class="ws-chat" aria-live="polite">
             <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
-              <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
+              <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}</small>{{ m.text }}
               <ol v-if="m.transcript" class="ws-run-transcript">
                 <li v-for="(t, j) in m.transcript" :key="j" :class="{ mod: t.speaker === 'Moderator' }"><b>{{ t.speaker }}</b><small v-if="t.segment"> · {{ t.segment }}</small>: {{ t.text }}</li>
               </ol>

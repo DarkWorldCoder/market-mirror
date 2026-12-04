@@ -15,7 +15,7 @@
     </div>
 
     <div v-if="!isReports && (pending || runs.length)" class="overview-stats" role="group" aria-label="Workspace totals" :aria-busy="pending">
-      <StatTile v-for="stat in stats" :key="stat.label" :label="stat.label" :icon="stat.icon" :value="stat.value" :caption="stat.note" :simulated="stat.simulated" :loading="pending" />
+      <StatTile v-for="stat in stats" :key="stat.label" :label="stat.label" :icon="stat.icon" :value="stat.value" :caption="stat.note" :loading="pending" />
       <p v-if="pending" class="sr-only" role="status">Loading workspace totals</p>
     </div>
 
@@ -31,7 +31,7 @@
     <div v-if="!isReports && runs.length" class="overview-insights">
       <section class="ovi-panel overview-next" aria-labelledby="latest-heading">
         <div class="ovi-head"><div><h2 id="latest-heading"><CircleCheck :size="16" aria-hidden="true" />{{ latestDecision ? 'Latest saved decision' : 'Continue your latest experiment' }}</h2><p>Saved {{ date(featuredRun) }}</p></div></div>
-        <span v-if="latestDecision" class="overview-decision"><span class="sr-only">Verdict: </span><VerdictBadge :decision="normalizedDecision(latestDecision.decision)" :label="decisionLabel(latestDecision.decision)" highlight simulated /></span>
+        <span v-if="latestDecision" class="overview-decision"><span class="sr-only">Verdict: </span><VerdictBadge :decision="normalizedDecision(latestDecision.decision)" :label="decisionLabel(latestDecision.decision)" highlight /></span>
         <h3 :title="featuredTitle">{{ featuredTitle }}</h3>
         <p v-if="featuredRun.summary" class="overview-next-summary">{{ featuredRun.summary }}</p>
         <div class="overview-result-actions">
@@ -200,7 +200,7 @@ const decided = computed(() => {
 })
 const stats = computed(() => [
   { label: 'Saved runs', icon: FolderOpen, value: props.runs.length, note: '' },
-  { label: 'Participants', icon: UsersRound, value: knownPeople.value.length ? totalPeople.value : null, simulated: true, note: knownPeople.value.length ? `Across ${knownPeople.value.length} ${plural(knownPeople.value.length, { one: 'run', other: 'runs' })} (may overlap)` : 'No run recorded its people' },
+  { label: 'Participants', icon: UsersRound, value: knownPeople.value.length ? totalPeople.value : null, note: knownPeople.value.length ? `Across ${knownPeople.value.length} ${plural(knownPeople.value.length, { one: 'run', other: 'runs' })} (may overlap)` : 'No run recorded its people' },
   { label: 'Reached a decision', icon: CircleCheck, value: decided.value.count, note: decided.value.line || 'No run has a recorded decision yet' },
   { label: 'Projects', icon: FolderPlus, value: props.projects.length, note: '' }
 ])

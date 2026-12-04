@@ -8,12 +8,12 @@
           <span class="rcc-kicker"><FileChartColumn :size="13" aria-hidden="true" />Saved run<template v-if="stats.folder && stats.folder !== stats.title"> · <code>{{ stats.folder }}</code></template><template v-if="status.label"> · {{ status.label }}</template></span>
           <h3 :title="stats.title || name">{{ stats.title || name }}</h3>
         </div>
-        <span v-if="stats.decision" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Verdict: </span><VerdictBadge :decision="stats.decision" :label="stats.decisionLabel" size="sm" simulated /></span>
+        <span v-if="stats.decision" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Verdict: </span><VerdictBadge :decision="stats.decision" :label="stats.decisionLabel" size="sm" /></span>
         <span v-else class="dw-decision rcc-verdict">No verdict saved</span>
       </header>
       <p v-if="stats.summary" class="rcc-summary">{{ stats.summary }}</p>
       <ul v-if="stats.numbers.length" class="rcc-numbers" aria-label="Key numbers, simulated">
-        <li v-for="n in stats.numbers" :key="n.key"><b>{{ n.value }}</b><span>{{ n.label }}</span><small>{{ n.note ? `${n.note} · ` : '' }}simulated</small></li>
+        <li v-for="n in stats.numbers" :key="n.key"><b>{{ n.value }}</b><span>{{ n.label }}</span><small v-if="n.note">{{ n.note }}</small></li>
       </ul>
 
       <p v-if="error" class="rcc-error rcc-inline-error" role="alert">{{ error }}</p>
@@ -28,7 +28,7 @@
             <LoadingSkeleton v-if="results.loading" variant="cards" :lines="4" label="Loading the results" />
             <p v-else-if="results.error" class="rcc-error" role="alert">{{ results.error }} <button type="button" class="rcc-link" @click="loadResults">Try again</button></p>
             <ReadableReport v-else-if="results.report" :report="results.report" />
-            <p v-else class="rcc-empty">No plain-language results in this run yet.</p>
+            <p v-else class="rcc-empty">No plain-language results in this run yet. Browse the saved reports below.</p>
             <div v-if="detail.files?.length" class="rcc-more">
               <button type="button" class="rcc-link" :aria-expanded="allReports" @click="allReports = !allReports">{{ allReports ? 'Hide saved reports' : `Browse all ${detail.files.length} saved reports` }}</button>
             </div>

@@ -6,7 +6,7 @@
       </div>
       <ul class="br-legend">
         <li v-for="v in verdictKeys" :key="v"><span :class="['br-dot', v]" aria-hidden="true"></span>{{ verdictLabel[v] }} <b>{{ summary.verdicts[v] }}</b> <small>{{ pct(summary.verdicts[v]) }}%</small></li>
-        <li class="br-sim">of {{ summary.asked.toLocaleString() }} survey answers · simulated</li>
+        <li class="br-sim">of {{ summary.asked.toLocaleString() }} survey answers</li>
       </ul>
     </div>
 

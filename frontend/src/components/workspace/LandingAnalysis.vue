@@ -2,7 +2,7 @@
   <section class="la" :class="{ compact }" :aria-labelledby="`${uid}-title`">
     <header class="la-head">
       <component :is="h" :id="`${uid}-title`" class="la-title"><PanelTop :size="16" aria-hidden="true" />Landing page analysis</component>
-      <span class="la-head-end"><span class="la-sim">Simulated</span><InfoHint v-if="a.hasData" label="About this analysis">{{ lede }}</InfoHint></span>
+      <span class="la-head-end"><InfoHint v-if="a.hasData" label="About this analysis">{{ lede }}</InfoHint></span>
     </header>
 
     <LoadingSkeleton v-if="loading" :lines="4" label="Loading the landing page results" />
@@ -112,7 +112,7 @@
             <p v-if="f.estimate" class="la-est" :class="f.good === true ? 'good' : f.good === false ? 'bad' : ''">
               <TrendingUp v-if="f.estimate.direction === 'up'" :size="14" aria-hidden="true" />
               <TrendingDown v-else-if="f.estimate.direction === 'down'" :size="14" aria-hidden="true" />
-              <span>Expected: {{ f.estimate.text }}<template v-if="f.good === true"> (better)</template><template v-else-if="f.good === false"> (worse)</template> · simulated estimate</span>
+              <span>Expected: {{ f.estimate.text }}<template v-if="f.good === true"> (better)</template><template v-else-if="f.good === false"> (worse)</template></span>
             </p>
             <p v-else class="la-est">No size estimate saved for this one.</p>
             <ul class="la-evidence">

@@ -1,6 +1,6 @@
 <template>
   <div class="rr">
-    <p class="rr-intro"><span class="rr-sim">Simulated</span>{{ report.intro }}</p>
+    <p class="rr-intro">{{ report.intro }}</p>
     <div v-if="report.cards.length" class="rr-cards" role="list" aria-label="Key numbers">
       <article v-for="c in report.cards" :key="c.label" role="listitem">
         <span>{{ c.label }}</span><strong :title="c.value">{{ c.value }}</strong><small v-if="c.note">{{ c.note }}</small>

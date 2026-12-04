@@ -28,14 +28,14 @@
       <Button variant="outline" size="sm" @click="reload"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
     </div>
     <template v-else-if="A && B">
-      <p v-if="verdict" class="compare-verdict"><Scale :size="15" aria-hidden="true" /><span>{{ verdict }} <small>Simulated</small></span><InfoHint v-if="gapNote" label="How big the gap is">{{ gapNote }}</InfoHint></p>
+      <p v-if="verdict" class="compare-verdict"><Scale :size="15" aria-hidden="true" /><span>{{ verdict }}</span><InfoHint v-if="gapNote" label="How big the gap is">{{ gapNote }}</InfoHint></p>
       <div class="compare-table-wrap">
         <table class="compare-table">
           <caption class="sr-only">Every measure for both runs, simulated</caption>
           <colgroup><col class="compare-col-measure" /><col /><col /></colgroup>
           <thead>
             <tr>
-              <th scope="col">Measure <small>all simulated</small></th>
+              <th scope="col">Measure</th>
               <th v-for="(r, i) in [A, B]" :key="i" scope="col">
                 <RouterLink :to="runLink(r.name)" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
               </th>
@@ -57,7 +57,7 @@
       </div>
       <div class="compare-charts">
         <figure v-for="(r, i) in [A, B]" :key="i" class="compare-chart">
-          <figcaption :title="r.title"><span>{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 36) }}: purchase intent</span><small>simulated</small></figcaption>
+          <figcaption :title="r.title"><span>{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 36) }}: purchase intent</span></figcaption>
           <EChart v-if="intentCharts[i]" :option="intentCharts[i]" :height="230" :label="`Purchase intent for ${r.title}, simulated`" :theme="theme" />
           <p v-else class="compare-empty">No buyer survey in this run.</p>
         </figure>

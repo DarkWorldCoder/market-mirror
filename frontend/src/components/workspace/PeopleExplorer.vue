@@ -49,7 +49,7 @@
       </div>
 
       <section v-if="filtered.length" class="pe-summary" :aria-label="`Summary of the ${filtered.length} people shown, simulated`">
-        <p class="pe-summary-head">For the people shown <span class="pe-sim">Simulated</span></p>
+        <p class="pe-summary-head">For the people shown</p>
         <dl>
           <div><dt>People shown</dt><dd><b>{{ fmt(summary.people) }}</b></dd></div>
           <div>
@@ -83,7 +83,7 @@
                 <span v-if="r.occupation" class="pe-occ" :title="r.occupation">{{ r.occupation }}</span>
               </span>
             </span>
-            <span class="pe-verdict" :class="r.verdict">{{ VERDICT_LABEL[r.verdict] }}<small>simulated</small></span>
+            <span class="pe-verdict" :class="r.verdict">{{ VERDICT_LABEL[r.verdict] }}</span>
             <span v-if="r.why" :id="`${uid}-why-${r.id}`" class="pe-why"><span class="pe-why-src">{{ r.whySource }}:</span> {{ r.why }}</span>
             <span v-else :id="`${uid}-why-${r.id}`" class="pe-why pe-muted">No answer saved.</span>
           </button>

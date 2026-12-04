@@ -1,7 +1,7 @@
 <template>
   <section class="ra" aria-label="What happened during the run">
     <div v-if="byRound.rounds.length" class="ra-card">
-      <div class="ra-title-row"><h3>What people did in each social round <small>{{ roundLine }} · simulated</small></h3><InfoHint :theme="theme" label="What counts as an action">"Only read" means the person scrolled that round without posting, replying or liking. It is not counted as an action.</InfoHint></div>
+      <div class="ra-title-row"><h3>What people did in each social round <small>{{ roundLine }}</small></h3><InfoHint :theme="theme" label="What counts as an action">"Only read" means the person scrolled that round without posting, replying or liking. It is not counted as an action.</InfoHint></div>
       <EChart :option="roundChart" :height="240" :theme="theme" :label="roundLabel" />
     </div>
 
