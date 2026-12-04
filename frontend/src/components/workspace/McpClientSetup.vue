@@ -13,15 +13,15 @@
       <Button variant="outline" size="sm" @click="load">Try again</Button>
     </div>
     <template v-else>
-      <div v-if="!setup.server_found" class="cs-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>The MCP server file was not found at <code class="mm-path">{{ setup.server_path }}</code>. The setup below will not work until it is there.</span></div>
+      <div v-if="!setup.server_found" class="cs-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>The MCP server file was not found at <code class="mm-path">{{ setup.server_path_display || setup.server_path }}</code>. The setup below will not work until it is there.</span></div>
       <TabsRoot v-model="active" activation-mode="automatic">
         <TabsList class="cs-tabs" aria-label="AI app">
           <TabsTrigger v-for="c in setup.clients" :key="c.id" :value="c.id" class="cs-tab">{{ c.label }}</TabsTrigger>
         </TabsList>
         <TabsContent v-for="c in setup.clients" :key="c.id" :value="c.id" class="mm-conn-card cs-panel">
           <p class="mm-steps"><b>{{ c.format === 'shell' ? 'Run in:' : 'Add to:' }}</b> <code>{{ c.where }}</code><br />{{ c.steps }}</p>
-          <figure class="mm-code cs-code"><pre tabindex="0" :aria-label="`${c.label} setup`"><code>{{ c.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(c.snippet, c.id)"><Check v-if="copied === c.id" /><Copy v-else />{{ copied === c.id ? 'Copied' : 'Copy' }}</Button></figure>
-          <p class="mm-conn-help cs-after">This starts MarketMirror from <code class="mm-path">{{ setup.home }}</code> each time the app needs it. Model calls it makes use the model you set in Settings and ask before spending.</p>
+          <figure class="mm-code cs-code"><pre tabindex="0" :aria-label="`${c.label} setup`"><code>{{ c.display || c.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(c.snippet, c.id)"><Check v-if="copied === c.id" /><Copy v-else />{{ copied === c.id ? 'Copied' : 'Copy' }}</Button></figure>
+          <p class="mm-conn-help cs-after">This starts MarketMirror from <code class="mm-path">{{ setup.home_display || setup.home }}</code> each time the app needs it. <span v-if="(c.display || c.snippet) !== c.snippet">Your home folder shows as ~ here; Copy puts in the full path the app needs.</span></p>
         </TabsContent>
       </TabsRoot>
       <details class="mm-advanced mm-http">
@@ -29,7 +29,7 @@
         <div>
           <p class="mm-conn-help">For apps that take a URL. Make a file holding a long random token (24 characters or more) that only you can read, start the server with it, then give the app the address and token.</p>
           <p class="mm-field cs-step">1. Start the server</p>
-          <figure class="mm-code cs-code"><pre tabindex="0" aria-label="Command to start the HTTP server"><code>{{ setup.http.start }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.start, 'http-start')"><Check v-if="copied === 'http-start'" /><Copy v-else />{{ copied === 'http-start' ? 'Copied' : 'Copy' }}</Button></figure>
+          <figure class="mm-code cs-code"><pre tabindex="0" aria-label="Command to start the HTTP server"><code>{{ setup.http.start_display || setup.http.start }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.start, 'http-start')"><Check v-if="copied === 'http-start'" /><Copy v-else />{{ copied === 'http-start' ? 'Copied' : 'Copy' }}</Button></figure>
           <p class="mm-field cs-step">2. Add it to your app</p>
           <figure class="mm-code cs-code"><pre tabindex="0" aria-label="App setup for the HTTP server"><code>{{ setup.http.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.snippet, 'http-json')"><Check v-if="copied === 'http-json'" /><Copy v-else />{{ copied === 'http-json' ? 'Copied' : 'Copy' }}</Button></figure>
           <p class="mm-field cs-step">Or, in Claude Code</p>

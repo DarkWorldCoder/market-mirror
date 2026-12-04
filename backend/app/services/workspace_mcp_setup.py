@@ -6,9 +6,11 @@ points mm.sh at this checkout instead of ~/.market-mirror/engine. Nothing here c
 examples use a placeholder for the bearer token the user keeps in their own file.
 """
 import json
+import re
 import shlex
 import shutil
 import sys
+from pathlib import Path
 
 NAME = "market-mirror"
 HTTP_PORT = 5061
@@ -16,9 +18,35 @@ TOKEN_PLACEHOLDER = "<token from your token file>"
 TOKEN_FILE_PLACEHOLDER = "<path to a private file holding a long random token>"
 
 
+SERVER_REL = Path("plugin") / "skills" / "market-mirror" / "scripts" / "mcp_server.py"
+
+
 def _root():
     from ..api import setup
-    return setup.ROOT
+    return _stable_root(Path(setup.ROOT))
+
+
+def _stable_root(root):
+    """The checkout other apps should start: the main one, not a temporary git worktree under .claude/worktrees/."""
+    parts = root.parts
+    for i in range(len(parts) - 1):
+        if parts[i] == ".claude" and parts[i + 1] == "worktrees" and i > 0:
+            main = Path(*parts[:i])
+            if (main / SERVER_REL).is_file():
+                return main
+    return root
+
+
+def _masked(text, home=None):
+    """The same text with the user's home folder shown as ~, for display only. Copy keeps the real path."""
+    home = str(home or Path.home()).rstrip("/\\")
+    if len(home) < 2:
+        return text
+    out = text
+    for form in dict.fromkeys([json.dumps(home)[1:-1], home]):
+        # Only a whole folder name: /home/ann must not turn /home/anna into ~a.
+        out = re.sub(re.escape(form) + r"(?=$|[/\\\"' ])", "~", out)
+    return out
 
 
 def _desktop_config_path():
@@ -51,7 +79,7 @@ def _toml_string(value):
 
 def snippets():
     root = _root()
-    server = root / "plugin" / "skills" / "market-mirror" / "scripts" / "mcp_server.py"
+    server = root / SERVER_REL
     python = shutil.which("python3") or "python3"
     env = {"MARKET_MIRROR_HOME": str(root)}
     stdio = {"command": python, "args": [str(server)], "env": env}
@@ -95,5 +123,9 @@ def snippets():
         "claude_code": " ".join(["claude", "mcp", "add", "--transport", "http", NAME, url, "--header",
                                  shlex.quote(f"Authorization: Bearer {TOKEN_PLACEHOLDER}")]),
     }
+    for client in clients:
+        client["display"] = _masked(client["snippet"])
+    http["start_display"] = _masked(http["start"])
     return {"name": NAME, "server_path": str(server), "server_found": server.is_file(), "home": str(root),
+            "server_path_display": _masked(str(server)), "home_display": _masked(str(root)),
             "python": python, "clients": clients, "http": http}
