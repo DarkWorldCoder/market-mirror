@@ -20,7 +20,8 @@
       <GitCompare :size="30" aria-hidden="true" />
       <b>No saved experiments yet</b>
       <span>Run a market test from the chat. Once two runs are saved you can compare them here.</span>
-      <Button as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: 'Help me plan a market test. Ask about my product, target audience, and decision.' } }">Plan a test in chat</RouterLink></Button>
+      <Button v-if="nav" size="sm" type="button" @click="nav.draft(planPrompt)">Plan a test</Button>
+      <Button v-else as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: planPrompt } }">Plan a test in chat</RouterLink></Button>
     </div>
     <div v-else-if="same" class="compare-empty big" role="status">
       <GitCompare :size="30" aria-hidden="true" />
@@ -43,7 +44,8 @@
             <tr>
               <th scope="col">Measure <small>all simulated</small></th>
               <th v-for="(r, i) in [A, B]" :key="i" scope="col">
-                <RouterLink :to="{ path: '/', query: { run: r.name, show: 'reports' } }" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
+                <button v-if="nav" type="button" class="compare-run-open" :title="r.title" @click="nav.openRun(r.name, 'results')">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></button>
+                <RouterLink v-else :to="{ path: '/', query: { run: r.name, show: 'reports' } }" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
               </th>
             </tr>
           </thead>
@@ -89,6 +91,10 @@ import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api'
 import { intentOption } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
+import { useChatNav } from '../../workspace/chatNav.js'
+// [chat-inline] inside the chat, a run name opens that run here and "Plan a test" fills the message box
+const nav = useChatNav()
+const planPrompt = 'Help me plan a market test. Ask about my product, target audience, and decision.'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -164,6 +170,9 @@ const gapNote = computed(() => compareGapNote(A.value, B.value))
 <style scoped>
 /* one page container: centred, the same side padding as the overview (CO5) */
 .compare { box-sizing: border-box; width: 100%; max-width: 1120px; margin: 0 auto; padding: 36px 40px 40px; }
+.compare-run-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: inherit; text-align: left; cursor: pointer; }
+.compare-run-open:hover { color: var(--accent); }
+.compare-run-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .compare.embedded { max-width: none; margin: 14px 0 0; padding: 0; }
 .compare-head h1 { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 650; letter-spacing: -0.3px; }
 .compare-head h1 svg { color: var(--accent); flex-shrink: 0; }

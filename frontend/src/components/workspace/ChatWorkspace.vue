@@ -44,7 +44,11 @@
           />
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
-          <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
+          <!-- [chat-inline] the draft opens here in the chat; the full page stays one secondary link away -->
+          <template v-if="m.workflow_id && !m.experiment_setup">
+            <button type="button" class="direct-plan" @click="m.experiment_setup = { workflow: m.workflow_id }; persist()"><FlaskConical /><span><b>Your test draft is ready</b><small>Open it here to review the audience, ideas and model usage before running.</small></span><ChevronRight /></button>
+            <RouterLink class="direct-plan-full" :to="`/workflows/${m.workflow_id}`">Open full page</RouterLink>
+          </template>
           <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="String(s.label || s)" type="button" :disabled="busy" :title="chipBehavior(s) === 'fill' ? 'Fills the message box for you to finish' : ''" @click="useSuggestion(s)">{{ s.label || s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
@@ -192,6 +196,7 @@ import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitl
 import { plural } from '../../workspace/plural.js'
 import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
 import { runLink } from '../../router/index.js'
+import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
@@ -261,6 +266,15 @@ function runCardAction({ type, run, other, title, person, prompt, panel, feature
   else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
   else if (type === 'draft' && prompt) setDraft(prompt)
 }
+// [chat-inline] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+provideChatNav({
+  openRun: (run, tab) => openEvidenceInChat(run, tab),
+  askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),
+  focusGroup: (run) => runCardAction({ type: 'focus', run }),
+  compare: (a, b) => compareInChat(a, b),
+  draft: (text) => setDraft(text),
+  openExperiments: () => showView({ view: 'experiments' }, 'Show all my experiments')
+})
 async function compareInChat(a, b) {
   if (!a || !b || busy.value) return
   if (!conversationId.value) { conversationId.value = uid(); await router.replace({ path: route.path, query: { chat: conversationId.value, ...(activeProject.value ? { project: activeProject.value.id } : {}) } }) }
@@ -879,7 +893,7 @@ async function attach(event) {
  finally { uploading.value = false; event.target.value = '' }
 }
 let openingEvidence = false
-const evidenceViews = { results: 'Reports', reports: 'Reports', audience: 'Audience', market: 'Audience', world_map: 'Audience', feed: 'Social feed', social_feed: 'Social feed', thinking: 'Buyer responses', activity: 'Activity' }
+const evidenceViews = { results: 'Reports', reports: 'Reports', audience: 'Audience', market: 'Audience', world_map: 'Audience', feed: 'Social feed', social_feed: 'Social feed', thinking: 'Buyer responses', buyer_responses: 'Buyer responses', activity: 'Activity', people: 'People', landing: 'Landing page', brain: 'Brain response', brain_response: 'Brain response' } // [chat-inline] every tab
 async function openEvidenceInChat(name, show = 'reports') {
  if (busy.value || openingEvidence) return
  openingEvidence = true
@@ -953,6 +967,8 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 <style scoped>
 .direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}
 </style>
+
+<style scoped>.direct-plan{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer;font:inherit}.direct-plan-full{display:inline-flex;margin-top:6px;font-size:12px;color:var(--muted);text-decoration:underline;text-underline-offset:3px}.direct-plan-full:hover{color:var(--text)}</style>
 
 <style scoped>.direct-run-list>button{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer}.direct-run-list>button span{min-width:0}.direct-run-list>button b{overflow-wrap:anywhere}</style>
 
