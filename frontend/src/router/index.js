@@ -1,6 +1,5 @@
 import { watch } from 'vue'
-import { createRouter, createWebHistory } from 'vue-router'
-const Home = () => import('../views/Home.vue')
+import { createRouter, createWebHistory, START_LOCATION } from 'vue-router'
 const LegacyHome = () => import('../views/LegacyHome.vue')
 const Process = () => import('../views/MainView.vue')
 const SimulationView = () => import('../views/SimulationView.vue')
@@ -13,7 +12,32 @@ import { account, loadAccount, sessionEnded } from '../workspace/account.js'
 
 // Known before the first page renders: local mode, or team mode with or without someone signed in.
 export const accountReady = loadAccount()
+
+// The app mounts only after the account and session answer. If that takes a moment, show a
+// quiet loading screen in #app instead of a blank window; mounting replaces it (SH9).
+function showBootScreen() {
+  const host = typeof document !== 'undefined' && document.getElementById('app')
+  if (!host || host.childElementCount) return
+  let dark = false
+  try { const saved = localStorage.getItem('mm-theme'); dark = saved ? saved === 'dark' : !!window.matchMedia?.('(prefers-color-scheme: dark)').matches } catch { /* light */ }
+  const boot = document.createElement('div')
+  boot.className = 'mm-boot'
+  boot.dataset.theme = dark ? 'dark' : 'light'
+  boot.setAttribute('role', 'status')
+  boot.innerHTML = '<span class="mm-boot-spinner" aria-hidden="true"></span><span>Loading MarketMirror…</span>'
+  host.appendChild(boot)
+}
+if (typeof window !== 'undefined') setTimeout(showBootScreen, 250)
 const AUTH_PAGES = new Set(['Login', 'Signup', 'Join'])
+
+// One way to open a saved run: as a card in the chat (docs/WORKSPACE_DESIGN.md).
+// The full run page is only for the card's "Open full page" action (runPageLink).
+export function runLink(name, show = 'reports') {
+  return { path: '/', query: { run: String(name || ''), show: String(show || 'reports') } }
+}
+export function runPageLink(name) {
+  return `/workspace/runs/${encodeURIComponent(String(name || ''))}`
+}
 
 const routes = [
   {
@@ -21,9 +45,10 @@ const routes = [
     name: 'Home',
     component: Workspace
   },
-  { path: '/start', name: 'Start', component: Home },
+  // Guided setup renders inside the workspace shell (sidebar, top bar, settings dialog).
+  { path: '/start', name: 'Start', component: Workspace },
   { path: '/app', redirect: '/' },
-  { path: '/workflows/:workflowId', name: 'Workflow', component: Home },
+  { path: '/workflows/:workflowId', name: 'Workflow', component: Workspace },
   { path: '/legacy', name: 'LegacyHome', component: LegacyHome },
   { path: '/workspace', name: 'Workspace', component: Workspace },
   { path: '/workspace/runs/:run', name: 'WorkspaceRun', component: Workspace },
@@ -86,7 +111,9 @@ router.beforeEach(async (to) => {
 watch(account, (state) => {
   if (state.mode !== 'accounts' || state.account) return
   const current = router.currentRoute.value
-  if (AUTH_PAGES.has(current.name)) return
+  // Before the first navigation finishes the route is START_LOCATION (no name): leave it to beforeEach,
+  // or /signup and /join on a fresh team server would be sent to sign-in.
+  if (current === START_LOCATION || AUTH_PAGES.has(current.name)) return
   router.replace({ name: 'Login', query: { next: current.fullPath, ...(sessionEnded.value ? { expired: '1' } : {}) } })
 })
 

@@ -33,3 +33,5 @@
 .agent-form small { color: #c2410c; font-weight: 400; }
 .agent-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 @media (max-width: 600px) { .agent-spend { grid-template-columns: 1fr; } .agent-card { padding: 12px; } }
+/* Touch screens: approval, option and form buttons are at least 44 px tall (#564). */
+@media (pointer: coarse), (max-width: 600px) { .agent-options button, .agent-actions button, .agent-card button { min-height: 44px; } }
