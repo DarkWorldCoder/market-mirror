@@ -261,7 +261,8 @@ function runCardAction({ type, run, other, title, person, prompt, panel, feature
   // a person picked in the People tab: the draft names them; nothing is sent until the user presses send
   if (type === 'ask' && person?.id != null) setDraft(`Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `)
   else if (type === 'ask') setDraft(`Ask one of the simulated buyers from ${label}: `)
-  else if (type === 'focus') send(`Run a focus group with simulated buyers from ${label}. Show me the cost before anything runs.`, { chip: { kind: 'agent' } })
+  // [chat-inline] a focus group needs its topic: fill the box with the topic selected; the agent shows the cost before it runs
+  else if (type === 'focus') fillComposer(chipAction({ prompt: `Run a focus group with simulated buyers from ${label} about <your topic or questions>. Show me the cost before anything runs.`, behavior: 'fill' }))
   // landing analysis: testing a fix goes to the agent, which asks for approval before it spends; a new test only fills the box
   else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
   else if (type === 'draft' && prompt) setDraft(prompt)

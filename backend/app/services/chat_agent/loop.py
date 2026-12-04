@@ -670,6 +670,8 @@ class Turn:
         elif name == "compare_runs" and isinstance(result, dict):
             runs = args.get("runs") or []
             artifact = {"kind": "compare", "compare": {"a": runs[0], "b": runs[1]}, "gap": result.get("gap"), "simulated": True}
+        elif name == "ask_buyers" and isinstance(result, dict):
+            artifact = self._buyer_artifact(args, result)
         elif name == "results" and isinstance(result, dict):
             artifact = {"kind": "results", "run": os.path.basename(os.path.normpath(str(args.get("run") or ""))),
                         "decision": result.get("decision"), "overall": result.get("overall"),
@@ -678,6 +680,30 @@ class Turn:
         if artifact:
             self.t["artifacts"].append(artifact)
             self.emit("artifact", artifact)
+
+    def _buyer_artifact(self, args: Dict[str, Any], result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The in-chat card for ask_buyers: one person's answer, or a finished focus group (read in the browser from
+        the run's focus_group.json). The run is the one named in the call, else the run the chat is about."""
+        run = os.path.basename(os.path.normpath(str(args.get("run") or self.req.get("run") or ""))) if (args.get("run") or self.req.get("run")) else ""
+        if args.get("action") == "ask":
+            reply = result.get("reply")
+            if not isinstance(reply, str) or not reply.strip():
+                return None
+            return {"kind": "ask", "run": run, "simulation_id": args.get("simulation_id"),
+                    "agent_id": result.get("agent_id", args.get("agent_id")), "name": result.get("name"),
+                    "segment": result.get("segment"), "question": str(args.get("message") or "")[:2000],
+                    "reply": reply[:6000], "calls": 1, "usd": getattr(self.ex, "usd_per_call", None), "simulated": True}
+        done = result.get("result") if isinstance(result.get("result"), dict) else result
+        path = done.get("focus_group") if isinstance(done, dict) else None
+        if not path and not isinstance(done.get("shift"), dict):
+            return None
+        if isinstance(path, str) and path:
+            run = os.path.basename(os.path.dirname(os.path.normpath(path))) or run
+        return {"kind": "focus_group", "run": run, "simulation_id": args.get("simulation_id"),
+                "shift": done.get("shift") if isinstance(done.get("shift"), dict) else None,
+                "themes": [str(t)[:120] for t in (done.get("themes") or []) if t][:5],
+                "guide": [str(q)[:300] for q in (args.get("guide") or [])][:8],
+                "offer": str(args.get("offer") or "")[:300], "goal": str(args.get("goal") or "")[:200], "simulated": True}
 
     # ---- pause / finish -----------------------------------------------------------------
     def pause(self, card: Dict[str, Any], call: Optional[Dict[str, Any]], queued: List[Dict[str, Any]]) -> Dict[str, Any]:

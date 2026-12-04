@@ -508,3 +508,37 @@ def test_an_approved_call_that_fails_ends_the_turn_with_a_plain_error():
     assert [d["status"] for e, d in events if e == "tool_result"] == ["failed"]
     assert events[-1][0] == "done" and events[-1][1]["status"] == "failed"
     assert len(adapter.script) == 1          # no model step after the failure
+
+
+def test_an_approved_ask_shows_the_person_answer_card():
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "The short workouts.",
+             "note": "A simulated person's answer, not a real buyer's."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}),
+                           tool("ask_buyers", {**VALID_SPEND["ask_buyers"], "run": "fitloop_v2"}),
+                           say("Ishita likes the short workouts.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    second = run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert second["status"] == "complete"
+    cards = [d for e, d in events if e == "artifact"]
+    assert cards == [{"kind": "ask", "run": "fitloop_v2", "simulation_id": SIM, "agent_id": 2, "name": "Ishita Deshmukh",
+                      "segment": "Students", "question": "Would you pay $9?", "reply": "The short workouts.", "calls": 1,
+                      "usd": 0.01, "simulated": True}]
+    assert len(ex.calls) == 1
+
+
+def test_a_finished_focus_group_shows_its_card_with_the_run_it_saved_to():
+    job = {"job_id": "j1", "status": "done", "log_tail": [], "result": {
+        "focus_group": "/home/u/mirofish_runs/fitloop_v2/focus_group.json",
+        "shift": {"n": 4, "mean_pre": 3.0, "mean_post": 3.5, "changed": 2, "conformity_flag": False},
+        "themes": ["Price", "Trust"], "usage": {}}}
+    ex = FakeExecutor(results={"ask_buyers": {"job_id": "j1", "result_path": "/x", "status": "running"}}, jobs=[job])
+    args = {"action": "focus_group", "simulation_id": SIM, "guide": ["Is $9 fair?"], "people": 4}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Run a focus group"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    card = next(d for e, d in events if e == "artifact")
+    assert card["kind"] == "focus_group" and card["run"] == "fitloop_v2"
+    assert card["shift"]["mean_post"] == 3.5 and card["themes"] == ["Price", "Trust"] and card["guide"] == ["Is $9 fair?"]

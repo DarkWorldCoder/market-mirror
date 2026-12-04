@@ -11,6 +11,8 @@
       <template v-else-if="c.type === 'artifact'">
         <AgentViewCard v-if="c.kind === 'view'" :artifact="c" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
         <ResultsCard v-else-if="c.kind === 'results'" :artifact="c" @open="(run) => emit('open-run', run)" />
+        <PersonAnswerCard v-else-if="c.kind === 'ask'" :artifact="c" :theme="theme" />
+        <FocusGroupCard v-else-if="c.kind === 'focus_group'" :artifact="c" :theme="theme" />
       </template>
     </template>
     <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
@@ -32,6 +34,8 @@ import AudienceDesignCard from './AudienceDesignCard.vue'
 import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import PendingAnswer from '../chat/PendingAnswer.vue'
+import PersonAnswerCard from '../chat/PersonAnswerCard.vue'
+import FocusGroupCard from '../chat/FocusGroupCard.vue'
 import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStatus.js'
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' }, canRetry: Boolean })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded', 'retry'])
