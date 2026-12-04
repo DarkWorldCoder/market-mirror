@@ -14,7 +14,7 @@
       <div v-if="!failure && people.length" class="persona-hint">Drag to orbit · Scroll to zoom · Select a person</div>
       <div v-if="hovered && !failure" class="persona-hover">{{ hovered.name || `Person ${hovered.agent_id}` }}<small>{{ [hovered.segment || 'Unspecified segment', hovered.country || 'Country unavailable'].join(' · ') }}</small></div>
     </div>
-    <ul class="persona-legend" aria-label="Segment colors"><li v-for="(s, i) in segments" :key="s"><i :style="{ background: segmentColor(i) }" aria-hidden="true"></i>{{ s }}</li></ul>
+    <ul class="persona-legend" aria-label="Segment colours"><li v-for="l in palette.legend" :key="l.key" :title="l.members ? l.members.join(', ') : null"><i :style="{ background: l.color }" aria-hidden="true"></i>{{ l.label }}</li></ul>
     <details class="persona-map-notes">
       <summary>Map notes</summary>
       <p v-if="viewMode === 'world'">Simulated profiles appear near approximate country centers.<template v-if="unlocatedCount"> {{ unlocatedCount }} profiles with unknown locations appear beside the globe.</template></p>
@@ -33,6 +33,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { geoEquirectangular, geoPath } from 'd3'
 import { countries, countryCenter, geographicPoint } from '../../workspace/audienceGeography'
 import AudiencePersonCard from './AudiencePersonCard.vue'
+import { segmentPalette } from '../../workspace/geoPlace'
 
 const props = defineProps({ people: { type: Array, default: () => [] }, activity: { type: Array, default: () => [] }, timeline: { type: Array, default: () => [] }, responses: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, status: { type: String, default: '' }, checkedAt: { type: String, default: '' }, selectedPersonId: { type: String, default: '' }, thoughts: { type: Array, default: () => [] }, edges: { type: Array, default: () => [] }, names: { type: Object, default: () => ({}) }, showProfile: { type: Boolean, default: true } })
 const emit = defineEmits(['select'])
@@ -49,8 +50,9 @@ const isRunning = computed(() => /^(running|preparing|processing|in_progress)$/i
 const personThoughts = computed(() => props.thoughts.filter(t => String(t.agent_id) === selectedId.value && t.text && !(selectedAnswer.value && t.source === 'survey')))
 const personEdges = computed(() => props.edges.filter(e => String(e.from) === selectedId.value || String(e.to) === selectedId.value))
 const sceneDescription = computed(() => `3D audience of ${props.people.length} simulated people ${viewMode.value === 'world' ? `placed at approximate saved country centers, with ${unlocatedCount.value} unlocated people separate from the globe` : `grouped into ${segments.value.length} segments`}. Select a person with the selector to read their profile. ${isRunning.value ? 'Data refreshes while the run is active.' : 'Showing recorded results.'}`)
-const colors = ['#25785d', '#507cba', '#a76a40', '#9568aa', '#ab8834', '#278d99', '#b0606b', '#5e7f40']
-const segmentColor = i => colors[i % colors.length]
+// the same colours as the world map; past eight segments the rest share "Other segments", so none repeat (#631)
+const palette = computed(() => segmentPalette(segments.value))
+const segmentColor = i => palette.value.colorOf(segments.value[i])
 let renderer, scene, camera, controls, group, resizeObserver, frame, ring, heads, bodies, pointerStart, contextLost = false
 const positions = new Map(), pointer = new THREE.Vector2(), raycaster = new THREE.Raycaster()
 const dummy = new THREE.Object3D()
