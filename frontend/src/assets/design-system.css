@@ -5,6 +5,76 @@
 @import '../components/agent-elements/agent-ui.css';
 @font-face { font-family: 'Geist'; src: url('./fonts/Geist-Variable.woff2') format('woff2'); font-style: normal; font-weight: 100 900; font-display: swap; }
 @custom-variant dark (&:is([data-theme='dark'] *));
+
+/* ============================================================================================================
+   Design tokens: the only place in the app with raw colour values for the workspace, its dialogs and sign-in.
+   Light is the default; dark applies when the page root, the shell (.ws), a portalled overlay (.ws-overlay) or the
+   sign-in page (.mm-auth) carries data-theme="dark". Workspace.vue mirrors the theme onto <html>, so portalled
+   reka-ui content (menus, tooltips, sheets, toasts) picks the right set without a class of its own.
+   Text pairs pass 4.5:1 on --panel, --panel-2 and --bg; verdict text also passes on its own --*-bg fill.
+   ============================================================================================================ */
+:root, .ws, .ws-overlay, .mm-auth {
+  /* surfaces */
+  --bg: #eef0fb;
+  --panel: #ffffff;
+  --panel-2: #f4f5fb;
+  --line: #dfe2ef;
+  /* text */
+  --text: #242536;
+  --muted: #626579;
+  /* brand: one accent (gold). --accent-2 is its quiet fill; text on --accent uses --primary-foreground */
+  --accent: #70530d;
+  --accent-2: #fbf2cc;
+  --primary-foreground: #ffffff;
+  --ring: #70530d;
+  /* verdicts and status: text colour plus a fill it can sit on */
+  --yes: #2f6d50;
+  --yes-bg: #e3f1ea;
+  --maybe: #7a5b12;
+  --maybe-bg: #faf0d4;
+  --no: #9e444e;
+  --no-bg: #f8e6e8;
+  --destructive-foreground: #ffffff;
+  --warm: #a55c32;
+  --data: #4b5563;
+  /* 12 segment colours for charts, maps and legends (fills and marks, not body text) */
+  --seg-1: #3b6fb6; --seg-2: #d2691e; --seg-3: #2e8b74; --seg-4: #b5487a; --seg-5: #7a68c9; --seg-6: #8a7a12;
+  --seg-7: #c0504d; --seg-8: #3f8fb0; --seg-9: #6b8e23; --seg-10: #a0662f; --seg-11: #5c6bc0; --seg-12: #7d7d7d;
+  /* soft card tints */
+  --tint-1: rgb(142 128 220 / 16%); --tint-2: rgb(77 157 147 / 16%); --tint-3: rgb(229 153 108 / 18%);
+  --tint-4: rgb(104 146 220 / 17%); --tint-5: rgb(191 126 169 / 16%); --tint-6: rgb(155 178 102 / 16%);
+  --shadow: 0 2px 5px rgb(57 54 100 / 2%), 0 14px 45px rgb(74 72 122 / 5%);
+  --radius: 12px;
+}
+:root[data-theme='dark'], .ws[data-theme='dark'], .ws-overlay[data-theme='dark'], .mm-auth[data-theme='dark'],
+:root[data-theme='dark'] .ws-overlay:not([data-theme='light']) {
+  --bg: #202335;
+  --panel: #292d42;
+  --panel-2: #30354e;
+  --line: #43465f;
+  --text: #f1eff8;
+  --muted: #b9b9cf;
+  --accent: #f1d77a;
+  --accent-2: #4c432e;
+  --primary-foreground: #2c2940;
+  --ring: #f1d77a;
+  --yes: #9bd7b9;
+  --yes-bg: #2f4a3f;
+  --maybe: #e7cb89;
+  --maybe-bg: #4a4230;
+  --no: #edabb4;
+  --no-bg: #4d343b;
+  --destructive-foreground: #2c2940;
+  --warm: #e4b096;
+  --data: #a3adbb;
+  --seg-1: #7fa7e3; --seg-2: #f0a065; --seg-3: #6cc4a8; --seg-4: #e08bb3; --seg-5: #ab9df0; --seg-6: #d6c460;
+  --seg-7: #ef8f8b; --seg-8: #7cc3df; --seg-9: #a9cc6a; --seg-10: #d9a676; --seg-11: #95a2ec; --seg-12: #b4b4b4;
+  --tint-1: rgb(142 128 220 / 26%); --tint-2: rgb(77 157 147 / 26%); --tint-3: rgb(229 153 108 / 26%);
+  --tint-4: rgb(104 146 220 / 26%); --tint-5: rgb(191 126 169 / 26%); --tint-6: rgb(155 178 102 / 26%);
+  --shadow: 0 1px 2px rgb(0 0 0 / 30%);
+}
+
+/* Tailwind / shadcn names for the tokens above. */
 @theme inline {
   --color-background: var(--bg);
   --color-popover: var(--panel);
@@ -13,7 +83,7 @@
   --color-card-foreground: var(--text);
   --color-foreground: var(--text);
   --color-primary: var(--accent);
-  --color-primary-foreground: var(--primary-foreground, #ffffff);
+  --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--panel-2);
   --color-secondary-foreground: var(--text);
   --color-muted: var(--panel-2);
@@ -21,18 +91,66 @@
   --color-accent: var(--accent-2);
   --color-accent-foreground: var(--accent);
   --color-destructive: var(--no);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--line);
   --color-input: var(--line);
-  --color-ring: var(--accent);
+  --color-ring: var(--ring);
+  --color-yes: var(--yes);
+  --color-yes-bg: var(--yes-bg);
+  --color-maybe: var(--maybe);
+  --color-maybe-bg: var(--maybe-bg);
+  --color-no: var(--no);
+  --color-no-bg: var(--no-bg);
+  --color-warm: var(--warm);
+  --color-data: var(--data);
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
+  --radius-xl: 12px;
 }
 
-/* Scoped form normalization for library components without a global page reset. */
+/* Type scale: seven steps in rem, 12 px minimum. Utilities: text-caption ... text-page. Plain CSS reads the same
+   values as var(--text-caption) and so on. Spacing follows Tailwind's 4 px scale (2 px half steps up to 16). */
+@theme static {
+  --text-caption: 0.75rem;     --text-caption--line-height: 1rem;        /* 12 / 16: meta, badges, captions */
+  --text-label: 0.8125rem;     --text-label--line-height: 1.25rem;       /* 13 / 20: controls, table cells */
+  --text-body: 0.875rem;       --text-body--line-height: 1.375rem;       /* 14 / 22: body text */
+  --text-lead: 1rem;           --text-lead--line-height: 1.5rem;         /* 16 / 24: lead paragraphs, card titles */
+  --text-title: 1.125rem;      --text-title--line-height: 1.625rem;      /* 18 / 26: panel titles */
+  --text-section: 1.375rem;    --text-section--line-height: 1.875rem;    /* 22 / 30: section headings */
+  --text-page: 1.75rem;        --text-page--line-height: 2.25rem;        /* 28 / 36: page title (h1) */
+}
+
+/* One focus ring everywhere: a 2 px --ring outline with a 2 px gap. Components use the focus-ring utility. */
+@utility focus-ring {
+  outline-style: none;
+  &:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+}
+/* Touch screens get a 44 px hit area around small controls without changing their drawn size. */
+@utility touch-target {
+  position: relative;
+  @media (pointer: coarse) {
+    &::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  }
+}
+
+/* Scoped form normalization for library components without a global page reset. Layered, so utilities win. */
 @layer base {
-  .ws button, .ws-overlay button { appearance: button; background-color: transparent; border: 0 solid var(--line); font: inherit; color: inherit; }
+  .ws button, .ws-overlay button, .mm-auth button { appearance: button; background-color: transparent; border: 0 solid var(--line); font: inherit; color: inherit; }
   .ws input, .ws textarea, .ws select, .ws-overlay input, .ws-overlay textarea, .ws-overlay select { border: 0 solid var(--line); font: inherit; color: inherit; background-color: transparent; }
+  .ws a, .ws-overlay a { color: inherit; text-decoration: none; }
+  .ws code, .ws-overlay code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
+  :where(.ws, .ws-overlay, .mm-auth) :focus-visible, :where(.ws-overlay):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  [data-slot] { border-color: var(--line); }
+  /* kit components also render in portals outside .ws: give their controls and lists the same reset */
+  :where(button, input, textarea, select)[data-slot], :where([data-slot]) :where(button, input, textarea, select) { background-color: transparent; border: 0 solid var(--line); font: inherit; color: inherit; }
+  :where(ol, ul)[data-slot] { list-style: none; margin: 0; padding: 0; }
+  :where([data-slot]), :where([data-slot]) *, :where([data-slot]) ::before, :where([data-slot]) ::after { box-sizing: border-box; }
 }
 
-.ws, .ws-overlay, .workflow-app { font-family: 'Geist', ui-sans-serif, system-ui, sans-serif; font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
+.ws, .ws-overlay, .mm-auth, .workflow-app { font-family: 'Geist', ui-sans-serif, system-ui, sans-serif; font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
+.ws-overlay { color: var(--text); }
+
+@media (prefers-reduced-motion: reduce) {
+  [data-slot] { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
