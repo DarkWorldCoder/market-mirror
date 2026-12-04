@@ -17,7 +17,8 @@ export const accountReady = loadAccount()
 // quiet loading screen in #app instead of a blank window; mounting replaces it (SH9).
 function showBootScreen() {
   const host = typeof document !== 'undefined' && document.getElementById('app')
-  if (!host || host.childElementCount) return
+  // [chat-forms] once Vue has mounted (__vue_app__), a route still loading must not get the boot screen on top
+  if (!host || host.childElementCount || host.__vue_app__) return
   let dark = false
   try { const saved = localStorage.getItem('mm-theme'); dark = saved ? saved === 'dark' : !!window.matchMedia?.('(prefers-color-scheme: dark)').matches } catch { /* light */ }
   const boot = document.createElement('div')
