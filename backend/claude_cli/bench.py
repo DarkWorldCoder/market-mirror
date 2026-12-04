@@ -403,6 +403,200 @@ def run_upworthy(path: str, n: int, complete: Optional[Complete], methods: Seque
 
 
 # --------------------------------------------------------------------------
+# mind (MIND news-click suite)
+# --------------------------------------------------------------------------
+
+MIND_NO_PERSONA_SYSTEM = "You are a news reader browsing a feed. Reply with JSON only."
+MIND_HISTORY_SYSTEM = (
+    "You are a news reader with the given recent reading history. "
+    "Score which candidate headline you are most likely to click next. Reply with JSON only."
+)
+
+
+def load_mind(data_dir: str) -> Tuple[List[Dict[str, Any]], Dict[str, Tuple[int, int]]]:
+    """Load MIND news.tsv and behaviors.tsv from data_dir.
+
+    Returns (impressions, item_stats) where item_stats maps news_id -> (clicks, impressions).
+    """
+    news_path = os.path.join(data_dir, "news.tsv")
+    beh_path = os.path.join(data_dir, "behaviors.tsv")
+    if not os.path.isfile(news_path) or not os.path.isfile(beh_path):
+        raise ValueError(f"bench mind: expected news.tsv and behaviors.tsv in {data_dir}")
+    titles: Dict[str, str] = {}
+    with open(news_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\n\r").split("\t")
+            if len(parts) >= 4 and parts[0]:
+                titles[parts[0]] = parts[3].strip()
+    impressions: List[Dict[str, Any]] = []
+    item_stats: Dict[str, List[int]] = {}
+    with open(beh_path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            parts = line.rstrip("\n\r").split("\t")
+            if len(parts) < 5:
+                continue
+            imp_id, user_id, _time, hist_raw, imp_raw = parts[0], parts[1], parts[2], parts[3], parts[4]
+            history_titles = [titles[nid] for nid in hist_raw.split() if nid in titles]
+            cands: List[Dict[str, Any]] = []
+            for tok in imp_raw.split():
+                if "-" not in tok:
+                    continue
+                nid, lbl_s = tok.rsplit("-", 1)
+                if nid not in titles or lbl_s not in ("0", "1"):
+                    continue
+                lbl = int(lbl_s)
+                cands.append({"news_id": nid, "title": titles[nid], "clicked": lbl})
+                st = item_stats.setdefault(nid, [0, 0])
+                st[0] += lbl
+                st[1] += 1
+            pos = sum(c["clicked"] for c in cands)
+            neg = len(cands) - pos
+            if pos >= 1 and neg >= 1:
+                impressions.append({
+                    "id": str(imp_id),
+                    "user_id": user_id,
+                    "history": history_titles,
+                    "candidates": cands,
+                })
+    return impressions, {k: (v[0], v[1]) for k, v in item_stats.items()}
+
+
+def _impression_auc(scores: Sequence[float], labels: Sequence[int]) -> Optional[float]:
+    pos_idx = [i for i, y in enumerate(labels) if y == 1]
+    neg_idx = [i for i, y in enumerate(labels) if y == 0]
+    if not pos_idx or not neg_idx:
+        return None
+    wins = 0.0
+    for i in pos_idx:
+        for j in neg_idx:
+            if scores[i] > scores[j]:
+                wins += 1.0
+            elif scores[i] == scores[j]:
+                wins += 0.5
+    return wins / (len(pos_idx) * len(neg_idx))
+
+
+def score_mind(impressions: Sequence[Dict[str, Any]], preds: Dict[str, Optional[List[float]]]) -> Dict[str, Any]:
+    top1_hits: List[Optional[float]] = []
+    aucs: List[Optional[float]] = []
+    per_top1: Dict[str, int] = {}
+    for imp in impressions:
+        sc = preds.get(imp["id"])
+        cands = imp["candidates"]
+        if not sc or len(sc) != len(cands):
+            top1_hits.append(None)
+            aucs.append(None)
+            continue
+        labels = [c["clicked"] for c in cands]
+        best_i = max(range(len(sc)), key=lambda i: sc[i])
+        hit = 1 if labels[best_i] == 1 else 0
+        top1_hits.append(float(hit))
+        per_top1[imp["id"]] = hit
+        aucs.append(_impression_auc(sc, labels))
+    valid_top1 = [x for x in top1_hits if x is not None]
+    valid_auc = [x for x in aucs if x is not None]
+    return {
+        "n": len(valid_top1),
+        "top1_accuracy": round(sum(valid_top1) / len(valid_top1), 3) if valid_top1 else None,
+        "top1_ci95": bootstrap_ci(top1_hits, salt=f"{SALT}:mind:top1"),
+        "auc": round(sum(valid_auc) / len(valid_auc), 3) if valid_auc else None,
+        "auc_ci95": bootstrap_ci(aucs, salt=f"{SALT}:mind:auc"),
+        "per_impression": per_top1,
+    }
+
+
+def _mind_llm_scores(imp: Dict[str, Any], ask: Callable[[str, str], str], order: List[int],
+                     with_history: bool) -> Optional[List[float]]:
+    cands = imp["candidates"]
+    lines = "\n".join(f"{k + 1}. {cands[i]['title']}" for k, i in enumerate(order))
+    hist_block = ""
+    system = MIND_NO_PERSONA_SYSTEM
+    if with_history:
+        system = MIND_HISTORY_SYSTEM
+        recent = imp.get("history") or []
+        if recent:
+            hist_lines = "\n".join(f"- {t}" for t in recent[-15:])
+            hist_block = f"User's recent click history (titles only):\n{hist_lines}\n\n"
+        else:
+            hist_block = "User's recent click history: (none)\n\n"
+    prompt = (f"{hist_block}Candidate headlines shown:\n{lines}\n\n"
+              'Give each candidate a 0-100 score for likelihood of being clicked. '
+              'Reply: {"scores": [n, n, ...]} in the order above.')
+    text = ask(system, prompt)
+    d = _json_block(text)
+    sc = d.get("scores") if isinstance(d, dict) else d
+    if not isinstance(sc, list) or len(sc) != len(order):
+        return None
+    out = [0.0] * len(order)
+    try:
+        for k, i in enumerate(order):
+            out[i] = float(sc[k])
+    except (TypeError, ValueError):
+        return None
+    return out
+
+
+def run_mind(data_dir: str, n: int, complete: Optional[Complete], methods: Sequence[str],
+             approve_spend: bool = False, parallel: int = 4) -> Dict[str, Any]:
+    impressions, item_stats = load_mind(data_dir)
+    sample = [imp for imp in impressions if imp["id"] in set(pick([imp["id"] for imp in impressions], n))]
+    chance_top1 = (sum(sum(c["clicked"] for c in imp["candidates"]) / len(imp["candidates"]) for imp in sample)
+                   / len(sample)) if sample else None
+    out: Dict[str, Any] = {
+        "suite": "mind",
+        "impressions_available": len(impressions),
+        "impressions": len(sample),
+        "methods": {
+            "chance": {
+                "top1_accuracy": round(chance_top1, 3) if chance_top1 is not None else None,
+                "auc": 0.5 if sample else None,
+                "n": len(sample),
+                "calls": 0,
+            }
+        },
+    }
+    if "popularity" in methods:
+        pop_preds: Dict[str, Optional[List[float]]] = {}
+        for imp in sample:
+            scores = []
+            for c in imp["candidates"]:
+                clicks, imps = item_stats.get(c["news_id"], (0, 0))
+                loo_imps = max(0, imps - 1)
+                loo_clicks = max(0, clicks - c["clicked"])
+                scores.append(loo_clicks / loo_imps if loo_imps > 0 else 0.0)
+            pop_preds[imp["id"]] = scores
+        out["methods"]["popularity"] = {**score_mind(sample, pop_preds), "calls": 0}
+
+    llm_methods = [m for m in methods if m in ("no_persona", "history_reader")]
+    est_calls = len(llm_methods) * len(sample)
+    est_in = est_calls * 500
+    out["estimate"] = {"calls": est_calls, "usd_at_haiku": cost(est_in, est_in / 8)}
+    if not approve_spend or complete is None:
+        out["dry_run"] = True
+        return out
+
+    for m in llm_methods:
+        meter = Meter(complete)
+        with_hist = m == "history_reader"
+
+        def one(imp):
+            order = pick(list(range(len(imp["candidates"]))), len(imp["candidates"]), salt=imp["id"])
+            try:
+                return imp["id"], _mind_llm_scores(imp, meter, order, with_hist)
+            except Exception:  # noqa: BLE001 - failed impression counted as missing
+                return imp["id"], None
+
+        with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
+            preds = dict(pool.map(one, sample))
+        out["methods"][m] = {
+            **score_mind(sample, preds),
+            **meter.usage(),
+            "usd_at_haiku": cost(meter.input_tokens, meter.output_tokens),
+        }
+    return out
+
+
+# --------------------------------------------------------------------------
 # twin2k
 # --------------------------------------------------------------------------
 
