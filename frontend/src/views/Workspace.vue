@@ -92,11 +92,11 @@
         </div>
         <div class="ws-top-actions"><button v-if="!signedIn" class="ws-top-settings" aria-label="Open settings" title="Settings" @click="openSettings"><Settings2 :size="17" /></button></div>
       </header>
-      <div v-if="error" class="ws-error ws-page-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><button class="ws-retry" @click="refresh">Retry</button></div>
+      <div v-if="error && view !== 'dashboard' && view !== 'reports'" class="ws-error ws-page-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><button class="ws-retry" @click="refresh">Retry</button></div>
       <p v-if="finishedToast" class="ws-toast" role="status"><b>{{ finishedToast.title }}</b> finished. <RouterLink :to="runLink(finishedToast.name)" @click="finishedToast = null">Open</RouterLink><button v-if="canEnableNotifications" class="ws-retry" @click="enableRunNotifications">Enable browser notifications</button><button class="ws-retry" @click="finishedToast = null">Dismiss</button></p>
 
       <section class="ws-canvas">
-        <WorkspaceOverview v-if="view === 'dashboard' || view === 'reports'" :runs="runs" :projects="projects" :mode="view" :provider="provider" :loading="!loaded" :theme="theme" @refresh="refresh" @select-run="openRun" />
+        <WorkspaceOverview v-if="view === 'dashboard' || view === 'reports'" :runs="runs" :projects="projects" :mode="view" :provider="provider" :loading="!loaded" :error="error" :theme="theme" @refresh="refresh" @select-run="openRun" />
         <RunView v-else-if="view === 'run'" :key="route.params.run" :name="route.params.run" :theme="theme" />
 
         <ChatWorkspace v-else-if="view === 'chat'" :runs="runs" :provider="provider" :theme="theme" />
@@ -295,7 +295,30 @@ function onSystemTheme(event) {
 }
 
 const view = computed(() => (route.name === 'NotFound' ? 'notfound' : route.name === 'Start' || route.name === 'Workflow' ? 'start' : route.params.run ? 'run' : route.params.page || (route.path === '/' ? 'chat' : 'dashboard')))
-const crumb = computed(() => (view.value === 'run' ? runs.value.find((r) => r.name === route.params.run)?.title || route.params.run
+// Readable run name for the top bar. Mirrors WP4's runHeading() in workspace/runCard.js: a saved title
+// that is only a folder name (csca_mirofish_seed) gives way to the first sentence of the brief, then to
+// the folder name with spaces. Switch to runHeading() once that helper is on main.
+const identifierLike = (v) => /^[\w.-]+$/.test(v) && /[_.-]/.test(v)
+const firstSentence = (v) => String(v || '').trim().split(/(?<=[.!?:])\s|\n/)[0].trim()
+const runBriefs = ref({})
+function runHeadingTitle(name) {
+  const run = runs.value.find((r) => r.name === name)
+  const detail = runBriefs.value[name] || {}
+  const saved = [run?.title, detail.project_name, detail.report_title].map((v) => String(v || '').trim()).filter(Boolean)
+  const readable = saved.find((v) => !identifierLike(v))
+  if (readable) return readable
+  const brief = firstSentence(detail.simulation_requirement)
+  if (brief) return brief.length <= 90 ? brief : `${brief.slice(0, 90).replace(/\s+\S*$/, '').replace(/[\s,:;(-]+$/, '')}…`
+  return String(saved[0] || name || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase())
+}
+// Only a run whose saved title is a folder name needs its brief; fetch it once.
+watch(() => [route.params.run, runs.value.length], async ([name]) => {
+  if (!name || runBriefs.value[name]) return
+  const run = runs.value.find((r) => r.name === name)
+  if (!run || !identifierLike(String(run.title || name))) return
+  try { const detail = await api(`/api/runs/${encodeURIComponent(name)}`); runBriefs.value = { ...runBriefs.value, [name]: detail?.summary || {} } } catch { runBriefs.value = { ...runBriefs.value, [name]: {} } }
+}, { immediate: true })
+const crumb = computed(() => (view.value === 'run' ? runHeadingTitle(route.params.run)
   : { dashboard: 'Overview', team: 'Workspace and team', chat: 'Chat', reports: 'Reports', projects: 'Projects', skills: 'Skills', connectors: 'Connections', compare: 'Compare', start: 'Guided setup', notfound: 'Page not found' }[view.value] || 'Chat'))
 const pinnedRuns = computed(() => pins.value.map((name) => runs.value.find((r) => r.name === name)).filter(Boolean))
 const shortcutsOpen = ref(false)
@@ -644,7 +667,7 @@ const RunCard = defineComponent({
 .ws .ws-side-alert{display:flex;flex-wrap:wrap;align-items:flex-start;gap:6px 8px;margin:6px 4px;padding:8px 10px;border:1px solid color-mix(in srgb,var(--no) 35%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--no) 7%,var(--panel));color:var(--text);font-size:12px;line-height:18px}
 .ws .ws-side-alert>svg{flex-shrink:0;margin-top:2px;color:var(--no)}
 .ws .ws-side-alert>span{flex:1;min-width:0}
-.ws .ws-side-alert .ws-retry{min-height:28px;padding:2px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;cursor:pointer}
+.ws .ws-side-alert .ws-retry,.ws .ws-foot .ws-side-alert .ws-retry{display:inline-flex;align-items:center;width:auto;margin:0;min-height:28px;padding:2px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;font-size:12px;cursor:pointer}
 .ws .ws-sync:not([role=alert]){border-color:var(--line);background:transparent}.ws .ws-sync:not([role=alert])>svg{color:var(--muted)}
 .ws .ws-side-loading{display:grid;gap:8px;padding:8px 10px}.ws .ws-side-loading span{display:block;height:10px;border-radius:5px;background:color-mix(in srgb,var(--muted) 18%,transparent)}.ws .ws-side-loading span+span{width:70%}
 .ws .ws-brand-row{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.ws .ws-brand-row .ws-brand{flex:1;min-width:0}
