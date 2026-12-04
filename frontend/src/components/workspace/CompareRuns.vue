@@ -4,18 +4,24 @@
       <div class="compare-title-row"><h1><GitCompare :size="20" aria-hidden="true" />Compare experiments</h1><InfoHint label="How to read this comparison">Two saved runs side by side. Every number is simulated: read which way a difference points, not its size.</InfoHint></div>
     </header>
 
-    <div v-if="runs.length" class="compare-pick">
+    <div v-if="runList.length" class="compare-pick">
       <label v-for="side in ['a', 'b']" :key="side">
         <span>Experiment {{ side.toUpperCase() }}</span>
         <select :value="picks[side]" :aria-label="`Experiment ${side.toUpperCase()}`" @change="choose(side, $event.target.value)">
           <option value="">Choose a run…</option>
-          <option v-for="r in runs" :key="r.name" :value="r.name" :title="r.title || r.name" :disabled="r.name === picks[side === 'a' ? 'b' : 'a']">{{ r.title || r.name }}{{ r.name === picks[side === 'a' ? 'b' : 'a'] ? ` (Experiment ${side === 'a' ? 'B' : 'A'})` : '' }}</option>
+          <option v-for="r in runList" :key="r.name" :value="r.name" :title="r.title || r.name" :disabled="r.name === picks[side === 'a' ? 'b' : 'a']">{{ r.title || r.name }}{{ r.name === picks[side === 'a' ? 'b' : 'a'] ? ` (Experiment ${side === 'a' ? 'B' : 'A'})` : '' }}</option>
         </select>
       </label>
       <Button type="button" variant="outline" size="icon" class="compare-swap" aria-label="Swap A and B" title="Swap A and B" :disabled="!picks.a || !picks.b" @click="swap"><ArrowLeftRight :size="16" aria-hidden="true" /></Button>
     </div>
 
-    <FxEmptyState v-if="!runs.length && !picks.a && !picks.b" class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="No saved experiments yet" description="Run a market test from the chat. Once two runs are saved you can compare them here.">
+    <LoadingSkeleton v-if="listState === 'loading' && !picks.a && !picks.b" variant="cards" :lines="3" label="Loading saved experiments" />
+    <div v-else-if="listState === 'error' && !picks.a && !picks.b" class="compare-alert" role="alert">
+      <CircleAlert :size="18" aria-hidden="true" />
+      <div><strong>Couldn’t load your experiments</strong><p>{{ listError || checkError || 'The list of saved runs did not load. Your runs are still saved.' }}</p></div>
+      <Button variant="outline" size="sm" :disabled="checking" @click="retryList"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
+    </div>
+    <FxEmptyState v-else-if="listState === 'empty' && !picks.a && !picks.b" class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="No saved experiments yet" description="Run a market test from the chat. Once two runs are saved you can compare them here.">
       <Button as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: 'Help me plan a market test. Ask about my product, target audience, and decision.' } }">Plan a test in chat</RouterLink></Button>
     </FxEmptyState>
     <div v-else-if="same" role="status">
@@ -80,6 +86,7 @@ import { api } from '../../workspace/api'
 import { intentOption, sharedIntentMax } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
 import { runLink } from '../../router/links.js'
+import { runListState } from '../../workspace/overviewInsights'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -87,9 +94,33 @@ const props = defineProps({
   // inside a chat message: no page header, and the picks live on the message instead of the address
   embedded: { type: Boolean, default: false },
   a: { type: String, default: '' },
-  b: { type: String, default: '' }
+  b: { type: String, default: '' },
+  // the run list's own load, when the parent passes it: still loading, or the error it failed with
+  listLoading: { type: Boolean, default: false },
+  listError: { type: String, default: '' }
 })
-const emit = defineEmits(['pick'])
+const emit = defineEmits(['pick', 'refresh'])
+
+// "No saved experiments" only after a list request really came back empty. While the parent does not pass its
+// load state, this page asks /api/runs once itself and uses that answer (and its runs) instead.
+const fetchedRuns = ref([]), checking = ref(false), checkError = ref('')
+const runList = computed(() => (props.runs.length ? props.runs : fetchedRuns.value))
+async function checkList() {
+  if (checking.value) return
+  checking.value = true
+  checkError.value = ''
+  try {
+    const list = await api('/api/runs')
+    fetchedRuns.value = Array.isArray(list?.runs) ? list.runs : []
+  } catch (e) {
+    checkError.value = e?.message || 'The list of saved runs did not load.'
+  } finally {
+    checking.value = false
+  }
+}
+function retryList() { checkError.value = ''; emit('refresh'); if (!props.listError) checkList() }
+const listState = computed(() => runListState({ runs: runList.value, loading: props.listLoading, error: props.listError, checking: checking.value, checkError: checkError.value }))
+watch(() => !props.runs.length && !props.listLoading && !props.listError, (missing) => { if (missing) checkList() }, { immediate: true })
 const route = useRoute(), router = useRouter()
 const picks = computed(() => (props.embedded
   ? { a: props.a || '', b: props.b || '' }
@@ -164,7 +195,8 @@ const intentCharts = computed(() => {
 .compare.embedded { max-width: none; margin: 14px 0 0; padding: 0; }
 .compare-head h1 { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 650; letter-spacing: -0.3px; }
 .compare-head h1 svg { color: var(--accent); flex-shrink: 0; }
-.compare-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 20px 0; }
+.compare-head { margin-bottom: 20px; }
+.compare-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 0 0 20px; }
 .compare.embedded .compare-pick { margin: 0 0 14px; }
 .compare-pick label { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 200px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .compare-pick select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }

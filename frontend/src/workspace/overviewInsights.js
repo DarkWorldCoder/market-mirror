@@ -264,6 +264,19 @@ export function exportPlan(filters, total, shown) {
   }
 }
 
+/**
+ * What an empty run list means, decided only from real request results: 'loading' while the list (or this page's
+ * own check of it) is in flight, 'error' when a request for the list failed, 'empty' when it succeeded with no
+ * runs, 'ready' when there are runs. Counts from other endpoints never turn into an error: /api/runs/insights
+ * counts every folder on disk, while /api/runs keeps only the runs this workspace may open.
+ */
+export function runListState({ runs, loading = false, error = '', checking = false, checkError = '' } = {}) {
+  if (arr(runs).length) return 'ready'
+  if (error || checkError) return 'error'
+  if (loading || checking) return 'loading'
+  return 'empty'
+}
+
 /** Reports page summary in one line: "20 runs · 5,841 simulated people · 12 with a decision". */
 export function runsLine(runs, format = (n) => n.toLocaleString('en-US')) {
   const list = arr(runs)

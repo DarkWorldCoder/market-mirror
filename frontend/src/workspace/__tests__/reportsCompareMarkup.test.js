@@ -41,3 +41,12 @@ test('compare will not offer the run already picked on the other side (#667, CO2
 test('the report explorer labels agents as people and accounts (RP6)', () => {
   assert.match(read('ResultTree.vue'), /agents: 'Agents \(people and accounts\)'/)
 })
+
+test('compare shows loading, error and empty only for what the list request returned (review of #956)', () => {
+  const source = read('CompareRuns.vue')
+  assert.match(source, /<LoadingSkeleton v-if="listState === 'loading'/)
+  assert.match(source, /v-else-if="listState === 'error'[^"]*" class="compare-alert" role="alert"/)
+  assert.match(source, /v-else-if="listState === 'empty'[^"]*" class="compare-empty big"/)
+  assert.match(source, /listLoading: \{ type: Boolean/)
+  assert.match(source, /listError: \{ type: String/)
+})
