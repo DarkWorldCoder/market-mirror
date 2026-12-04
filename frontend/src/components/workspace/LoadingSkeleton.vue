@@ -2,17 +2,19 @@
   <div class="ws-skeleton" :class="variant" role="status" aria-live="polite">
     <span class="sr-only">{{ label }}</span>
     <template v-if="variant === 'cards'">
-      <div class="ws-skeleton-cards" aria-hidden="true"><i v-for="n in 4" :key="n"></i></div>
-      <i v-for="n in lines" :key="`l${n}`" class="ws-skeleton-line" aria-hidden="true" :style="{ width: widths[(n - 1) % widths.length] }"></i>
+      <div class="ws-skeleton-cards" aria-hidden="true"><ShimmerSkeleton v-for="n in 4" :key="n" height="58px" radius="12px" /></div>
+      <ShimmerSkeleton v-for="n in lines" :key="`l${n}`" :width="widths[(n - 1) % widths.length]" height="12px" radius="8px" />
     </template>
-    <div v-else-if="variant === 'block'" class="ws-skeleton-block" aria-hidden="true" :style="{ height: `${height}px` }"></div>
+    <ShimmerSkeleton v-else-if="variant === 'block'" :height="`${height}px`" radius="12px" />
     <template v-else>
-      <i v-for="n in lines" :key="n" class="ws-skeleton-line" aria-hidden="true" :style="{ width: widths[(n - 1) % widths.length] }"></i>
+      <ShimmerSkeleton v-for="n in lines" :key="n" :width="widths[(n - 1) % widths.length]" height="12px" radius="8px" />
     </template>
   </div>
 </template>
 <script setup>
 // A quiet placeholder in the shape of what is loading; screen readers hear the label instead.
+// The bars are the fx ShimmerSkeleton (a slow sweep, still under reduced motion).
+import ShimmerSkeleton from '../fx/ShimmerSkeleton.vue'
 defineProps({
   label: { type: String, default: 'Loading' },
   lines: { type: Number, default: 3 },
@@ -23,12 +25,6 @@ const widths = ['92%', '78%', '64%', '86%', '52%']
 </script>
 <style scoped>
 .ws-skeleton { display: grid; gap: 10px; padding: 4px 0; min-width: 0; }
-.ws-skeleton i, .ws-skeleton-block { display: block; border-radius: 8px; background: color-mix(in srgb, var(--line) 45%, var(--panel-2)); animation: ws-skeleton-pulse 1.6s ease-in-out infinite; }
-.ws-skeleton-line { height: 12px; }
 .ws-skeleton-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; margin-bottom: 4px; }
-.ws-skeleton-cards i { height: 58px; border-radius: 12px; }
-.ws-skeleton-block { width: 100%; border-radius: 12px; }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-@keyframes ws-skeleton-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
-@media (prefers-reduced-motion: reduce) { .ws-skeleton i, .ws-skeleton-block { animation: none; opacity: .8; } }
 </style>
