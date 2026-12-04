@@ -41,7 +41,7 @@ function fromSummary(d) {
   const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(s.expected_convert_yes) ?? num(s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
   return {
     intro: 'The overall verdict for this experiment and how each audience responded.',
-    cards: compact([card('Decision', plain(dec.decision)), card('Simulated people', mk.people ?? d.agents), card('Would buy', pct(o.convert_yes)), card('Maybe', pct(o.convert_maybe)), card('Would not', pct(o.convert_no))]),
+    cards: compact([card('Decision', plain(dec.decision)), card('Simulated people', mk.people), num(mk.people) === null ? card('Agents in the social run', num(d.agents), 'people and accounts, not only buyers') : null,card('Would buy', pct(o.convert_yes)), card('Maybe', pct(o.convert_maybe)), card('Would not', pct(o.convert_no))]),
     sections: compact([
       dec.summary && { type: 'summary', title: 'In one line', text: dec.summary },
       // the bars use the chance people stated when it is saved, which is not the same number as the yes share above
@@ -153,9 +153,9 @@ function fromFeedTest(d) {
 function fromAgentStats(d) {
   const rows = (Array.isArray(d) ? d : d.agents || []).filter((a) => num(a.total_actions) !== null)
   return {
-    intro: 'How active each simulated person was on the simulated social sites.',
-    cards: compact([card('People', rows.length), card('Actions in total', rows.reduce((t, a) => t + a.total_actions, 0))]),
-    sections: compact([rows.length && { type: 'bars', title: 'Most active people', unit: '', rows: [...rows].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15).map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
+    intro: 'How active each simulated person and account (brand, communities) was on the simulated social sites.',
+    cards: compact([card('People and accounts', rows.length), card('Actions in total', rows.reduce((t, a) => t + a.total_actions, 0))]),
+    sections: compact([rows.length && { type: 'bars', title: 'Most active people and accounts', unit: '', rows: [...rows].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15).map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
   }
 }
 function fromConfig(d) {
