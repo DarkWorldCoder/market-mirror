@@ -6,7 +6,7 @@
   under reduced motion. Use it for the one primary action on a screen.
 -->
 <template>
-  <component :is="as" class="fx-shimmer" :class="{ 'fx-shimmer--still': reduced }" :type="as === 'button' ? type : undefined" :disabled="as === 'button' ? disabled : undefined" :aria-disabled="as !== 'button' && disabled ? 'true' : undefined" :style="{ '--fx-shimmer-speed': `${speed}s` }">
+  <component :is="tag" v-bind="linkAttrs" class="fx-shimmer" :class="{ 'fx-shimmer--still': reduced }" :type="tag === 'button' ? type : undefined" :disabled="tag === 'button' ? disabled : undefined" :style="{ '--fx-shimmer-speed': `${speed}s` }">
     <span class="fx-shimmer__spark" aria-hidden="true"></span>
     <span class="fx-shimmer__backdrop" aria-hidden="true"></span>
     <span class="fx-shimmer__label"><slot /></span>
@@ -14,16 +14,29 @@
 </template>
 
 <script setup>
+import { computed, useAttrs } from 'vue'
 import { useReducedMotion } from './composables.js'
+import { shimmerTag } from './motion.js'
 
-defineProps({
+defineOptions({ inheritAttrs: false })
+const props = defineProps({
+  /** 'button', 'a' or a component such as RouterLink; pass href or to as usual. */
   as: { type: [String, Object], default: 'button' },
   type: { type: String, default: 'button' },
+  /** Disabled always renders a real disabled <button>, so a link cannot be followed by click or Enter. */
   disabled: { type: Boolean, default: false },
   /** Seconds per turn of the shimmer. */
   speed: { type: Number, default: 3 },
 })
+const attrs = useAttrs()
 const reduced = useReducedMotion()
+const tag = computed(() => shimmerTag(props.as, props.disabled))
+// A disabled button must not keep link targets or click handlers that would still fire.
+const linkAttrs = computed(() => {
+  if (!props.disabled) return attrs
+  const { href, to, onClick, target, rel, ...rest } = attrs
+  return rest
+})
 </script>
 
 <style scoped>
@@ -41,7 +54,7 @@ const reduced = useReducedMotion()
 .fx-shimmer:hover { box-shadow: 0 2px 4px rgb(0 0 0 / 10%), 0 10px 24px rgb(0 0 0 / 14%); }
 .fx-shimmer:active { transform: translateY(1px); }
 .fx-shimmer:focus-visible { outline: 2px solid var(--accent, #70530d); outline-offset: 3px; }
-.fx-shimmer:disabled, .fx-shimmer[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
+.fx-shimmer:disabled { opacity: .55; cursor: not-allowed; }
 .fx-shimmer__spark {
   position: absolute; z-index: -2; left: 50%; top: 50%; width: max(200%, 12rem); aspect-ratio: 1; translate: -50% -50%;
   background: conic-gradient(from 0deg, transparent 0 290deg, var(--fx-shimmer-glint) 340deg, transparent 360deg);
