@@ -106,6 +106,34 @@ test('the person card closes and stays closed while the page keeps the same pers
   assert.equal(card.isOpen.value, false)
 })
 
+test('searchPeople matches every word, caps the list and groups by segment', () => {
+  const people = [
+    { agent_id: 1, name: 'Subhajit Mukherjee', city: 'Siliguri', country: 'India', segment: 'India young professionals' },
+    { agent_id: 2, name: 'José Reyes', city: 'Cebu City', country: 'Philippines', segment: 'Philippines parents' },
+    { agent_id: 3, name: 'Asha Patel', city: 'Pune', country: 'India', segment: 'India parents' },
+    { agent_id: 4, name: 'Ravi Kumar', city: 'Pune', country: 'India', segment: 'India young professionals' },
+    { agent_id: 5, name: 'No Segment' }
+  ]
+  const all = geo.searchPeople(people, '')
+  assert.equal(all.total, 5)
+  assert.deepEqual(all.groups.map((g) => g.segment), ['India young professionals', 'Philippines parents', 'India parents', 'Unspecified segment'])
+  assert.deepEqual(all.groups[0].items.map((p) => p.agent_id), [1, 4])
+  // accents and word order do not matter; every word must match somewhere
+  assert.deepEqual(geo.searchPeople(people, 'jose cebu').groups.flatMap((g) => g.items.map((p) => p.agent_id)), [2])
+  assert.deepEqual(geo.searchPeople(people, 'pune india').groups.flatMap((g) => g.items.map((p) => p.agent_id)), [4, 3]) // grouped by segment
+  assert.equal(geo.searchPeople(people, 'nobody here').total, 0)
+  // the cap keeps the count of every match
+  const many = Array.from({ length: 120 }, (_, i) => ({ agent_id: i, name: `Person ${i}`, segment: i % 2 ? 'A' : 'B' }))
+  const capped = geo.searchPeople(many, 'person', 50)
+  assert.equal(capped.shown, 50)
+  assert.equal(capped.total, 120)
+  assert.equal(capped.groups.reduce((n, g) => n + g.items.length, 0), 50)
+  // a capped list takes from every segment in turn
+  assert.deepEqual(capped.groups.map((g) => [g.segment, g.items.length]), [['B', 25], ['A', 25]])
+  const lopsided = [...Array.from({ length: 80 }, (_, i) => ({ agent_id: i, name: `A${i}`, segment: 'Big' })), { agent_id: 99, name: 'Solo', segment: 'Small' }]
+  assert.deepEqual(geo.searchPeople(lopsided, '', 10).groups.map((g) => [g.segment, g.items.length]), [['Big', 9], ['Small', 1]])
+})
+
 test('firstOf shows a page of a list with the full count', () => {
   const list = Array.from({ length: 95 }, (_, i) => i)
   assert.deepEqual(geo.firstOf(list, 40), { items: list.slice(0, 40), total: 95, more: 55 })

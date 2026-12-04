@@ -17,7 +17,7 @@
       <template v-if="people.length && visible && !expanded">
         <div v-if="view === 'map'">
           <WorldFlowMap :index="index" :story="story" :harvest="harvest" :responses="survey?.responses || []" :theme="theme" :live="isRunning" :height="isPhone ? 260 : 340" :selected="selectedId" @select="selectPerson" @profile="showProfile('cardRef')" />
-          <label class="audience-person-pick">Person<select v-model="selectedId" aria-label="Choose a simulated person"><option v-for="p in people" :key="p.agent_id" :value="String(p.agent_id)">{{ p.name || `Person ${p.agent_id}` }} · {{ p.segment || p.country || 'no segment' }}</option></select></label>
+          <PersonPicker v-model="selectedId" :people="people" :verdicts="verdicts" label="Person" />
           <AudiencePersonCard v-if="selectedPerson" ref="cardRef" v-bind="cardProps" tabindex="-1" />
         </div>
         <div v-else ref="sceneHost"><PersonaScene :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="isRunning ? detail?.status || '' : ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" /></div>
@@ -43,7 +43,7 @@
           </div>
           <template v-if="view === 'map'">
             <WorldFlowMap big :index="index" :story="story" :harvest="harvest" :responses="survey?.responses || []" :theme="theme" :live="isRunning" :height="480" :selected="selectedId" @select="selectPerson" @profile="showProfile('dialogCardRef')" />
-            <label class="audience-person-pick">Person<select v-model="selectedId" aria-label="Choose a simulated person"><option v-for="p in people" :key="p.agent_id" :value="String(p.agent_id)">{{ p.name || `Person ${p.agent_id}` }} · {{ p.segment || p.country || 'no segment' }}</option></select></label>
+            <PersonPicker v-model="selectedId" :people="people" :verdicts="verdicts" label="Person" />
             <AudiencePersonCard v-if="selectedPerson" ref="dialogCardRef" v-bind="cardProps" tabindex="-1" />
           </template>
           <PersonaScene v-else :people="people" :activity="activity" :timeline="timeline" :responses="survey?.responses || []" :theme="theme" :status="isRunning ? detail?.status || '' : ''" :checked-at="checkedAt" :selected-person-id="selectedId" :thoughts="harvest?.entries || []" :edges="edges" :names="names" @select="selectPerson" />
@@ -59,6 +59,7 @@ import InfoHint from './InfoHint.vue'
 import { Globe2, LoaderCircle, Map as MapIcon, Maximize2, UsersRound } from 'lucide-vue-next'
 import EChart from './EChart.vue'
 import AudiencePersonCard from './AudiencePersonCard.vue'
+import PersonPicker from './PersonPicker.vue'
 import { api } from '../../workspace/api'
 import { peopleOption } from '../../workspace/charts'
 import { segmentPalette } from '../../workspace/geoPlace'
@@ -78,6 +79,8 @@ const index = computed(() => config.value?.persona_index || [])
 const people = computed(() => index.value.filter(person => (person.kind || 'persona') === 'persona'))
 const names = computed(() => Object.fromEntries(index.value.map(person => [String(person.agent_id), person.name])))
 const segments = computed(() => [...new Set(people.value.map(p => p.segment || 'Unspecified segment'))])
+// each person's simulated answer, for the picker
+const verdicts = computed(() => Object.fromEntries((survey.value?.responses || []).map(r => [String(r.agent_id), String(r?.answer?.would_convert || '').toLowerCase()]).filter(([, v]) => /^(yes|maybe|no)$/.test(v))))
 const selectedPerson = computed(() => people.value.find(person => String(person.agent_id) === selectedId.value))
 const edges = computed(() => feedEdges(story.value))
 // A saved "running" status is live only when the simulation is on this backend or the run was saved in the last
@@ -149,6 +152,6 @@ onBeforeUnmount(() => { phoneQuery?.removeEventListener?.('change', onPhoneChang
 <style scoped>
 .audience-card-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:13px;font-weight:550;margin-bottom:16px}.audience-card-toolbar>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}.audience-card-toolbar>div>button{display:grid;place-items:center;width:30px;height:30px;border:1px solid var(--line);border-radius:8px;background:var(--panel);cursor:pointer}
 .audience-views{display:inline-flex;gap:2px;padding:3px;border:1px solid var(--line);border-radius:9px;background:var(--panel-2)}.audience-views button{display:inline-flex;align-items:center;gap:5px;border:0;background:none;border-radius:6px;padding:4px 10px;font-size:12px;font-weight:500;color:var(--muted);cursor:pointer}.audience-views button[aria-pressed='true']{background:var(--panel);color:var(--text);box-shadow:0 1px 2px rgb(0 0 0 / 10%)}.audience-expanded-body>.audience-views{margin-bottom:12px}
-.audience-person-pick{display:flex;align-items:center;gap:8px;margin-top:14px;font-size:12px;color:var(--muted)}.audience-person-pick select{flex:1;min-width:0;max-width:420px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);padding:6px 8px;font:inherit;font-size:12.5px}
+
 :global(.audience-expanded-dialog){width:min(1180px,calc(100vw - 24px))!important;max-width:1180px!important;height:90dvh;max-height:90dvh;display:flex!important;flex-direction:column;padding:0!important;gap:0!important;overflow:hidden;background:var(--panel)!important;color:var(--text)!important;border-radius:20px!important}.audience-expanded-header{padding:20px 26px;border-bottom:1px solid var(--line);flex-shrink:0}.audience-expanded-body{overflow:auto;min-height:0;padding:22px 26px}.audience-expanded-body :deep(.persona-viewport){height:min(46dvh,440px)}.run-audience-card{border:1px solid var(--line);border-radius:17px;padding:20px;background:var(--panel);margin-top:17px;min-width:0}.audience-card-loading{display:flex;align-items:center;gap:9px;min-height:120px;font-size:12px;color:var(--muted)}.audience-card-loading svg{animation:audience-card-spin 1s linear infinite}.audience-country{margin-top:20px;padding-top:15px;border-top:1px solid var(--line)}.audience-country>summary{font-size:12px;cursor:pointer}.run-audience-card :deep(.persona-viewport){height:330px}.ws-note{font-size:11px;line-height:1.7;color:var(--muted)}.audience-empty{display:grid;justify-items:center;gap:6px;padding:32px 20px;text-align:center;border:1px dashed var(--line);border-radius:12px;background:var(--panel-2);color:var(--muted);font-size:13px}.audience-empty b{color:var(--text);font-size:14px}.audience-empty span{max-width:46ch;line-height:1.5}.run-audience-card :deep(.apc:focus-visible){outline:2px solid var(--accent);outline-offset:2px}@keyframes audience-card-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.audience-card-loading svg{animation:none}}@media(max-width:600px){.run-audience-card{padding:15px}.run-audience-card :deep(.persona-viewport){height:280px}.audience-views button{padding:4px 8px}}
 </style>

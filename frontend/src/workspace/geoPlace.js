@@ -101,6 +101,36 @@ export function personCard(selected) {
   }
 }
 
+/**
+ * People for the person picker: everyone whose name, city, country or segment contains every word of `term`
+ * (any order, case and accents ignored), at most `limit` of them, grouped by segment in the run's segment order.
+ * Returns { groups: [{ segment, items }], shown, total } where total counts every match.
+ */
+export function searchPeople(people, term = '', limit = 50) {
+  const fold = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  const words = fold(term).split(/\s+/).filter(Boolean)
+  const order = [], matches = new Map()
+  let total = 0
+  for (const p of people || []) {
+    const segment = p.segment || 'Unspecified segment'
+    if (!matches.has(segment)) { matches.set(segment, []); order.push(segment) }
+    const hay = fold([p.name, p.city, p.country, segment].join(' '))
+    if (words.length && !words.every((w) => hay.includes(w))) continue
+    matches.get(segment).push(p)
+    total++
+  }
+  // take the matches in turn from each segment, so a capped list still shows every segment that matched
+  const picked = new Map(order.map((s) => [s, []]))
+  let shown = 0
+  for (let i = 0; shown < Math.min(limit, total); i++) {
+    for (const s of order) {
+      const p = matches.get(s)[i]
+      if (p && shown < limit) { picked.get(s).push(p); shown++ }
+    }
+  }
+  return { groups: order.filter((s) => picked.get(s).length).map((segment) => ({ segment, items: picked.get(segment) })), shown, total }
+}
+
 /** The first `shown` items, with the full count, for lists that load more in steps. */
 export function firstOf(list, shown) {
   const all = list || []

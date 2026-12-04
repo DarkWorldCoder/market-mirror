@@ -3,8 +3,7 @@
     <div class="persona-heading"><div><h3>Your simulated audience</h3><p>{{ people.length.toLocaleString() }} people · {{ segments.length }} segments</p></div><span v-if="isRunning" class="persona-status live">Updating</span></div>
     <div class="persona-controls">
       <label>View<select v-model="viewMode"><option value="world">World</option><option value="segments">Segments</option></select></label>
-      <label>Find a person<input v-model="search" type="search" placeholder="Name, country or segment" /></label>
-      <label>Person<select v-model="selectedId" @change="focusSelected"><option v-for="p in matchingPeople" :key="p.agent_id" :value="String(p.agent_id)">{{ p.name || `Person ${p.agent_id}` }}</option></select></label>
+      <PersonPicker v-model="selectedId" class="persona-pick" :people="people" :verdicts="verdicts" label="Find a person" @update:model-value="focusSelected" />
       <label v-if="rounds.length">Activity<select v-model="roundIndex"><option value="all">All recorded rounds</option><option v-for="(r, i) in rounds" :key="r.round_num ?? i" :value="String(i)">Round {{ r.round_num ?? i }} · {{ r.active_agents_count ?? r.active_agents?.length ?? 'unknown' }} active</option></select></label>
       <button class="ws-btn" @click="resetView">Reset view</button>
     </div>
@@ -33,6 +32,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { geoEquirectangular, geoPath } from 'd3'
 import { countries, countryCenter, geographicPoint } from '../../workspace/audienceGeography'
 import AudiencePersonCard from './AudiencePersonCard.vue'
+import PersonPicker from './PersonPicker.vue'
 import { segmentPalette } from '../../workspace/geoPlace'
 
 const props = defineProps({ people: { type: Array, default: () => [] }, activity: { type: Array, default: () => [] }, timeline: { type: Array, default: () => [] }, responses: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, status: { type: String, default: '' }, checkedAt: { type: String, default: '' }, selectedPersonId: { type: String, default: '' }, thoughts: { type: Array, default: () => [] }, edges: { type: Array, default: () => [] }, names: { type: Object, default: () => ({}) }, showProfile: { type: Boolean, default: true } })
@@ -40,6 +40,7 @@ const emit = defineEmits(['select'])
 const host = ref(null), failure = ref(''), selectedId = ref(props.selectedPersonId), hovered = ref(null), search = ref(''), roundIndex = ref('all'), viewMode = ref('world')
 const unlocatedCount = computed(() => props.people.filter(person => !countryCenter(person.country)).length)
 const segments = computed(() => [...new Set(props.people.map(p => p.segment || 'Unspecified segment'))])
+const verdicts = computed(() => Object.fromEntries(props.responses.map(r => [String(r.agent_id), String(r?.answer?.would_convert || '').toLowerCase()]).filter(([, v]) => /^(yes|maybe|no)$/.test(v))))
 const matchingPeople = computed(() => { const q = search.value.trim().toLowerCase(); return props.people.filter(p => `${p.name} ${p.country} ${p.segment}`.toLowerCase().includes(q)) })
 const selected = computed(() => props.people.find(p => String(p.agent_id) === selectedId.value))
 const selectedActivity = computed(() => props.activity.find(p => String(p.agent_id) === selectedId.value))
@@ -237,6 +238,7 @@ onBeforeUnmount(() => {
 </style>
 
 <style scoped>
+.persona-controls .persona-pick { margin-top: 0; min-width: min(100%, 240px); flex: 1 1 240px; }
 .persona-scene .persona-legend { list-style: none; margin: 10px 0 6px; padding: 0; display: flex; flex-wrap: wrap; gap: 5px 12px; }
 .persona-legend li { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; line-height: 1.4; }
 .persona-legend li i { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; }
