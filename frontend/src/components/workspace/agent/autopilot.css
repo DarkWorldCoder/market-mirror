@@ -19,6 +19,7 @@
 .ap-note { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; display: flex; gap: 5px; align-items: baseline; flex-wrap: wrap; }
 .ap-note svg { flex-shrink: 0; align-self: center; }
 .ap-warn { color: #b45309; }
+.ap-code { font-size: 11px; padding: 0 4px; border-radius: 4px; background: var(--panel-2); overflow-wrap: anywhere; }
 .ap-adapt { font-style: italic; }
 .ap-notes { margin: 10px 0 0; padding: 8px 12px 8px 26px; border: 1px dashed var(--line); border-radius: 10px; font-size: 12px; color: var(--muted); }
 .ap-check { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; font-size: 12px; cursor: pointer; }

@@ -74,6 +74,7 @@ BACKOFF_S = _env_float("MM_AUTOPILOT_BACKOFF_S", 5.0)
 TICK_S = _env_float("MM_AUTOPILOT_TICK_S", 3.0)
 JOB_TIMEOUT_S = _env_float("MM_AUTOPILOT_JOB_TIMEOUT_S", 6 * 3600)
 STOP_GRACE_S = _env_float("MM_AUTOPILOT_STOP_GRACE_S", 20.0)
+PENDING_S = 30.0                    # a stretch being queued counts as active this long
 
 
 class PlanError(ValueError):
@@ -87,7 +88,9 @@ class PlanError(ValueError):
 # ---------------------------------------------------------------------------------------------- helpers
 
 def fingerprint(step: Dict[str, Any]) -> str:
-    raw = step["tool"] + ":" + json.dumps(step.get("args") or {}, sort_keys=True, ensure_ascii=False, default=str)
+    """The approved shape of a step: its tool, its arguments and its fallback."""
+    raw = step["tool"] + ":" + json.dumps({"args": step.get("args") or {}, "fallback": step.get("fallback")},
+                                          sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
 
 
@@ -240,8 +243,10 @@ class QueueScheduler:
         from ...models.task import TaskManager
         from ...db import repo
         task_id = TaskManager().create_task("autopilot", {"plan_id": plan_id})
+        # spends "out_of_process": the tools spend in the engine, not on this job's thread, so a stretch the server
+        # interrupts is always held for approval by the queue, never retried on its own
         jobs.submit(task_id, None, kind="autopilot", subject=plan_id, handler="autopilot",
-                    payload={"plan_id": plan_id}, spends=False,
+                    payload={"plan_id": plan_id, "job_id": task_id}, spends="out_of_process",
                     workspace="local" if workspace == repo.LOCAL_WORKSPACE else workspace)
         return task_id
 
@@ -298,10 +303,12 @@ class Autopilot:
         return get_db()
 
     # ---- storage ------------------------------------------------------------------------
-    def _row(self, conn, plan_id: str, workspace: Optional[str]) -> Dict[str, Any]:
+    def _row(self, conn, plan_id: str, workspace: Optional[str], lock: bool = False) -> Dict[str, Any]:
         if not isinstance(plan_id, str) or not PLAN_ID.fullmatch(plan_id):
             raise PlanError("There is no such Autopilot plan.", 404)
-        row = conn.one("SELECT * FROM autopilot_plans WHERE id=?", (plan_id,))
+        # SQLite's BEGIN IMMEDIATE already holds the write lock; Postgres locks the row for this transaction
+        lock_sql = " FOR UPDATE" if lock and getattr(conn, "dialect", "sqlite") == "postgres" else ""
+        row = conn.one("SELECT * FROM autopilot_plans WHERE id=?" + lock_sql, (plan_id,))
         if not row or (workspace is not None and row["workspace_id"] != workspace):
             raise PlanError("There is no such Autopilot plan.", 404)
         plan = json.loads(row["plan"])
@@ -310,13 +317,19 @@ class Autopilot:
         return plan
 
     def _write(self, conn, plan: Dict[str, Any]) -> None:
+        """Write the plan only over the revision it was read at (compare-and-set), so no update is ever lost."""
         from ...db import now_ms
-        plan["revision"] = int(plan.get("revision") or 0) + 1
+        read_at = int(plan.get("revision") or 0)
+        plan["revision"] = read_at + 1
         body = {k: v for k, v in plan.items() if k not in ("status", "revision", "workspace_id", "user_id",
                                                              "session_id", "job")}
-        conn.execute("UPDATE autopilot_plans SET status=?, revision=?, plan=?, job_id=?, updated_at=? WHERE id=?",
-                     (plan["status"], plan["revision"], json.dumps(body, ensure_ascii=False, default=str),
-                      plan.get("job"), now_ms(), plan["id"]))
+        cur = conn.execute("UPDATE autopilot_plans SET status=?, revision=?, plan=?, job_id=?, updated_at=? "
+                           "WHERE id=? AND revision=?",
+                           (plan["status"], plan["revision"], json.dumps(body, ensure_ascii=False, default=str),
+                            plan.get("job"), now_ms(), plan["id"], read_at))
+        if getattr(cur, "rowcount", 1) != 1:
+            plan["revision"] = read_at
+            raise PlanError("The plan changed at the same moment. Try again.", 409)
 
     def get(self, plan_id: str, workspace: Optional[str] = None) -> Dict[str, Any]:
         with self.db().transaction() as conn:
@@ -325,7 +338,7 @@ class Autopilot:
     def mutate(self, plan_id: str, fn: Callable[[Dict[str, Any]], Any], workspace: Optional[str] = None) -> Any:
         """Read, change and write one plan in a single write transaction; returns fn's value."""
         with self.db().transaction() as conn:
-            plan = self._row(conn, plan_id, workspace)
+            plan = self._row(conn, plan_id, workspace, lock=True)
             out = fn(plan)
             self._write(conn, plan)
             return out
@@ -468,14 +481,42 @@ class Autopilot:
             sid = item.get("id") if keep_ids and isinstance(item.get("id"), str) and re.fullmatch(r"s\d{1,2}", item["id"]) \
                 else f"s{start + len(out)}"
             cls = T.classify(name, args)
+            fallback = self._check_fallback(plan, name, args, cls, item.get("fallback"))
             out.append({"id": sid, "phase": phase, "tool": name, "label": _step_label(name, args),
                         "args": args, "why": _short(item.get("why") or "", 300), "cost": cls["cost"],
                         "outside_notes": cls["notes"], "estimate": None, "status": WAITING, "attempts": 0,
                         "note": "", "result": None, "error": None, "job": None, "cap_id": None, "spent_usd": 0.0,
-                        "retry_at": None, "added_by": added_by, "fallback": item.get("fallback") if isinstance(
-                            item.get("fallback"), dict) else None, "simulated": name in T.SIMULATED,
+                        "retry_at": None, "added_by": added_by, "fallback": fallback, "simulated": name in T.SIMULATED,
                         "started_at": None, "finished_at": None})
         return out
+
+    def _check_fallback(self, plan: Dict[str, Any], name: str, args: Dict[str, Any], cls: Dict[str, Any],
+                        fallback: Any) -> Optional[Dict[str, Any]]:
+        """A step's fallback: argument overrides for its second try, kept only when the same tool with those
+        arguments is not refused and costs no more (cost class and outside contact) than the step itself."""
+        if fallback is None:
+            return None
+        label = T.LABELS.get(name, name)
+        if not isinstance(fallback, dict) or not fallback or len(json.dumps(fallback, default=str)) > 4000:
+            plan["notes"].append(f"Left out the fallback of {label}: it was not a set of argument changes.")
+            return None
+        merged = {**args, **copy.deepcopy(fallback)}
+        reason = T.refusal(name, merged)
+        if reason:
+            plan["notes"].append(f"Left out the fallback of {label}: {reason}")
+            return None
+        if name == "open_view":
+            try:
+                merged = T.normalize_view(merged)
+            except ValueError as e:
+                plan["notes"].append(f"Left out the fallback of {label}: {e}")
+                return None
+        fb = T.classify(name, merged)
+        if T.RANK[fb["cost"]] > T.RANK[cls["cost"]] or set(fb["notes"]) - set(cls["notes"]):
+            plan["notes"].append(f"Left out the fallback of {label}: it would cost more or contact more outside "
+                                 "sites than the step itself.")
+            return None
+        return copy.deepcopy(fallback)
 
     def _input_fields(self, plan: Dict[str, Any], raw_inputs: Any,
                       keep: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
@@ -544,7 +585,22 @@ class Autopilot:
         return {"calls": est.get("total_calls"), "usd": est.get("usd_estimate"), "people": est.get("people"),
                 "steps": est.get("model_calls") or {}, "known": est.get("usd_estimate") is not None}
 
+    def _reclassify(self, plan: Dict[str, Any], step: Dict[str, Any]) -> None:
+        """Refusal and cost class again with the form's answers filled in: a class only grows, never shrinks."""
+        applied = self._apply_inputs(plan, step["args"], step["id"])
+        reason = T.refusal(step["tool"], applied)
+        if reason:
+            self._skip(plan, step, "Refused: " + reason)
+            return
+        cls = T.classify(step["tool"], applied)
+        if T.RANK[cls["cost"]] > T.RANK[step["cost"]]:
+            step["cost"] = cls["cost"]
+        step["outside_notes"] = list(dict.fromkeys([*step["outside_notes"], *cls["notes"]]))
+
     def _estimate(self, plan: Dict[str, Any]) -> None:
+        for step in plan["steps"]:
+            if step["status"] == WAITING:
+                self._reclassify(plan, step)
         for step in plan["steps"]:
             if step["status"] == WAITING:
                 step["estimate"] = self.estimate_step(plan, step)
@@ -606,16 +662,19 @@ class Autopilot:
     # ---- 2. approval ---------------------------------------------------------------------------
     def approve(self, plan_id: str, value: Any, *, workspace: str, user: Optional[str]) -> Dict[str, Any]:
         value = value if isinstance(value, dict) else {}
+        if not isinstance(value.get("revision"), int) or isinstance(value.get("revision"), bool):
+            raise PlanError("Send the plan's revision, so the approval covers the plan you reviewed.")
 
         def ok(plan):
             if plan["status"] == NEEDS_INPUT or self._missing(plan):
                 raise PlanError("Fill in the missing inputs first.", 409)
             if plan["status"] != AWAITING:
                 raise PlanError("This plan is not waiting for approval.", 409)
-            if value.get("revision") is not None and value.get("revision") != plan["revision"]:
+            if value["revision"] != plan["revision"]:
                 raise PlanError("The plan changed since you looked at it. Review it again.", 409)
             self._estimate(plan)
-            has_spend = any(s["cost"] == T.SPEND for s in plan["steps"] if s["status"] == WAITING)
+            waiting = [s for s in plan["steps"] if s["status"] == WAITING]
+            has_spend = any(s["cost"] == T.SPEND for s in waiting)
             cap = value.get("cap_usd", plan["default_cap"])
             try:
                 cap = round(float(cap), 2)
@@ -628,7 +687,8 @@ class Autopilot:
             plan["approval"] = {"at": self.clock(), "by": user, "cap_usd": cap,
                                 "allow_outside": bool(value.get("allow_outside")),
                                 "estimate_usd": plan["estimate"]["usd"], "topups": True,
-                                "steps": {s["id"]: fingerprint(s) for s in plan["steps"] if s["status"] == WAITING}}
+                                "steps": {s["id"]: fingerprint(s) for s in waiting},
+                                "classes": {s["id"]: {"cost": s["cost"], "notes": list(s["outside_notes"])} for s in waiting}}
             plan["status"], plan["pause"], plan["control"] = RUNNING, None, None
             self.event(plan, f"Approved with a cap of {_money(cap)}"
                        + ("; outside sites allowed." if plan["approval"]["allow_outside"] else "."), kind="approval")
@@ -645,13 +705,29 @@ class Autopilot:
         parent = step.get("topup_of")
         return bool(parent and approval.get("topups") and parent in listed)
 
+    def _approved_class(self, plan: Dict[str, Any], step: Dict[str, Any]) -> Dict[str, Any]:
+        """What the approval allows this step to be: its class at approval time, or free for a step it does not list."""
+        approval = plan.get("approval") or {}
+        if self.covered(plan, step):
+            sid = step.get("topup_of") if step.get("topup_of") and step["id"] not in (approval.get("steps") or {}) \
+                else step["id"]
+            known = (approval.get("classes") or {}).get(sid)
+            if known:
+                return known
+            return {"cost": step["cost"], "notes": list(step["outside_notes"])}
+        return {"cost": T.FREE, "notes": []}
+
     # ---- 3. run --------------------------------------------------------------------------------
+    def _job_active(self, plan: Dict[str, Any]) -> bool:
+        job = plan.get("job")
+        if job == "pending":
+            return self.clock() - float(plan.get("pending_since") or 0) < PENDING_S
+        return bool(job) and self.scheduler.status(job) in JOB_ACTIVE
+
     def kick(self, plan_id: str) -> Optional[str]:
-        """Queue the next stretch of work unless one is already queued or running."""
+        """Queue the next stretch of work unless one is already queued, running or being queued."""
         def claim(plan):
-            if plan["status"] != RUNNING:
-                return None
-            if plan.get("job") and self.scheduler.status(plan["job"]) in JOB_ACTIVE:
+            if plan["status"] != RUNNING or self._job_active(plan):
                 return None
             plan["job"], plan["pending_since"] = "pending", self.clock()
             return plan["workspace_id"]
@@ -662,7 +738,7 @@ class Autopilot:
             job_id = self.scheduler.submit(plan_id, workspace)
         except Exception:  # noqa: BLE001 - the ticker tries again
             logger.exception("autopilot: cannot queue plan %s", plan_id)
-            self.mutate(plan_id, lambda p: p.update(job=None))
+            self.mutate(plan_id, lambda p: p.update(job=None) if p.get("job") == "pending" else None)
             return None
 
         def keep(plan):
@@ -672,14 +748,28 @@ class Autopilot:
         start_ticker(self)
         return job_id
 
-    def advance(self, plan_id: str) -> None:
+    def advance(self, plan_id: str, job_id: Optional[str] = None) -> None:
         """Run steps until the plan finishes, pauses, waits on a tool job or a later retry (the queue job's handler).
-        A failed step whose retry is due at once runs again here; a later retry is queued by the ticker."""
+        A failed step whose retry is due at once runs again here; a later retry is queued by the ticker. A stretch
+        whose plan is owned by another live queue job does nothing."""
         plan = self.get(plan_id)
+        current = plan.get("job")
+        if job_id and current not in (None, "pending", job_id) and self.scheduler.status(current) in JOB_ACTIVE:
+            return
+        if not self._member_ok(plan):
+            self.mutate(plan_id, lambda p: self._halt(p, "The person who approved this plan is no longer an editor "
+                                                         "of this workspace."))
+            return
         token = _enter_scope(plan)
         try:
             for _ in range(MAX_STEPS * 4):
-                action = self.mutate(plan_id, self._next)
+                armed: List[str] = []
+                try:
+                    action = self.mutate(plan_id, lambda p: self._next(p, job_id, armed))
+                except Exception:
+                    for cap_id in armed:              # a cap armed in a transaction that did not commit
+                        _lift(cap_id)
+                    raise
                 if action is None:
                     return
                 outcome = self._run(action)
@@ -689,15 +779,18 @@ class Autopilot:
         finally:
             _leave_scope(token)
 
-    def _next(self, plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        """Inside the plan's write transaction: the next step to run (marked running), or None after settling the
-        plan (finished, paused, stopped, or waiting on a job or a retry)."""
+    def _next(self, plan: Dict[str, Any], job_id: Optional[str] = None,
+              armed: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
+        """Inside the plan's write transaction: the next step to run (marked running, its cap armed and saved), or
+        None after settling the plan (finished, paused, stopped, or waiting on a job or a retry)."""
+        from ...utils import spend_cap
         while True:
             if plan["status"] != RUNNING:
                 return None
             if plan.get("control") == "pause":
                 plan["status"], plan["control"] = PAUSED, None
-                plan["pause"] = {"kind": "user", "message": "Paused. Nothing new starts until you resume."}
+                plan["pause"] = {"kind": "user", "message": "Paused. Nothing new starts until you resume.",
+                                 "options": ["resume", "stop"]}
                 self.event(plan, "Paused by you.", kind="pause")
                 return None
             step = _current(plan)
@@ -707,7 +800,10 @@ class Autopilot:
             if step["status"] == STEP_RUNNING:
                 if step.get("job"):
                     return None                       # the ticker watches the tool job
-                # a step marked running with no tool job: the process running it stopped (restart)
+                owner = step.get("owner_job")
+                if owner and owner != job_id and self.scheduler.status(owner) in JOB_ACTIVE:
+                    return None                       # another stretch is still running this step
+                # a step marked running by a stretch that is gone: the process running it stopped (restart)
                 if not self._interrupted(plan, step):
                     return None
                 continue
@@ -716,14 +812,6 @@ class Autopilot:
             if step["phase"] != plan.get("phase"):
                 plan["phase"] = step["phase"]
                 self.event(plan, f"Switched to the {step['phase']} tools.", step["id"], kind="phase")
-            reason = T.refusal(step["tool"], step["args"])
-            if reason:
-                self._skip(plan, step, "Refused: " + reason)
-                continue
-            if step["outside_notes"] and not (plan.get("approval") or {}).get("allow_outside"):
-                self._skip(plan, step, "Skipped: it contacts outside sites (" + "; ".join(step["outside_notes"])
-                           + ") and the approval did not allow that.")
-                continue
             if step["cost"] != T.FREE and not self.covered(plan, step):
                 self._pause(plan, "out_of_plan", step,
                             f"“{step['label']}” is not in the plan you approved"
@@ -733,9 +821,33 @@ class Autopilot:
             try:
                 args = self._resolve(plan, step)
             except ValueError as e:
+                step["attempts"] = int(step.get("attempts") or 0) + 1
                 self._fail(plan, step, str(e))
                 if plan["status"] != RUNNING or (step.get("retry_at") or 0) > self.clock():
                     return None
+                continue
+            # the checks again on the arguments as they will run (inputs and earlier results filled in)
+            reason = T.refusal(step["tool"], args)
+            if reason:
+                self._skip(plan, step, "Refused: " + reason)
+                continue
+            now = T.classify(step["tool"], args)
+            allowed = self._approved_class(plan, step)
+            if T.RANK[now["cost"]] > T.RANK[allowed["cost"]] or set(now["notes"]) - set(allowed["notes"]):
+                grown = [n for n in now["notes"] if n not in allowed["notes"]]
+                self._pause(plan, "grew", step,
+                            f"With earlier results filled in, “{step['label']}” would "
+                            + ("make model calls" if T.RANK[now["cost"]] > T.RANK[allowed["cost"]] and now["cost"] == T.SPEND
+                               else "do more than you approved")
+                            + (f" and {'; '.join(grown)}" if grown else "")
+                            + ". Approve it as it is now, skip it, or stop?")
+                plan["pause"]["class"] = {"cost": now["cost"], "notes": now["notes"]}
+                return None
+            notes = list(dict.fromkeys([*step["outside_notes"], *now["notes"]]))
+            if notes and not (plan.get("approval") or {}).get("allow_outside") \
+                    and step["id"] not in ((plan.get("approval") or {}).get("outside_ok") or []):
+                self._skip(plan, step, "Skipped: it contacts outside sites (" + "; ".join(notes)
+                           + ") and the approval did not allow that.")
                 continue
             remaining = None
             if step["cost"] == T.SPEND:
@@ -749,26 +861,54 @@ class Autopilot:
                                 f"“{step['label']}” needs about {_money(est)}, and {_money(max(remaining, 0))} of "
                                 f"your {_money(cap)} cap is left. Raise the cap, skip this step, or stop?")
                     return None
+                if step["tool"] != "market_test" and _team_mode():
+                    self._pause(plan, "team_cap", step,
+                                f"“{step['label']}” spends, and in team mode Autopilot cannot put a cap on it alone: "
+                                "this server has one spending cap that every workspace shares. Skip it, or stop?")
+                    return None
             step.update(status=STEP_RUNNING, attempts=int(step.get("attempts") or 0) + 1, started_at=self.clock(),
-                        error=None, retry_at=None, note="Running…")
+                        error=None, retry_at=None, note="Running…", owner_job=job_id, cap_id=None)
+            if step["cost"] == T.SPEND and step["tool"] != "market_test":
+                # armed and saved in this transaction, so a restart always knows which cap to read and lift
+                try:
+                    step["cap_id"] = spend_cap.arm(remaining, label=f"autopilot {plan['id']} {step['id']}")["cap_id"]
+                except spend_cap.CapBusy:
+                    self._fail(plan, step, "another test's spending cap is active, so this step could not start safely")
+                    if plan["status"] != RUNNING or (step.get("retry_at") or 0) > self.clock():
+                        return None
+                    continue
+                if armed is not None:
+                    armed.append(step["cap_id"])
             self.event(plan, f"Started: {step['label']}" + (f" (try {step['attempts']})" if step["attempts"] > 1 else ""),
                        step["id"], kind="start")
             return {"step": copy.deepcopy(step), "args": args, "remaining": remaining, "plan_id": plan["id"],
                     "allowed_urls": plan.get("allowed_urls") or []}
 
+    def _book(self, plan: Dict[str, Any], step: Dict[str, Any], spent: Optional[float]) -> float:
+        """Add a spend step's spend: the measured figure, or its estimate when nothing was measured."""
+        if step["cost"] != T.SPEND:
+            return 0.0
+        if spent is None:
+            spent = float((step.get("estimate") or {}).get("usd") or 0)
+        step["spent_usd"] = round(float(step.get("spent_usd") or 0) + float(spent), 4)
+        plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + float(spent), 4)
+        return float(spent)
+
     def _interrupted(self, plan: Dict[str, Any], step: Dict[str, Any]) -> bool:
-        """A step left running by a stopped process. Re-run it only while the approval still covers it; a spend step
-        counts its estimate as spent (it may have spent before the stop). False when the plan paused."""
+        """A step left running by a stopped process. Its spend is booked from the cap's ledger (or its estimate when
+        nothing was measured) and its cap lifted. It runs again only while the approval still covers it; False when
+        the plan paused instead."""
         if step["cost"] == T.SPEND:
+            spent = _lift(step.get("cap_id")) if step.get("cap_id") else None
+            step["cap_id"] = None
+            booked = self._book(plan, step, spent)
             est = float((step.get("estimate") or {}).get("usd") or 0)
-            plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + est, 4)
-            step["spent_usd"] = round(float(step.get("spent_usd") or 0) + est, 4)
             cap = float((plan.get("approval") or {}).get("cap_usd") or 0)
             if not self.covered(plan, step) or plan["spent_usd"] + est > cap + 1e-9:
                 step["status"] = WAITING
                 self._pause(plan, "restart", step,
-                            f"The server restarted while “{step['label']}” was running, and it may have spent about "
-                            f"{_money(est)}. Running it again would spend again past what your approval covers. "
+                            f"The server restarted while “{step['label']}” was running, and it spent about "
+                            f"{_money(booked)}. Running it again would spend again past what your approval covers. "
                             "Approve running it again, skip it, or stop?")
                 return False
         step.update(status=WAITING, note="Interrupted by a restart; running it again (your approval covers it).")
@@ -776,7 +916,8 @@ class Autopilot:
         return True
 
     def _resolve(self, plan: Dict[str, Any], step: Dict[str, Any]) -> Dict[str, Any]:
-        args = self._apply_inputs(plan, step["args"], step["id"])
+        base = {**step["args"], **step["fallback"]} if step.get("used_fallback") and step.get("fallback") else step["args"]
+        args = self._apply_inputs(plan, base, step["id"])
         steps = {s["id"]: s for s in plan["steps"]}
 
         def lookup(kind, path):
@@ -795,24 +936,17 @@ class Autopilot:
 
     def _run(self, action: Dict[str, Any]) -> Dict[str, Any]:
         """Outside any transaction: one tool call. {result, spent} | {job: {...}, cap_id} | {error, spent}."""
-        from ...utils import spend_cap
         step, args = action["step"], action["args"]
         name = step["tool"]
-        answers, approval, cap_id = None, None, None
+        answers, approval, cap_id = None, None, step.get("cap_id")      # the cap _next armed and saved
         if step["cost"] == T.SPEND:
             approval = "run"
             if name == "market_test":
                 cfg = dict(args.get("config") or {})
+                cfg.pop("approve_spend", None)
                 cfg["max_spend_usd"] = round(max(0.01, float(action["remaining"])), 2)   # its own cap, from ours
                 args = {**args, "config": cfg}
                 answers = {"approve_spend": {"action": "accept", "content": {"decision": "run"}}}
-            else:
-                try:
-                    cap_id = spend_cap.arm(float(action["remaining"]),
-                                           label=f"autopilot {action['plan_id']} {step['id']}")["cap_id"]
-                except spend_cap.CapBusy:
-                    return {"error": "another test's spending cap is active, so this step could not start safely",
-                            "spent": 0.0}
         try:
             result = self.ex.call(name, args, answers=answers, allowed_urls=action["allowed_urls"], approval=approval)
         except Exception as e:  # noqa: BLE001 - the step's failure, shown in the timeline
@@ -837,25 +971,23 @@ class Autopilot:
         if step is None:
             return
         if step["status"] != STEP_RUNNING:
-            # stopped (or skipped) while the call ran: cancel what it started and keep its spend on the books
+            # stopped (or skipped) while the call ran: cancel what it started; the measured spend replaces the
+            # estimate Stop booked for it
             if outcome.get("job"):
                 step["job"], step["cap_id"] = outcome["job"], outcome.get("cap_id")
                 self._cancel_step(plan, step)
-            elif step["cost"] == T.SPEND and outcome.get("spent"):
-                step["spent_usd"] = round(float(step.get("spent_usd") or 0) + float(outcome["spent"]), 4)
-                plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + float(outcome["spent"]), 4)
+            elif step["cost"] == T.SPEND and outcome.get("spent") is not None:
+                booked = float(step.pop("estimate_booked", 0) or 0)
+                delta = float(outcome["spent"]) - booked
+                step["spent_usd"] = round(float(step.get("spent_usd") or 0) + delta, 4)
+                plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + delta, 4)
             return
         if outcome.get("job"):
             step.update(job=outcome["job"], cap_id=outcome.get("cap_id"), note="Waiting for the background job…",
                         start_result=outcome.get("start"))
             self.event(plan, f"{step['label']}: running in the background.", step_id, kind="job")
             return
-        spent = outcome.get("spent")
-        if step["cost"] == T.SPEND:
-            if spent is None:
-                spent = float((step.get("estimate") or {}).get("usd") or 0)   # not measured: count the estimate
-            step["spent_usd"] = round(float(step.get("spent_usd") or 0) + float(spent), 4)
-            plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + float(spent), 4)
+        self._book(plan, step, outcome.get("spent"))
         if outcome.get("error"):
             self._fail(plan, step, outcome["error"])
             return
@@ -873,10 +1005,7 @@ class Autopilot:
             wait = BACKOFF_S * (2 ** (int(step.get("attempts") or 1) - 1))
             step.update(status=WAITING, retry_at=self.clock() + wait)
             if step.get("fallback") and not step.get("used_fallback"):
-                step["args"] = {**step["args"], **step["fallback"]}
-                step["used_fallback"] = True
-                if (plan.get("approval") or {}).get("steps", {}).get(step["id"]):
-                    plan["approval"]["steps"][step["id"]] = fingerprint(step)   # the approved fallback of this step
+                step["used_fallback"] = True     # applied when the arguments are resolved; the approval is unchanged
                 step["note"] = f"Failed: {_short(error, 120)}. Trying the fallback in {wait:.0f} s."
             else:
                 step["note"] = f"Failed: {_short(error, 120)}. Retrying in {wait:.0f} s."
@@ -893,7 +1022,8 @@ class Autopilot:
     def _pause(self, plan: Dict[str, Any], kind: str, step: Optional[Dict[str, Any]], message: str) -> None:
         options = {"user": ["resume", "stop"], "cap": ["raise_cap", "skip", "stop"],
                    "out_of_plan": ["approve_step", "skip", "stop"], "failed": ["retry", "skip", "stop"],
-                   "restart": ["approve_step", "skip", "stop"]}[kind]
+                   "restart": ["approve_step", "skip", "stop"], "grew": ["approve_step", "skip", "stop"],
+                   "team_cap": ["skip", "stop"]}[kind]
         plan["status"] = PAUSED
         plan["pause"] = {"kind": kind, "step": step["id"] if step else None, "message": message, "options": options}
         if kind == "cap" and step:
@@ -950,6 +1080,13 @@ class Autopilot:
 
     def _tick_one(self, plan_id: str) -> None:
         plan = self.get(plan_id)
+        if not self._member_ok(plan):
+            to_cancel = plan.get("job") if plan.get("job") not in (None, "pending") else None
+            self.mutate(plan_id, lambda p: self._halt(p, "The person who approved this plan is no longer an editor "
+                                                         "of this workspace."))
+            if to_cancel:
+                self.scheduler.cancel(to_cancel)
+            return
         step = _current(plan)
         if step and step["status"] == STEP_RUNNING and step.get("job"):
             js = self._job_status(step["job"]["id"])
@@ -957,8 +1094,15 @@ class Autopilot:
             if state == "running" and self.clock() - float(step["job"].get("started") or 0) < JOB_TIMEOUT_S:
                 tail = [line for line in js.get("log_tail") or [] if str(line).strip()]
                 note = _short(tail[-1], 160) if tail else "Running in the background…"
-                if note != step.get("note"):
-                    self.mutate(plan_id, lambda p: _set_note(p, step["id"], note))
+                mt_cap = None if step.get("mt_cap_id") or step["tool"] != "market_test" else self._find_mt_cap(step)
+                if note != step.get("note") or mt_cap:
+                    def seen(p):
+                        _set_note(p, step["id"], note)
+                        if mt_cap:                    # the market test's own cap, matched by its exact run folder
+                            for s_ in p["steps"]:
+                                if s_["id"] == step["id"]:
+                                    s_["mt_cap_id"] = mt_cap
+                    self.mutate(plan_id, seen)
                 return
             if state == "running":
                 self._cancel_job(step)
@@ -976,7 +1120,7 @@ class Autopilot:
                                      + (": " + tail[-400:] if tail else "")), "spent": self._job_spent(step)}
 
             def done(p):
-                current = next((s for s in p["steps"] if s["id"] == step["id"]), None)
+                current = next((s_ for s_ in p["steps"] if s_["id"] == step["id"]), None)
                 if current is None or current["status"] != STEP_RUNNING or not current.get("job"):
                     return
                 current["job"] = None
@@ -984,19 +1128,46 @@ class Autopilot:
             self.mutate(plan_id, done)
             self.kick(plan_id)
             return
+        if self._job_active(plan):
+            return
         job = plan.get("job")
         state = self.scheduler.status(job) if job and job != "pending" else None
-        if state in JOB_ACTIVE:
-            return
-        if job == "pending" and self.clock() - float(plan.get("pending_since") or 0) < 30:
-            return
         if state == "needs_approval":
-            self.scheduler.cancel(job)          # an interrupted stretch: the next one decides from the plan
+            # the queue held a stretch that was interrupted after model calls: never re-run it on our own
+            self.mutate(plan_id, lambda p: self._held(p, job))
+            return
         if step is None or step["status"] in (WAITING, STEP_RUNNING):
             if step is not None and step["status"] == WAITING and (step.get("retry_at") or 0) > self.clock():
                 return
+            if state == "failed":
+                def failed(p):
+                    p["job_failures"] = int(p.get("job_failures") or 0) + 1
+                    if p["job_failures"] >= MAX_TRIES:
+                        p["job_failures"] = 0
+                        self._pause(p, "failed", _current(p), "The queue could not run Autopilot's next step twice in "
+                                                                "a row. Try again, skip the step, or stop?")
+                self.mutate(plan_id, failed)
+                if self.get(plan_id)["status"] != RUNNING:
+                    return
             self.mutate(plan_id, lambda p: p.update(job=None) if p.get("job") == job else None)
             self.kick(plan_id)
+
+    def _held(self, plan: Dict[str, Any], job: str) -> None:
+        """A stretch the queue holds for approval (it was interrupted after model calls): book what the running step
+        spent, from its cap's ledger, and ask before anything runs again."""
+        if plan["status"] != RUNNING or plan.get("job") != job:
+            return
+        step = _current(plan)
+        if step is not None and step["status"] == STEP_RUNNING and not step.get("job"):
+            spent = _lift(step.get("cap_id")) if step.get("cap_id") else None
+            step["cap_id"] = None
+            self._book(plan, step, spent)
+            step["status"] = WAITING
+        plan["held_job"] = job
+        self._pause(plan, "restart", step,
+                    "The server restarted in the middle of Autopilot's work, after it had made model calls"
+                    + (f" for “{step['label']}”" if step else "") + ". Autopilot does not run that again on its own. "
+                    "Approve running it again, skip it, or stop?")
 
     def _job_status(self, job_id: str) -> Dict[str, Any]:
         try:
@@ -1004,20 +1175,56 @@ class Autopilot:
         except Exception as e:  # noqa: BLE001
             return {"status": "failed", "log_tail": [str(e)[:200]]}
 
+    def _mt_dirs(self, step: Dict[str, Any]) -> List[str]:
+        """The exact run folders a market test step writes to (its spend cap is labelled with one of them)."""
+        cfg = (step.get("args") or {}).get("config") or {}
+        dirs = []
+        try:
+            from .bridge import engine_home
+            if cfg.get("name"):
+                dirs.append(os.path.abspath(os.path.join(engine_home(), "mirofish_runs", str(cfg["name"]))))
+            config_path = (step.get("start_result") or {}).get("config") if isinstance(step.get("start_result"), dict) else None
+            if cfg.get("out") and isinstance(config_path, str):
+                dirs.append(os.path.abspath(os.path.join(os.path.dirname(config_path), str(cfg["out"]))))
+            elif cfg.get("out") and os.path.isabs(str(cfg["out"])):
+                dirs.append(os.path.abspath(str(cfg["out"])))
+        except Exception:  # noqa: BLE001
+            pass
+        return dirs
+
+    def _find_mt_cap(self, step: Dict[str, Any]) -> Optional[str]:
+        """The armed cap a market test step made, matched on its exact run folder (never a substring)."""
+        from ...utils import spend_cap
+        st = spend_cap.status()
+        if st and str(st.get("label") or "") in self._mt_dirs(step):
+            return st.get("cap_id")
+        return None
+
     def _job_spent(self, step: Dict[str, Any]) -> Optional[float]:
-        """What a finished tool job spent: our cap's ledger, or a market test's own spend_cap.json; None if unknown."""
+        """What a finished or stopped tool job spent: our cap's ledger, the market test's own cap (read, then lifted,
+        so a killed market test never leaves it armed), or its spend_cap.json; None if unknown."""
         if step.get("cap_id"):
             return _lift(step["cap_id"])
         if step["tool"] == "market_test":
+            cap = step.get("mt_cap_id") or self._find_mt_cap(step)
+            if cap:
+                spent = _lift(cap)
+                if spent is not None:
+                    return spent
+            candidates = self._mt_dirs(step)
             run = _run_of(step)
             if run:
                 try:
                     from ...api import runs
-                    path = runs.runs_root() / run / "spend_cap.json"
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                    return float(data.get("spent_usd") or 0)
+                    candidates.append(str(runs.runs_root() / run))
+                except Exception:  # noqa: BLE001
+                    pass
+            for folder in candidates:
+                try:
+                    with open(os.path.join(folder, "spend_cap.json"), encoding="utf-8") as f:
+                        return float(json.load(f).get("spent_usd") or 0)
                 except (OSError, ValueError, TypeError, AttributeError):
-                    return None
+                    continue
         return None
 
     def _lift_stopped_caps(self) -> None:
@@ -1059,6 +1266,7 @@ class Autopilot:
     def resume(self, plan_id: str, value: Any, *, workspace: str, user: Optional[str]) -> Dict[str, Any]:
         value = value if isinstance(value, dict) else {}
         decision = value.get("decision") or "resume"
+        released: Dict[str, Any] = {}
 
         def go(plan):
             if plan["status"] != PAUSED:
@@ -1075,7 +1283,18 @@ class Autopilot:
             elif decision == "approve_step" and step:
                 if step["status"] == STEP_FAILED:
                     step["status"] = WAITING
+                grown = pause.get("class") if pause["kind"] == "grew" else None
+                if grown:                     # approved as it is now: its new class, and its outside contact
+                    if T.RANK[grown["cost"]] > T.RANK[step["cost"]]:
+                        step["cost"] = grown["cost"]
+                    step["outside_notes"] = list(dict.fromkeys([*step["outside_notes"], *grown["notes"]]))
+                    if grown["notes"]:
+                        plan["approval"].setdefault("outside_ok", []).append(step["id"])
+                    if step["cost"] == T.SPEND:
+                        step["estimate"] = self.estimate_step(plan, step)
                 plan["approval"]["steps"][step["id"]] = fingerprint(step)
+                plan["approval"].setdefault("classes", {})[step["id"]] = {"cost": step["cost"],
+                                                                         "notes": list(step["outside_notes"])}
                 plan["approval"].setdefault("added", []).append({"step": step["id"], "at": self.clock(), "by": user})
                 self.event(plan, f"You approved {step['label']}.", step["id"], kind="approval")
             elif decision == "raise_cap":
@@ -1089,9 +1308,15 @@ class Autopilot:
                 plan["approval"]["cap_usd"] = cap
                 plan["approval"].setdefault("raised", []).append({"cap_usd": cap, "at": self.clock(), "by": user})
                 self.event(plan, f"Cap raised to {_money(cap)}.", kind="approval")
+            if plan.get("held_job"):          # the held queue job is replaced by a fresh stretch
+                released["job"] = plan.pop("held_job")
+                if plan.get("job") == released["job"]:
+                    plan["job"] = None
             plan["status"], plan["pause"], plan["control"] = RUNNING, None, None
             self.event(plan, "Resumed.", kind="resume")
         self.mutate(plan_id, go, workspace)
+        if released.get("job"):
+            self.scheduler.cancel(released["job"])
         self.kick(plan_id)
         return self.get(plan_id, workspace)
 
@@ -1104,28 +1329,49 @@ class Autopilot:
             if plan["status"] in (STOPPED, DONE, FAILED):
                 raise PlanError("This plan has already ended.", 409)
             to_cancel["job"] = plan.get("job") if plan.get("job") != "pending" else None
-            for step in plan["steps"]:
-                if step["status"] == STEP_RUNNING:
-                    self._cancel_step(plan, step)
-                elif step["status"] == WAITING:
-                    step.update(status=SKIPPED, note="Not run: Autopilot was stopped.")
-            plan["control"], plan["pause"] = None, None
-            self._finish(plan, STOPPED)
+            self._halt(plan, None)
         self.mutate(plan_id, go, workspace)
         if to_cancel.get("job"):
             self.scheduler.cancel(to_cancel["job"])
         return self.get(plan_id, workspace)
+
+    def _halt(self, plan: Dict[str, Any], reason: Optional[str]) -> None:
+        """End the plan now: cancel the running step's work, skip the rest and write the summary."""
+        if plan["status"] in (STOPPED, DONE, FAILED):
+            return
+        for step in plan["steps"]:
+            if step["status"] == STEP_RUNNING:
+                self._cancel_step(plan, step)
+            elif step["status"] == WAITING:
+                step.update(status=SKIPPED, note="Not run: Autopilot was stopped.")
+        if reason:
+            plan["notes"].append("Stopped: " + reason)
+            self.event(plan, "Stopped: " + reason, kind="stop")
+        plan.pop("held_job", None)
+        plan["control"], plan["pause"] = None, None
+        self._finish(plan, STOPPED)
+
+    def _member_ok(self, plan: Dict[str, Any]) -> bool:
+        """The person who approved the plan is still an editor or owner of its workspace (local plans always are)."""
+        try:
+            from ...db import repo
+            if plan["workspace_id"] == repo.LOCAL_WORKSPACE:
+                return True
+            with self.db().transaction() as conn:
+                role = repo.role_in(conn, plan["workspace_id"], plan.get("user_id") or "")
+            return role in ("editor", "owner")
+        except Exception:  # noqa: BLE001 - a busy database: check again on the next tick
+            return True
 
     def _cancel_step(self, plan: Dict[str, Any], step: Dict[str, Any]) -> None:
         from ...utils import spend_cap
         caps = []
         if step.get("job"):
             self._cancel_job(step)
-            if step["tool"] == "market_test":       # its own cap, armed by the market test for its run folder
-                st = spend_cap.status()
-                run = _run_of(step)
-                if st and run and run in str(st.get("label") or ""):
-                    caps.append(st["cap_id"])
+            if step["tool"] == "market_test":       # its own cap: the id seen while it ran, or an exact folder match
+                cap = step.get("mt_cap_id") or self._find_mt_cap(step)
+                if cap:
+                    caps.append(cap)
         if step.get("cap_id"):
             caps.append(step["cap_id"])
         for cap_id in caps:
@@ -1136,6 +1382,7 @@ class Autopilot:
         if step["cost"] == T.SPEND and step.get("spent_usd", 0) == 0:
             est = float((step.get("estimate") or {}).get("usd") or 0)
             step["spent_usd"] = est              # not measured: count the estimate
+            step["estimate_booked"] = est
             plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + est, 4)
         self.event(plan, f"Cancelled: {step['label']}.", step["id"], kind="stop")
 
@@ -1151,11 +1398,13 @@ class Autopilot:
         value = value if isinstance(value, dict) else {}
         if not isinstance(value.get("steps"), list):
             raise PlanError("Send the remaining steps.")
+        if not isinstance(value.get("revision"), int) or isinstance(value.get("revision"), bool):
+            raise PlanError("Send the plan's revision, so the change applies to the plan you reviewed.")
 
         def go(plan):
             if plan["status"] not in (NEEDS_INPUT, AWAITING, PAUSED, RUNNING):
                 raise PlanError("This plan has already ended.", 409)
-            if value.get("revision") is not None and value["revision"] != plan["revision"]:
+            if value["revision"] != plan["revision"]:
                 raise PlanError("The plan changed since you looked at it. Review it again.", 409)
             if any(s["status"] == STEP_RUNNING for s in plan["steps"]):
                 raise PlanError("A step is running. Pause and wait for it to finish, then change the plan.", 409)
@@ -1202,9 +1451,13 @@ class Autopilot:
             listed = plan["approval"]["steps"]
             for step in fresh:
                 prior = old.get(step["id"])
+                classes = plan["approval"].setdefault("classes", {})
+                was = classes.get(step["id"]) or {"cost": prior["cost"] if prior else T.FREE,
+                                                  "notes": list(prior["outside_notes"]) if prior else []}
                 if prior and prior["tool"] == step["tool"] and prior["id"] in listed and \
+                        T.RANK[step["cost"]] <= T.RANK[was["cost"]] and not set(step["outside_notes"]) - set(was["notes"]) and \
                         float((step["estimate"] or {}).get("usd") or 0) <= float((prior.get("estimate") or {}).get("usd") or 0) + 1e-9:
-                    listed[step["id"]] = fingerprint(step)       # the same approved step, at no higher cost
+                    listed[step["id"]] = fingerprint(step)       # the same approved step, at no higher cost or class
             plan["approval"]["estimate_usd"] = approved_estimate
         self.mutate(plan_id, go, workspace)
         plan = self.get(plan_id, workspace)
@@ -1219,7 +1472,7 @@ class Autopilot:
         did = [f"{s['label']}: {s['note']}" for s in plan["steps"] if s["status"] == STEP_DONE]
         could_not = [f"{s['label']}: {s['note'] or s.get('error') or 'not run'}" for s in plan["steps"]
                      if s["status"] in (SKIPPED, STEP_FAILED)]
-        could_not += [n for n in plan.get("notes") or [] if n.startswith(("Left out", "Only"))]
+        could_not += [n for n in plan.get("notes") or [] if n.startswith(("Left out", "Only", "Stopped:"))]
         run = None
         for s in reversed(plan["steps"]):
             if s["status"] == STEP_DONE:
@@ -1323,8 +1576,17 @@ def _run_of(step: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _team_mode() -> bool:
+    """Team mode: the server's single spend cap is shared by every workspace, so Autopilot does not arm it."""
+    try:
+        from ... import auth
+        return auth.accounts_enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _lift(cap_id: Optional[str]) -> Optional[float]:
-    """Lift our cap and return what was spent under it (None when no cap was armed)."""
+    """Lift our cap and return what was spent under it; None when no cap was armed or it was already cleared."""
     if not cap_id:
         return None
     from ...utils import spend_cap
@@ -1333,7 +1595,7 @@ def _lift(cap_id: Optional[str]) -> Optional[float]:
     final = spend_cap.disarm(cap_id)
     if spent is None and final:
         spent = float(final.get("spent_usd") or 0)
-    return spent if spent is not None else 0.0
+    return spent          # None when the cap was cleared meanwhile: the caller books the estimate instead
 
 
 def _enter_scope(plan: Dict[str, Any]):
@@ -1385,7 +1647,7 @@ def set_service(svc: Optional[Autopilot]) -> None:
 def handle_job(payload: Dict[str, Any]) -> Dict[str, Any]:
     """The durable queue's "autopilot" handler: advance one plan."""
     plan_id = (payload or {}).get("plan_id")
-    service().advance(plan_id)
+    service().advance(plan_id, (payload or {}).get("job_id"))
     return {"plan_id": plan_id}
 
 
@@ -1457,6 +1719,8 @@ def view(plan: Dict[str, Any]) -> Dict[str, Any]:
                       "added_by": s.get("added_by"), "spent_usd": s.get("spent_usd") or 0,
                       "approved": bool(approval and (approval.get("steps") or {}).get(s["id"]) == fingerprint(s)),
                       "background": bool(s.get("job")), "args": s["args"] if s["status"] == WAITING else None,
+                      "fallback": _short(json.dumps(s["fallback"], ensure_ascii=False, default=str), 300)
+                      if s.get("fallback") else None, "used_fallback": bool(s.get("used_fallback")),
                       "people": (s.get("estimate") or {}).get("people"),
                       "started_at": s.get("started_at"), "finished_at": s.get("finished_at")})
     values = plan["inputs"]["values"]
