@@ -9,6 +9,7 @@ const InteractionView = () => import('../views/InteractionView.vue')
 const Workspace = () => import('../views/Workspace.vue')
 const AuthView = () => import('../views/AuthView.vue')
 import { account, loadAccount, sessionEnded } from '../workspace/account.js'
+import { fxRoutes } from '../components/fx/routes.js'
 
 // Known before the first page renders: local mode, or team mode with or without someone signed in.
 export const accountReady = loadAccount()
@@ -40,6 +41,8 @@ export function runPageLink(name) {
 }
 
 const routes = [
+  // Dev-only gallery of the animated components (empty in production builds).
+  ...fxRoutes,
   {
     path: '/',
     name: 'Home',
