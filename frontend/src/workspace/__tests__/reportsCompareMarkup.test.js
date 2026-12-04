@@ -18,7 +18,7 @@ test('Show all buttons in a readable report expose their state and reset per rep
 
 test('report categories are tabs, not pressed buttons styled as tabs (RE2)', () => {
   const source = read('ArtifactExplorer.vue')
-  assert.match(source, /<TabsList class="artifact-categories"/)
+  assert.match(source, /<TabsList variant="line" class="artifact-categories"/)
   assert.doesNotMatch(source, /workspace-modal-tabs/)
   assert.doesNotMatch(source, /<nav[^>]*artifact-categories/)
 })
