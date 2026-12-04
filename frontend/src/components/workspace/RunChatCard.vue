@@ -28,7 +28,7 @@
             <LoadingSkeleton v-if="results.loading" variant="cards" :lines="4" label="Loading the results" />
             <p v-else-if="results.error" class="rcc-error" role="alert">{{ results.error }} <button type="button" class="rcc-link" @click="loadResults">Try again</button></p>
             <ReadableReport v-else-if="results.report" :report="results.report" />
-            <p v-else class="rcc-empty">No plain-language results in this run yet. Browse the saved reports below.</p>
+            <p v-else class="rcc-empty">No plain-language results in this run yet.</p>
             <div v-if="detail.files?.length" class="rcc-more">
               <button type="button" class="rcc-link" :aria-expanded="allReports" @click="allReports = !allReports">{{ allReports ? 'Hide saved reports' : `Browse all ${detail.files.length} saved reports` }}</button>
             </div>
@@ -51,7 +51,6 @@
             <p v-else-if="activity.error" class="rcc-error" role="alert">{{ activity.error }} <button type="button" class="rcc-link" @click="loadActivity">Try again</button></p>
             <template v-else-if="activity.loaded">
               <RunActivity :timeline="activity.timeline" :panel="activity.panel" :agents="activity.agents" :index="activity.index" :theme="theme" />
-              <p class="rcc-note">Recorded actions from the simulation. Saved results do not mean anything is running now.</p>
             </template>
           </template>
 
@@ -64,7 +63,7 @@
             <LoadingSkeleton v-if="brain.loading" :lines="4" label="Loading the brain response" />
             <p v-else-if="brain.error" class="rcc-error" role="alert">{{ brain.error }} <button type="button" class="rcc-link" @click="loadBrain">Try again</button></p>
             <BrainResponseSection v-else-if="brainReady" :brain="brain.data" :feed="brain.feed" :theme="theme" />
-            <p v-else-if="brain.loaded" class="rcc-empty">This run saved no brain response. It is an optional research add-on (TRIBE v2) that runs on your own server.</p>
+            <p v-else-if="brain.loaded" class="rcc-empty rcc-empty-row"><span>This run saved no brain response.</span><InfoHint :theme="theme" label="About the brain response">An optional research add-on (TRIBE v2) that runs on your own server.</InfoHint></p>
           </template>
         </div>
       </template>
@@ -81,7 +80,6 @@
             <button v-if="signedIn && canEdit && inWorkspace === false" type="button" :disabled="indexBusy" @click="addToWorkspace"><span>Add to this workspace</span></button>
             <button v-else-if="signedIn && canEdit && inWorkspace" type="button" :disabled="indexBusy" @click="removeFromWorkspace"><span>Remove from this workspace</span></button>
             <template v-if="choices.length">
-              <p>Compare side by side. Free, no model call.</p>
               <button v-for="c in choices" :key="c.name" type="button" @click="moreOpen = false; compareWith(c.name)"><span>{{ c.title }}</span><small v-if="c.decision" class="dw-decision" :class="decisionTone(c.decision)">{{ decisionText(c.decision) }}</small></button>
             </template>
           </PopoverContent>
@@ -93,7 +91,6 @@
         <Popover v-model:open="compareOpen">
           <PopoverTrigger as-child><button type="button" :disabled="!choices.length" :title="choices.length ? 'Compare side by side, free' : 'Save a second run to compare'"><GitCompare :size="15" aria-hidden="true" />Compare with…</button></PopoverTrigger>
           <PopoverContent class="ws-overlay rcc-compare-menu" :data-theme="theme" align="start">
-            <p>Compare side by side. Free, no model call.</p>
             <button v-for="c in choices" :key="c.name" type="button" @click="compareWith(c.name)"><span>{{ c.title }}</span><small v-if="c.decision" class="dw-decision" :class="decisionTone(c.decision)">{{ decisionText(c.decision) }}</small></button>
           </PopoverContent>
         </Popover>
@@ -103,7 +100,6 @@
         <RouterLink :to="fullPageLink"><ExternalLink :size="15" aria-hidden="true" />Open full page</RouterLink>
         <button v-if="downloadFile" type="button" :disabled="downloading" @click="save"><Download :size="15" aria-hidden="true" />{{ downloading ? 'Downloading…' : 'Download report' }}</button>
       </footer>
-      <p class="rcc-note rcc-foot">Asking a person and focus groups use model calls. You see the cost and approve it first.</p>
     </template>
   </section>
 </template>
@@ -122,6 +118,7 @@ import { decisionText, decisionTone } from '../../workspace/compareRuns.js'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { cardTabs, compareChoices, fullPageTab, hasFeed, loadProblem, moveTab, queryForTab, reportDownloadFile, resultsFile, runCardStats, savedStatus, tabForView } from '../../workspace/runCard.js'
 import { runPageLink } from '../../router/links.js'
+import InfoHint from './InfoHint.vue'
 // each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
 const lazy = (loader, label) => defineAsyncComponent({
   loader, delay: 120,
@@ -407,4 +404,6 @@ async function save() {
   .rcc-actions > .rcc-more-btn { grid-column: 1 / -1; }
   .rcc-foot { padding: 0 14px 14px; }
 }
+.rcc-actions { padding-bottom: 14px; }
+.rcc-empty-row { display: flex; align-items: center; gap: 6px; }
 </style>

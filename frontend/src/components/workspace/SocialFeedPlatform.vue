@@ -7,6 +7,7 @@ import PlatformPost from './PlatformPost.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import FeedAdCard from './FeedAdCard.vue'
 import WorkspacePager from './WorkspacePager.vue'
+import InfoHint from './InfoHint.vue'
 
 const props = defineProps({ name: { type: String, required: true }, files: { type: Array, required: true } })
 const story = ref(null), timeline = ref([]), raw = ref({}), feedTest = ref(null), mode = ref('posts')
@@ -96,7 +97,7 @@ const fmt = value => new Intl.NumberFormat().format(value)
     <p v-else-if="error" class="sf-alert" role="alert"><span>{{ error }}</span><button type="button" class="sf-retry" @click="load">Try again</button></p>
     <template v-else>
       <div class="sf-head">
-        <p>What simulated people posted, replied to and liked during the run, laid out like the feeds they ran on. Every post is simulated.</p>
+        <InfoHint :label="mode === 'ads' ? 'About ads in feeds' : 'About the social feed'">{{ mode === 'ads' ? 'Each ad as it appeared in a simulated feed, with what the people who saw it did and thought. Layouts are generic, not the real apps.' : 'What simulated people posted, replied to and liked during the run, laid out like the feeds they ran on.' }}</InfoHint>
         <div v-if="ads.length" class="sf-mode" role="group" aria-label="Show posts or ads">
           <button type="button" :aria-pressed="mode === 'posts'" @click="mode = 'posts'"><MessagesSquare :size="14" aria-hidden="true" />Posts and replies</button>
           <button type="button" :aria-pressed="mode === 'ads'" @click="mode = 'ads'"><Megaphone :size="14" aria-hidden="true" />Ads in feeds <span>{{ ads.length }}</span></button>
@@ -105,7 +106,6 @@ const fmt = value => new Intl.NumberFormat().format(value)
       <p v-if="partial" class="sf-alert" role="status"><span>Some saved social sources could not load.</span><button type="button" class="sf-retry" @click="load">Try again</button></p>
 
       <template v-if="mode === 'ads' && ads.length">
-        <p class="sf-note">Each ad as it appeared in a simulated feed, with what the people who saw it did and thought. Layouts are generic, not the real apps.</p>
         <div class="social-posts"><FeedAdCard v-for="ad in ads" :key="ad.id" :ad="ad" /></div>
       </template>
 

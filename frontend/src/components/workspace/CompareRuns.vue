@@ -1,8 +1,7 @@
 <template>
   <div class="compare" :class="{ embedded }">
     <header v-if="!embedded" class="compare-head">
-      <h1><GitCompare :size="20" aria-hidden="true" />Compare experiments</h1>
-      <p>Two saved runs side by side. Every number is simulated: read which way a difference points, not its size.</p>
+      <div class="compare-title-row"><h1><GitCompare :size="20" aria-hidden="true" />Compare experiments</h1><InfoHint label="How to read this comparison">Two saved runs side by side. Every number is simulated: read which way a difference points, not its size.</InfoHint></div>
     </header>
 
     <div v-if="runs.length" class="compare-pick">
@@ -29,7 +28,7 @@
       <Button variant="outline" size="sm" @click="reload"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
     </div>
     <template v-else-if="A && B">
-      <p v-if="verdict" class="compare-verdict"><Scale :size="15" aria-hidden="true" />{{ verdict }} <small>Simulated</small></p>
+      <p v-if="verdict" class="compare-verdict"><Scale :size="15" aria-hidden="true" /><span>{{ verdict }} <small>Simulated</small></span><InfoHint v-if="gapNote" label="How big the gap is">{{ gapNote }}</InfoHint></p>
       <div class="compare-table-wrap">
         <table class="compare-table">
           <caption class="sr-only">Every measure for both runs, simulated</caption>
@@ -56,7 +55,6 @@
           </tbody>
         </table>
       </div>
-      <p v-if="gapNote" class="compare-note"><ShieldCheck :size="13" aria-hidden="true" />{{ gapNote }}</p>
       <div class="compare-charts">
         <figure v-for="(r, i) in [A, B]" :key="i" class="compare-chart">
           <figcaption :title="r.title"><span>{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 36) }}: purchase intent</span><small>simulated</small></figcaption>
@@ -65,17 +63,18 @@
         </figure>
       </div>
     </template>
-    <FxEmptyState v-else class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="Choose two experiments" :description="embedded ? 'Your choice is saved with this chat.' : 'The choice stays in the page address, so you can share or return to it.'" />
+    <FxEmptyState v-else class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="Choose two experiments" />
   </div>
 </template>
 
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { ArrowLeftRight, ArrowUpRight, CircleAlert, GitCompare, RefreshCw, Scale, ShieldCheck } from 'lucide-vue-next'
+import { ArrowLeftRight, ArrowUpRight, CircleAlert, GitCompare, RefreshCw, Scale } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import InfoHint from './InfoHint.vue'
 import { FxEmptyState, VerdictBadge } from '../fx'
 import { api } from '../../workspace/api'
 import { intentOption, sharedIntentMax } from '../../workspace/charts'
@@ -165,14 +164,14 @@ const intentCharts = computed(() => {
 .compare.embedded { max-width: none; margin: 14px 0 0; padding: 0; }
 .compare-head h1 { display: flex; align-items: center; gap: 10px; font-size: 22px; font-weight: 650; letter-spacing: -0.3px; }
 .compare-head h1 svg { color: var(--accent); flex-shrink: 0; }
-.compare-head p { color: var(--muted); font-size: 13px; line-height: 1.6; margin-top: 6px; }
 .compare-pick { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin: 20px 0; }
 .compare.embedded .compare-pick { margin: 0 0 14px; }
 .compare-pick label { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 200px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .compare-pick select { width: 100%; height: 36px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; text-overflow: ellipsis; }
 .compare-swap { flex-shrink: 0; }
 .compare-verdict { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 12px; font-size: 14px; line-height: 1.55; color: var(--text); }
-.compare-verdict svg { flex: none; margin-top: 3px; color: var(--accent); }
+.compare-verdict > svg { flex: none; margin-top: 3px; color: var(--accent); }
+.compare-verdict > span { flex: 1; min-width: 0; }
 .compare-verdict small, .compare-table thead small { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; white-space: nowrap; }
 .compare-table-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel); }
 .compare-table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; line-height: 1.5; }
@@ -187,8 +186,6 @@ const intentCharts = computed(() => {
 .compare-table td.lead { font-weight: 650; }
 .compare-higher { display: inline-block; margin-left: 6px; font-size: 11px; font-weight: 500; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
 .compare-list { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
-.compare-note { display: flex; gap: 6px; align-items: flex-start; color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 10px; }
-.compare-note svg { flex: none; margin-top: 3px; }
 .compare-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 .compare-chart { margin: 0; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: var(--panel); min-width: 0; }
 .compare-chart figcaption { font-size: 13px; font-weight: 600; margin-bottom: 6px; display: flex; justify-content: space-between; gap: 8px; }
@@ -219,4 +216,5 @@ a:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outlin
 [data-slot='button']:not([data-variant]), [data-slot='button'][data-variant='default'] { color: var(--accent-foreground, var(--panel)); }
 [data-slot='button'][data-variant='link'] { color: var(--accent); }
 [data-slot='button']:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.compare-title-row { display: flex; align-items: center; gap: 8px; }
 </style>

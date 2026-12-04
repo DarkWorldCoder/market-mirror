@@ -6,7 +6,7 @@
         <select v-model="metric"><option v-for="key in metrics" :key="key" :value="key">{{ label(key) }}</option></select>
       </label>
       <EChart v-if="metric && rows.length" :option="chart" :height="Math.min(500, 90 + pageRows.length * 27)" :label="label(metric)" :theme="theme" />
-      <p v-if="metric && rows.length" class="result-chart-note">{{ label(metric) }} for {{ page * size + 1 }}–{{ Math.min(rows.length, (page + 1) * size) }} of {{ rows.length }} recorded rows. Values use the source report’s units.</p>
+      <p v-if="metric && rows.length" class="result-chart-note">{{ label(metric) }} for {{ page * size + 1 }}–{{ Math.min(rows.length, (page + 1) * size) }} of {{ rows.length }} recorded rows</p>
       <details class="result-recorded-data" :open="!metrics.length"><summary>View recorded rows ({{ rows.length }})</summary><div class="result-table" tabindex="0" role="region" aria-label="Scrollable result table"><table><thead><tr><th v-for="key in columns" :key="key">{{ label(key) }}</th></tr></thead>
         <tbody><tr v-for="(row, i) in pageRows" :key="i"><td v-for="key in columns" :key="key"><ResultTree v-if="row[key] !== null && typeof row[key] === 'object'" :value="row[key]" :theme="theme" :depth="depth + 1" /><span v-else>{{ row[key] ?? 'Not recorded' }}</span></td></tr></tbody>
       </table></div></details>

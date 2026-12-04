@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" aria-labelledby="ovi-trust-heading">
-    <div class="ovi-head"><div><h2 id="ovi-trust-heading"><ShieldCheck :size="16" aria-hidden="true" />How much to trust these results</h2><p>Each run gets a grade from A to D based on what it recorded: how many people answered, repeat runs, and checks against real answers.</p></div></div>
+    <div class="ovi-head"><div><h2 id="ovi-trust-heading"><ShieldCheck :size="16" aria-hidden="true" />How much to trust these results</h2></div><InfoHint label="How runs are graded">Each run gets a grade from A to D based on what it recorded: how many people answered, repeat runs, and checks against real answers. Locking a forecast before real results arrive lets you keep an honest score, misses included.</InfoHint></div>
     <p v-if="!trust.graded && !trust.calibrated && !forecasts.locked" class="ovi-empty">No run has results to grade yet.</p>
     <template v-else>
       <ul v-if="trust.graded" class="ovi-grades" aria-label="Runs per evidence grade">
@@ -21,7 +21,7 @@
       </ul>
       <div class="ovi-ledger">
         <h3>Locked forecasts</h3>
-        <p v-if="!forecasts.locked" class="ovi-note">No forecasts locked yet. Locking one before real results arrive lets you keep an honest score, misses included.</p>
+        <p v-if="!forecasts.locked" class="ovi-note">No forecasts locked yet.</p>
         <template v-else>
           <p class="ovi-note">{{ forecasts.locked }} locked · {{ forecasts.scored }} scored<template v-if="forecasts.checks"> · {{ forecasts.hits }} of {{ forecasts.checks }} checks hit</template></p>
           <ul class="ovi-ledger-list" aria-label="Locked forecasts, newest first">
@@ -44,6 +44,7 @@ import { CircleCheck, CircleDashed, CircleX, Clock, Info, ShieldCheck } from 'lu
 import { gradeCounts, gradeText, outcomeText, trustNudge } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
 import { runLink } from '../../../router/links.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ trust: { type: Object, required: true }, forecasts: { type: Object, required: true }, totalRuns: { type: Number, default: 0 }, runs: { type: Array, default: () => [] } })
 const titles = computed(() => Object.fromEntries(props.runs.map((run) => [run.name, run.title || run.name])))

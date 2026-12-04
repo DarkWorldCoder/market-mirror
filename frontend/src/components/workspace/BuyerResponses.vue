@@ -39,7 +39,7 @@
     </div>
 
     <div class="br-head">
-      <p>{{ shown.length.toLocaleString() }} of {{ rows.length.toLocaleString() }} things people said or thought <small>· written by a model playing each person</small></p>
+      <p>{{ shown.length.toLocaleString() }} of {{ rows.length.toLocaleString() }} things people said or thought </p>
       <button v-if="filtered" type="button" class="br-clear" @click="clear"><X :size="13" aria-hidden="true" />Clear filters</button>
     </div>
 

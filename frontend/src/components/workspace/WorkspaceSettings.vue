@@ -222,7 +222,7 @@ async function save() {
             <span v-if="error" class="settings-footer-error" role="alert"><CircleAlert :size="15" aria-hidden="true" />{{ error }}</span>
             <span v-else-if="saved" class="settings-saved" role="status"><Check :size="14" aria-hidden="true" />Saved</span>
             <span v-else-if="state.restart_required" class="settings-note" role="status">Restart MarketMirror to use the new memory settings.</span>
-            <span v-else class="settings-note">Changes apply to new chats and runs. Saving makes no model call.</span>
+            <span v-else class="settings-note"><InfoHint :theme="theme" label="When changes apply">Changes apply to new chats and runs. Saving makes no model call.</InfoHint></span>
             <Button type="submit" :form="formId" :disabled="saving"><LoaderCircle v-if="saving" :size="15" class="settings-spin" aria-hidden="true" />{{ saving ? 'Saving…' : 'Save changes' }}</Button>
           </div>
         </div>

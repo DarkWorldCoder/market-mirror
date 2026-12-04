@@ -1,6 +1,6 @@
 <template>
   <section class="artifact-explorer" aria-label="Saved reports">
-    <div class="artifact-heading"><h3>Explore the complete research</h3><p>Choose a report to see its findings, charts, and recorded evidence.</p></div>
+    <div class="artifact-heading"><h3>Explore the complete research</h3></div>
     <label class="artifact-search"><Search :size="15" /><input v-model="search" type="search" placeholder="Find audience, pricing, research, usage…" aria-label="Find a saved report" /></label>
     <TabsRoot v-if="!search && categories.length" :model-value="category" @update:model-value="chooseCategory">
       <TabsList class="artifact-categories" aria-label="Report categories"><TabsTrigger v-for="group in categories" :key="group" :value="group">{{ group }}</TabsTrigger></TabsList>
@@ -10,13 +10,13 @@
     </TabsRoot>
     <div v-else class="artifact-reports" role="group" aria-label="Matching reports"><button v-for="report in filtered" :key="report.file" type="button" :aria-pressed="selected === report.file" :title="report.title" @click="select(report.file)"><FileChartColumn :size="16" aria-hidden="true" /><span>{{ report.title }}</span></button><p v-if="!filtered.length" class="ws-note">No matching reports. Search the advanced source files below for technical records.</p></div>
     <article class="artifact-content" aria-live="polite">
-      <header v-if="selected" class="artifact-toolbar"><h4 :title="selectedInfo.title">{{ selectedInfo.title }}</h4><p>Saved findings and recorded values from this experiment.</p></header>
+      <header v-if="selected" class="artifact-toolbar"><h4 :title="selectedInfo.title">{{ selectedInfo.title }}</h4></header>
       <div v-if="error" class="artifact-alert" role="alert"><CircleAlert :size="18" aria-hidden="true" /><div><strong>Couldn’t open {{ selectedInfo.title.toLowerCase() }}</strong><p>{{ error }}</p></div><Button variant="outline" size="sm" @click="select(selected)"><RefreshCw :size="14" aria-hidden="true" />Retry</Button></div>
       <LoadingSkeleton v-else-if="loading" :lines="5" :label="`Opening ${selectedInfo.title.toLowerCase()}`" />
       <template v-else-if="selected"><ResultTree v-if="/\.(json|csv)$/i.test(selected)" :key="selected" :value="content" :theme="theme" /><MarkdownText v-else-if="selected.endsWith('.md')" :text="String(content || '')" /><pre v-else-if="!selected.endsWith('.html')" class="artifact-text">{{ content }}</pre><div v-else class="artifact-html"><p class="ws-note">Open the original interactive dashboard in a separate tab.</p><Button variant="outline" size="sm" @click="openSaved">Open saved dashboard<ArrowUpRight :size="14" aria-hidden="true" /></Button></div></template>
       <p v-else class="ws-note">No reports were saved in this run.</p>
     </article>
-    <details class="artifact-advanced"><summary>Advanced: source files & downloads</summary><p class="ws-note">All {{ files.length }} original files remain available. Select a source to inspect it or download the selected file.</p><div class="artifact-source-list"><button v-for="file in sourceFiles" :key="file" type="button" :aria-pressed="selected === file" @click="select(file)">{{ file }}</button></div><div v-if="selected" class="artifact-download"><code>{{ selected }}</code><Button variant="outline" size="sm" @click="save"><Download :size="14" aria-hidden="true" />Download original</Button></div></details>
+    <details class="artifact-advanced"><summary>Advanced: source files & downloads</summary><div class="artifact-source-list"><button v-for="file in sourceFiles" :key="file" type="button" :aria-pressed="selected === file" @click="select(file)">{{ file }}</button></div><div v-if="selected" class="artifact-download"><code>{{ selected }}</code><Button variant="outline" size="sm" @click="save"><Download :size="14" aria-hidden="true" />Download original</Button></div></details>
   </section>
 </template>
 <script setup>

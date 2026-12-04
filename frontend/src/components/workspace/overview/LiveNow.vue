@@ -1,6 +1,6 @@
 <template>
   <section v-if="runs.length" class="ovi-panel ovi-live" aria-labelledby="ovi-live-heading">
-    <div class="ovi-head"><div><h2 id="ovi-live-heading"><Radio :size="16" aria-hidden="true" />Live now</h2><p>Runs that are working right now. This updates every 10 seconds while something is running.</p></div></div>
+    <div class="ovi-head"><div><h2 id="ovi-live-heading"><Radio :size="16" aria-hidden="true" />Live now</h2></div><InfoHint label="About live runs">Runs that are working right now. This updates every 10 seconds while something is running.</InfoHint></div>
     <p class="sr-only" aria-live="polite">{{ announcement }}</p>
     <!-- new runs slide in at the top; the polite announcement above already speaks the changes -->
     <AnimatedList :items="runs" item-key="name" class="ovi-live-list">
@@ -22,6 +22,7 @@ import { api } from '../../../workspace/api.js'
 import { liveProgress, liveStage, stillRunning } from '../../../workspace/overviewInsights.js'
 import { runLink } from '../../../router/links.js'
 import AnimatedList from '../../fx/AnimatedList.vue'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ runs: { type: Array, default: () => [] } })
 const emit = defineEmits(['changed'])

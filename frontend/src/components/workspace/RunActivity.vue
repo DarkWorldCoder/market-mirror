@@ -1,9 +1,8 @@
 <template>
   <section class="ra" aria-label="What happened during the run">
     <div v-if="byRound.rounds.length" class="ra-card">
-      <h3>What people did in each social round <small>{{ roundLine }} · simulated</small></h3>
+      <div class="ra-title-row"><h3>What people did in each social round <small>{{ roundLine }} · simulated</small></h3><InfoHint :theme="theme" label="What counts as an action">"Only read" means the person scrolled that round without posting, replying or liking. It is not counted as an action.</InfoHint></div>
       <EChart :option="roundChart" :height="240" :theme="theme" :label="roundLabel" />
-      <p class="ra-note">"Only read" means the person scrolled that round without posting, replying or liking. It is not counted as an action.</p>
     </div>
 
     <div v-if="analysts.length" class="ra-card">
@@ -60,6 +59,7 @@ import { computed } from 'vue'
 import { Users } from 'lucide-vue-next'
 import EChart from './EChart.vue'
 import { actionsByRound, roundTotals, splitAgents } from '../../workspace/responses'
+import InfoHint from './InfoHint.vue'
 
 const props = defineProps({
   timeline: { type: Array, default: () => [] }, panel: { type: Object, default: null }, agents: { type: Array, default: () => [] },
@@ -182,4 +182,6 @@ const activeGroups = computed(() => {
 .ra-key i { width: 9px; height: 9px; border-radius: 3px; }
 .ra summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 600px) { .ra-people li { grid-template-columns: 120px minmax(0, 1fr) 34px; } .ra-card { padding: 12px; } }
+.ra-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.ra-title-row h3 { flex: 1; min-width: 0; }
 </style>

@@ -1,7 +1,7 @@
 <template>
   <div class="mm-conn-page">
     <div class="ws-catalog-head">
-      <div><h1>Connections</h1><p class="ws-note">Bring your data and tools into MarketMirror, and use MarketMirror from your other AI apps.</p></div>
+      <div><h1>Connections</h1></div>
     </div>
     <div v-if="summaryState === 'loading'" class="cp-summary-skeleton" role="status" aria-live="polite">
       <span class="ws-sr-only">Loading connection status</span>
@@ -29,7 +29,7 @@
         <p class="mm-note">Chat can use the read-only tools you switch on here: pick them under <b>Tools</b> in the chat box. The default chat assistant does not call these tools yet; the other answer modes do.</p>
       </TabsContent>
       <TabsContent value="data" class="cp-panel">
-        <div class="mm-conn-section-head"><div><h2>Data you can bring in</h2><p>Add an export to a chat as evidence, or connect the live account through an MCP server.</p></div></div>
+        <div class="mm-conn-section-head"><div><h2>Data you can bring in</h2></div><InfoHint :theme="theme" label="About bringing data in">Add an export to a chat as evidence, or connect the live account through an MCP server. Files are read as context for that chat. A listed account is not connected until its MCP server shows Connected.</InfoHint></div>
         <div class="mm-conn-grid cp-grid">
           <article class="mm-conn-card">
             <div class="mm-conn-card-top"><span class="mm-conn-icon"><FolderOpen aria-hidden="true" /></span><div class="mm-conn-body"><div class="mm-conn-title"><h3>Saved experiments</h3><span class="mm-badge" :class="runs.length ? 'ok' : 'idle'">{{ runs.length ? `${runs.length} saved` : 'None yet' }}</span></div><p class="mm-conn-meta">Reports, buyer answers and activity from your earlier runs.</p></div></div>
@@ -40,7 +40,6 @@
             <div class="mm-conn-actions"><Button variant="outline" size="sm" @click="attach"><Upload />Add a file in chat</Button><Button v-if="s.preset" variant="ghost" size="sm" @click="connectPreset(s.preset)"><Plug />{{ sourceStatus(s).connector ? 'Manage server' : 'Connect live' }}</Button></div>
           </article>
         </div>
-        <p class="mm-note">Files are read as context for that chat. A listed account is not connected until its MCP server shows Connected.</p>
       </TabsContent>
       <TabsContent value="apps" class="cp-panel">
         <McpClientSetup />
@@ -62,6 +61,7 @@ import McpClientSetup from './McpClientSetup.vue'
 import WorkspaceSettings from './WorkspaceSettings.vue'
 import { api } from '../../workspace/api.js'
 import { connectionsSummary, connectorStatus } from '../../workspace/connections.js'
+import InfoHint from './InfoHint.vue'
 
 defineProps({ theme: { type: String, default: 'light' }, runs: { type: Array, default: () => [] } })
 const route = useRoute(), router = useRouter(), uid = useId()

@@ -3,7 +3,6 @@
     <header class="overview-heading">
       <div>
         <h1>{{ isReports ? 'Your experiment reports' : 'Turn research into your next decision.' }}</h1>
-        <p>{{ isReports ? 'Find an experiment, then explore its reports, audience, and recorded activity.' : 'Pick up your latest experiment or bring a new question to chat.' }}</p>
         <p v-if="isReports && runs.length" class="overview-summary-line">{{ runsLine(runs, number) }}</p>
       </div>
       <Button variant="outline" size="sm" class="overview-refresh" :disabled="loading || insightsLoading" @click="refreshAll"><RefreshCw :size="15" aria-hidden="true" />{{ loading || insightsLoading ? 'Refreshing…' : 'Refresh' }}</Button>
@@ -34,15 +33,14 @@
         <div class="ovi-head"><div><h2 id="latest-heading"><CircleCheck :size="16" aria-hidden="true" />{{ latestDecision ? 'Latest saved decision' : 'Continue your latest experiment' }}</h2><p>Saved {{ date(featuredRun) }}</p></div></div>
         <span v-if="latestDecision" class="overview-decision"><span class="sr-only">Verdict: </span><VerdictBadge :decision="normalizedDecision(latestDecision.decision)" :label="decisionLabel(latestDecision.decision)" highlight simulated /></span>
         <h3 :title="featuredTitle">{{ featuredTitle }}</h3>
-        <p class="overview-next-summary">{{ featuredRun.summary || 'Open the saved reports to explore buyer responses, recorded activity, and the evidence behind this experiment.' }}</p>
+        <p v-if="featuredRun.summary" class="overview-next-summary">{{ featuredRun.summary }}</p>
         <div class="overview-result-actions">
           <Button size="sm" @click="$emit('select-run', featuredRun.name)">Explore results<ArrowUpRight :size="15" aria-hidden="true" /></Button>
           <Button as-child variant="ghost" size="sm"><RouterLink :to="runLink(featuredRun.name,'audience')"><Globe2 :size="15" aria-hidden="true" />Explore the audience</RouterLink></Button>
         </div>
-        <p class="ovi-note">These conclusions come from simulated participants. Use real outcomes to validate a decision.</p>
       </section>
       <section class="ovi-panel" aria-labelledby="decision-heading">
-        <div class="ovi-head"><div><h2 id="decision-heading"><ChartNoAxesColumn :size="16" aria-hidden="true" />What your experiments concluded</h2><p>Saved runs by recorded decision, including runs without one.</p></div></div>
+        <div class="ovi-head"><div><h2 id="decision-heading"><ChartNoAxesColumn :size="16" aria-hidden="true" />What your experiments concluded</h2></div><InfoHint label="About this chart">Saved runs by recorded decision, including runs without one.</InfoHint></div>
         <EChart :option="decisionChart" :height="205" :theme="theme" label="Saved run counts grouped by recorded decision; runs without decisions are included" />
       </section>
     </div>
@@ -60,10 +58,10 @@
       <SpendPanel :spend="insights.spend" />
     </div>
 
-    <section v-if="!isReports && !pending && (projects.length || (!runs.length && !runsUnavailable))" class="overview-projects" aria-labelledby="overview-projects-heading"><div class="overview-section-title"><div><h2 id="overview-projects-heading">Your projects</h2><p>Continue a conversation with its product context and instructions.</p></div><RouterLink class="overview-link" to="/workspace/projects">{{ projects.length ? 'View all projects' : 'Manage projects' }}<ArrowUpRight :size="14" aria-hidden="true" /></RouterLink></div><div v-if="projects.length" class="overview-project-grid"><RouterLink v-for="project in projects.slice(0,3)" :key="project.id" :to="{path:'/',query:{project:project.id}}" :title="project.name"><FolderOpen :size="19" aria-hidden="true" /><div><h3>{{ project.name }}</h3><p>{{ project.description || 'Open this project to continue your research.' }}</p><small>{{ project.chat_ids?.length || 0 }} linked chats · {{ project.run_names?.length || 0 }} linked runs</small></div><ChevronRight :size="16" aria-hidden="true" /></RouterLink></div><RouterLink v-else class="overview-project-empty" :to="{path:'/',query:{action:'project'}}"><FolderPlus :size="23" aria-hidden="true" /><span><strong>Create a space for your next idea</strong><small>Keep related conversations and instructions in one project.</small></span><Plus :size="18" aria-hidden="true" /></RouterLink></section>
+    <section v-if="!isReports && !pending && (projects.length || (!runs.length && !runsUnavailable))" class="overview-projects" aria-labelledby="overview-projects-heading"><div class="overview-section-title"><div><h2 id="overview-projects-heading">Your projects</h2></div><RouterLink class="overview-link" to="/workspace/projects">{{ projects.length ? 'View all projects' : 'Manage projects' }}<ArrowUpRight :size="14" aria-hidden="true" /></RouterLink></div><div v-if="projects.length" class="overview-project-grid"><RouterLink v-for="project in projects.slice(0,3)" :key="project.id" :to="{path:'/',query:{project:project.id}}" :title="project.name"><FolderOpen :size="19" aria-hidden="true" /><div><h3>{{ project.name }}</h3><p v-if="project.description">{{ project.description }}</p><small>{{ project.chat_ids?.length || 0 }} linked chats · {{ project.run_names?.length || 0 }} linked runs</small></div><ChevronRight :size="16" aria-hidden="true" /></RouterLink></div><RouterLink v-else class="overview-project-empty" :to="{path:'/',query:{action:'project'}}"><FolderPlus :size="23" aria-hidden="true" /><span><strong>Create a space for your next idea</strong><small>Keep related conversations and instructions in one project.</small></span><Plus :size="18" aria-hidden="true" /></RouterLink></section>
 
     <section v-if="!runsUnavailable" ref="runsSection" class="overview-runs" aria-labelledby="runs-heading">
-      <div class="overview-section-title"><div><h2 id="runs-heading">All experiments</h2><p>Open a run for its saved reports, 3D audience, and recorded agents.</p></div><Button v-if="runs.length" variant="outline" size="sm" :title="exporting.title" @click="exportRuns"><Download :size="15" aria-hidden="true" />{{ exporting.label }}</Button></div>
+      <div class="overview-section-title"><div><h2 id="runs-heading">All experiments</h2></div><Button v-if="runs.length" variant="outline" size="sm" :title="exporting.title" @click="exportRuns"><Download :size="15" aria-hidden="true" />{{ exporting.label }}</Button></div>
       <div v-if="runs.length" class="overview-toolbar">
         <label class="overview-search"><Search :size="16" aria-hidden="true" /><input v-model="search" type="search" aria-label="Search experiment names and summaries" placeholder="Search names or saved summaries…" /></label>
         <label class="overview-filter"><span class="sr-only">Filter by decision</span><select v-model="decision"><option value="">All decisions</option><option v-for="label in decisionOptions" :key="label" :value="label">{{ decisionLabel(label) }}</option></select></label>
@@ -84,14 +82,14 @@
             <td><div class="overview-row-actions"><RouterLink class="overview-open" :to="runLink(run.name,'audience')" :aria-label="`Explore the 3D audience for ${run.title || run.name}`" title="3D audience"><Globe2 :size="16" aria-hidden="true" /></RouterLink><RouterLink class="overview-open" :to="runLink(run.name,'thinking')" :aria-label="`Read buyer responses for ${run.title || run.name}`" title="Buyer responses"><MessageSquare :size="16" aria-hidden="true" /></RouterLink><button class="overview-open" :aria-label="`Open results for ${run.title || run.name}`" title="Open results" @click="$emit('select-run', run.name)"><ArrowUpRight :size="17" aria-hidden="true" /></button></div></td>
           </tr>
         </tbody></table></div>
-        <p class="overview-table-note">{{ filteredRuns.length }} of {{ runs.length }} runs · Participant counts represent simulated people.</p>
+        <p class="overview-table-note">{{ filteredRuns.length }} of {{ runs.length }} runs</p>
       </template>
       <FxEmptyState v-else class="overview-fx-empty" :icon="Search" :heading-level="3" compact :pattern="false" title="No experiments match." description="Try other words, or clear the decision and day filters."><Button variant="outline" size="sm" @click="search = ''; decision = ''; day = ''">Clear filters</Button></FxEmptyState>
     </section>
 
     <CollapsibleRoot v-if="activeRuns.length" v-model:open="activeOpen" as="section" class="ovi-panel overview-active" aria-labelledby="active-heading">
       <div class="ovi-head">
-        <div><h2 id="active-heading"><CircleDashed :size="16" aria-hidden="true" />{{ activeRuns.length }} {{ plural(activeRuns.length, { one: 'run', other: 'runs' }) }} didn’t record a finish</h2><p>Their last saved status still said running. They may have stopped. Open one to see what was saved.</p></div>
+        <div><h2 id="active-heading"><CircleDashed :size="16" aria-hidden="true" />{{ activeRuns.length }} {{ plural(activeRuns.length, { one: 'run', other: 'runs' }) }} didn’t record a finish</h2></div><InfoHint label="About unfinished runs">Their last saved status still said running. They may have stopped. Open one to see what was saved.</InfoHint>
         <CollapsibleTrigger as-child><Button variant="outline" size="sm">{{ activeOpen ? 'Hide runs' : 'Show runs' }}<ChevronDown :size="15" aria-hidden="true" class="overview-chevron" :class="{ open: activeOpen }" /></Button></CollapsibleTrigger>
       </div>
       <CollapsibleContent class="overview-active-list">
@@ -126,6 +124,7 @@ import { formatDate, formatNumber as number } from '../../workspace/format.js'
 import { decisionChartOption, decisionLabel, exportPlan, isLiveRun, isUnfinished, namesOnDay, normalizeInsights, normalizedDecision, pollable, runSignature, runsLine, unfinishedText } from '../../workspace/overviewInsights.js'
 import { plural } from '../../workspace/plural.js'
 import { runLink } from '../../router/links.js'
+import InfoHint from './InfoHint.vue'
 const AudienceWorldMap = defineAsyncComponent(() => import('./overview/AudienceWorldMap.vue'))
 
 const props = defineProps({ runs: { type: Array, default: () => [] }, projects: { type: Array, default: () => [] }, mode: { type: String, default: 'dashboard' }, provider: { type: Object, default: () => ({}) }, loading: Boolean, error: { type: String, default: '' }, theme: { type: String, default: 'light' } })
@@ -200,10 +199,10 @@ const decided = computed(() => {
   return { count: props.runs.length - none, line: parts.length ? parts.join(' · ') + (none ? ` · ${none} without one` : '') : '' }
 })
 const stats = computed(() => [
-  { label: 'Saved runs', icon: FolderOpen, value: props.runs.length, note: 'All experiments in this workspace' },
-  { label: 'Participants', icon: UsersRound, value: knownPeople.value.length ? totalPeople.value : null, simulated: true, note: knownPeople.value.length ? `Simulated people recorded across ${knownPeople.value.length} ${plural(knownPeople.value.length, { one: 'run', other: 'runs' })}; people may overlap` : 'No run recorded its people' },
+  { label: 'Saved runs', icon: FolderOpen, value: props.runs.length, note: '' },
+  { label: 'Participants', icon: UsersRound, value: knownPeople.value.length ? totalPeople.value : null, simulated: true, note: knownPeople.value.length ? `Across ${knownPeople.value.length} ${plural(knownPeople.value.length, { one: 'run', other: 'runs' })} (may overlap)` : 'No run recorded its people' },
   { label: 'Reached a decision', icon: CircleCheck, value: decided.value.count, note: decided.value.line || 'No run has a recorded decision yet' },
-  { label: 'Projects', icon: FolderPlus, value: props.projects.length, note: 'Related chats and research, organized together' }
+  { label: 'Projects', icon: FolderPlus, value: props.projects.length, note: '' }
 ])
 const decisionChart = computed(() => {
   void props.theme   // re-read the theme colours when light or dark changes

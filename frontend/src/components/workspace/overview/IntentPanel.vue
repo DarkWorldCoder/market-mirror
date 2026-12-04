@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" aria-labelledby="ovi-intent-heading">
-    <div class="ovi-head"><div><h2 id="ovi-intent-heading"><Target :size="16" aria-hidden="true" />Buying intent across runs</h2><p>Share of simulated people who said they would take the offer. The bar shows the likely range for that many people.</p></div></div>
+    <div class="ovi-head"><div><h2 id="ovi-intent-heading"><Target :size="16" aria-hidden="true" />Buying intent across runs</h2></div><InfoHint label="How buying intent is shown">Share of simulated people who said they would take the offer. The bar shows the likely range for that many people. Hollow dots mark runs with fewer than 30 people, where the range is wide.</InfoHint></div>
     <p v-if="!data.rows.length" class="ovi-empty">No run has a buyer survey yet, so there is no buying intent to compare.</p>
     <template v-else>
       <ul :id="listId" class="ovi-intent-list" :aria-label="`Simulated buying intent for ${data.total} runs, newest first`">
@@ -14,7 +14,6 @@
       </ul>
       <div class="ovi-axis" aria-hidden="true"><span>0%</span><span>{{ data.axis }}%</span></div>
       <Button v-if="data.total > limit" type="button" variant="link" size="sm" class="intent-more" :aria-expanded="all" :aria-controls="listId" @click="all = !all">{{ all ? 'Show fewer' : `Show all ${data.total} runs` }}</Button>
-      <p class="ovi-note">Simulated answers. Hollow dots mark runs with fewer than 30 people, where the range is wide.</p>
     </template>
   </section>
 </template>
@@ -26,6 +25,7 @@ import { Target } from 'lucide-vue-next'
 import { Button } from '../../ui/button'
 import { intentRows, pct, position } from '../../../workspace/overviewInsights.js'
 import { runLink } from '../../../router/links.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ intent: { type: Array, default: () => [] } })
 const limit = 8

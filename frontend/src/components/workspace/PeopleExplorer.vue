@@ -1,9 +1,9 @@
 <template>
   <section class="pe" :class="{ 'pe-compact': compact }" :aria-labelledby="`${uid}-title`">
     <header ref="head" class="pe-head">
-      <div>
+      <div class="pe-title-row">
         <h3 :id="`${uid}-title`">People in this run</h3>
-        <p class="pe-note">Every invented person in the run, read from the saved files. Browsing is free: no model calls.</p>
+        <InfoHint :theme="theme" label="About these people">Every invented person in the run, read from the saved files. Each answer was written by an AI model playing them, so read the numbers as directions, not measurements. Browsing is free: no model calls.</InfoHint>
       </div>
       <button v-if="rows.length" type="button" class="pe-btn" :disabled="!filtered.length" @click="downloadCsv">
         <Download :size="15" aria-hidden="true" />Download CSV<span class="sr-only"> of the {{ filtered.length }} people shown, simulated</span>
@@ -94,7 +94,6 @@
         </li>
       </ul>
       <WorkspacePager v-if="filtered.length > pageSize" v-model:page="page" :size="pageSize" :total="filtered.length" label="people" />
-      <p class="pe-note pe-foot"><ShieldCheck :size="13" aria-hidden="true" />Invented people. Every answer was written by an AI model playing them, so read the numbers as directions, not measurements.</p>
 
       <div v-if="picked.length" class="pe-compare-bar" role="region" aria-label="People picked to compare">
         <span><b>{{ picked.length }}</b> of {{ MAX_COMPARE }} picked</span>
@@ -122,8 +121,8 @@
               <input type="checkbox" :checked="picked.includes(current.id)" :disabled="!picked.includes(current.id) && picked.length >= MAX_COMPARE" @change="pick(current.id)" />
               <span>Add to comparison</span>
             </label>
+            <InfoHint :theme="theme" label="What asking costs">{{ askNote }}</InfoHint>
           </div>
-          <p class="pe-note">{{ askNote }}</p>
         </div>
       </DialogContent>
     </Dialog>
@@ -160,7 +159,6 @@
               </tr>
             </tbody>
           </table>
-          <p class="pe-note">{{ askNote }}</p>
         </div>
       </DialogContent>
     </Dialog>
@@ -172,7 +170,7 @@
 // sheet with the plain-language card, a side-by-side comparison of up to three people and a CSV of the filtered list.
 // Everything comes from saved files; "Ask this person" hands over to the existing person chat, which asks first.
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { Download, GitCompare, MessageCircle, Search, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
+import { Download, GitCompare, MessageCircle, Search, SlidersHorizontal, X } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import WorkspacePager from './WorkspacePager.vue'
@@ -180,6 +178,7 @@ import AudiencePersonCard from './AudiencePersonCard.vue'
 import { api } from '../../workspace/api.js'
 import { SEGMENT_COLORS } from '../../workspace/geoPlace.js'
 import { feedEdges } from '../../workspace/runActivity.js'
+import InfoHint from './InfoHint.vue'
 import {
   FACETS, MAX_COMPARE, SORTS, VERDICT_LABEL, activeFilterCount, buildPeople, compareRows, csvFileName, decisionCard, emptyFilters,
   facetOptions, filterPeople, peopleCsv, peopleSummary, seedFilters, sortPeople, toggleCompare, toggleValue
@@ -453,4 +452,5 @@ watch(() => props.name, (now, before) => {
   .pe-pick { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .pe-card { transition: none; } }
+.pe-title-row { display: flex; align-items: center; gap: 6px; }
 </style>

@@ -98,7 +98,6 @@
 
           <div class="ws-dock">
             <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
-              <p>↑ ↓ to move · Enter to ask · Esc to close</p>
               <button
                 v-for="(s, i) in suggestions"
                 :key="s"
@@ -143,9 +142,9 @@
                 <label class="ws-chat-report-select">Visualize report
                   <select :value="''" aria-label="Visualize a saved report in chat" @change="openReport($event.target.value)"><option value="" disabled>Choose a saved file</option><option v-for="file in detail.files || []" :key="file" :value="file">{{ reportTitle(file) }}</option></select>
                 </label>
+                <InfoHint :theme="theme" label="What this answer mode does">{{ modeNote }}</InfoHint>
                 <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
               </div>
-              <p class="ws-note">{{ modeNote }}</p>
             </div>
           </div>
           </details>
@@ -203,6 +202,7 @@ const AudiencePersonCard = lazy(() => import('./AudiencePersonCard.vue'), 'Loadi
 const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the simulated people')
 const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
+import InfoHint from './InfoHint.vue'
 import {
   barsHeight, creativesOption, decisionText, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
 } from '../../workspace/charts.js'
