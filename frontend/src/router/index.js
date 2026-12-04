@@ -10,6 +10,7 @@ const Workspace = () => import('../views/Workspace.vue')
 const AuthView = () => import('../views/AuthView.vue')
 import { account, loadAccount, sessionEnded } from '../workspace/account.js'
 import { fxRoutes } from '../components/fx/routes.js'
+import { installAuthGuard } from './guard.js'
 
 // Known before the first page renders: local mode, or team mode with or without someone signed in.
 export const accountReady = loadAccount()
@@ -29,7 +30,6 @@ function showBootScreen() {
   host.appendChild(boot)
 }
 if (typeof window !== 'undefined') setTimeout(showBootScreen, 250)
-const AUTH_PAGES = new Set(['Login', 'Signup', 'Join'])
 
 // Run links live in links.js; re-exported here for existing imports.
 export { runLink, runPageLink } from './links.js'
@@ -94,24 +94,8 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach(async (to) => {
-  await accountReady
-  const state = account.value
-  if (state.mode !== 'accounts') return AUTH_PAGES.has(to.name) ? { path: '/' } : true
-  if (!state.account && !AUTH_PAGES.has(to.name)) return { name: 'Login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
-  if (state.account && (to.name === 'Login' || to.name === 'Signup')) return { path: '/' }
-  return true
-})
-
-// A session can end without a navigation (14 days, password change, removal).
-// The API drops the person, and this sends them to sign-in with a way back.
-watch(account, (state) => {
-  if (state.mode !== 'accounts' || state.account) return
-  const current = router.currentRoute.value
-  // Before the first navigation finishes the route is START_LOCATION (no name): leave it to beforeEach,
-  // or /signup and /join on a fresh team server would be sent to sign-in.
-  if (current === START_LOCATION || AUTH_PAGES.has(current.name)) return
-  router.replace({ name: 'Login', query: { next: current.fullPath, ...(sessionEnded.value ? { expired: '1' } : {}) } })
-})
+// Sign-in rules (router/guard.js, unit tested): local mode hides the sign-in pages, team mode sends a signed-out
+// person to sign-in with a way back, and a session that ends without a navigation does the same.
+installAuthGuard(router, { ready: accountReady, account, sessionEnded, watch, startLocation: START_LOCATION })
 
 export default router
