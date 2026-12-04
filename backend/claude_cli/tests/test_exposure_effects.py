@@ -87,6 +87,35 @@ class DwellTests(unittest.TestCase):
         self.assertTrue(all(0 <= x["multiplier"] <= 1 for x in a))
         self.assertEqual(a[0]["read_seconds"], 2.75)      # 11 words at 4 per second
 
+    def test_dwell_changes_the_actions_not_just_the_odds(self):
+        def act():
+            return {"stopped": True, "dwell": 4.0, "click": True, "reaction": "like", "comment": "nice", "share": "send",
+                    "save": True, "p_click": 0.6, "p_react": 0.5, "p_comment": 0.2, "p_share": 0.1}
+        a = act()
+        rec = ee.apply_feed_dwell(a, {"dwell_seconds": 0.3, "read_seconds": 10.0, "multiplier": 0.03}, 5, 1, "ig1", 1)
+        self.assertFalse(a["stopped"])
+        self.assertEqual(a["dwell"], 0.3)
+        self.assertEqual(a["dwell_stated"], 4.0)
+        self.assertEqual(a["p_click"], 0.018)
+        self.assertTrue(rec["before"]["click"])
+        self.assertEqual(rec, ee.apply_feed_dwell(act(), {"dwell_seconds": 0.3, "read_seconds": 10.0, "multiplier": 0.03},
+                                                  5, 1, "ig1", 1))
+        full = act()
+        rec_full = ee.apply_feed_dwell(full, {"dwell_seconds": 12.0, "read_seconds": 10.0, "multiplier": 1.0}, 5, 1, "ig1", 1)
+        self.assertEqual(rec_full["changed"], [])           # read it all: every action stays
+        self.assertTrue(full["click"] and full["save"] and full["comment"] == "nice")
+        # 0.3 s on a 10 s ad: over many people almost every click is lost, and none is ever added
+        kept = 0
+        for aid in range(300):
+            x = act()
+            ee.apply_feed_dwell(x, {"dwell_seconds": 0.3, "read_seconds": 10.0, "multiplier": 0.03}, 5, aid, "ig1", 1)
+            kept += x["click"]
+        self.assertLess(kept, 30)
+        none = dict(act(), click=False, reaction="none", comment="", share="none", save=False)
+        ee.apply_feed_dwell(none, {"dwell_seconds": 9.0, "read_seconds": 1.0, "multiplier": 1.0}, 5, 1, "ig1", 1)
+        self.assertFalse(none["click"])
+        self.assertTrue(none["stopped"])
+
     def test_landing_need_and_survival(self):
         p = ee.parse_dwell(True)
         landing = {"form_fields": ["name", "phone", "email"], "steps": 2}

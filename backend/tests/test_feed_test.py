@@ -442,6 +442,9 @@ def test_wearout_and_dwell_off_change_nothing():
                            wearout=False, dwell="off")
     assert _strip(plain["sessions"]) == _strip(off["sessions"])
     assert not any("exposure_effects" in s for s in off["sessions"])
+    for cid, m in plain["summary"]["per_creative"].items():     # every number, the landing funnel included
+        mo = off["summary"]["per_creative"][cid]
+        assert {k: v for k, v in m.items() if k != "by_provider"} == {k: v for k, v in mo.items() if k != "by_provider"}
     fc = off["summary"]["frequency_curve"]
     assert fc["model"].startswith("flat") and [r["exposure"] for r in fc["all"]] == [1, 2, 3]
     assert fc["all"][0]["response_index"] in (1.0, None)
@@ -474,6 +477,20 @@ def test_dwell_scales_stated_chances_and_times_the_landing_page():
     for s in noticed:
         d = s["exposure_effects"]["dwell"]
         assert 0 <= d["multiplier"] <= 1 and s["ad"]["dwell_stated"] is not None
+        assert d["before"]["p_click"] >= d["after"]["p_click"]
+        assert s["ad"]["stopped"] == (d["dwell_seconds"] >= 1.5)
+        assert d["after"]["click"] <= d["before"]["click"]          # dwell only ever removes an action
+    # review of #947: real clicks fall, and the landing funnel only sees the clicks that are left
+    base_clicks = sum(s["ad"]["click"] for s in base["sessions"])
+    dwell_clicks = sum(s["ad"]["click"] for s in res["sessions"])
+    assert dwell_clicks < base_clicks
+    lost = [s for s in noticed if "click" in s["exposure_effects"]["dwell"]["changed"]]
+    assert lost and all("landing" not in s for s in lost)
+    assert all(("landing" in s) == s["ad"]["click"] for s in res["sessions"])
+    for cid in ("ig1", "ig2"):
+        lf = res["summary"]["per_creative"][cid]["landing"] or {"clicks": 0}
+        assert lf["clicks"] == sum(s["ad"]["click"] for s in res["sessions"] if s["creative_id"] == cid)
+        assert lf["clicks"] <= (base["summary"]["per_creative"][cid]["landing"] or {"clicks": 0})["clicks"]
     # the same people noticed the same ads: dwell draws come from their own stream
     assert [s["ad"]["noticed"] for s in base["sessions"]] == [s["ad"]["noticed"] for s in res["sessions"]]
     assert res["summary"]["per_creative"]["ig1"]["expected_ctr"] <= base["summary"]["per_creative"]["ig1"]["expected_ctr"]

@@ -109,7 +109,10 @@ def survey_prompt(offer: str = "", goal: str = "", messages: Optional[List[str]]
     q = {s: opts[k % len(opts)].format(goal=goal_txt) for s, opts in PARAPHRASES.items()}
     verdicts = " / ".join(VERDICTS if k % 2 == 0 else list(reversed(VERDICTS)))
     w2 = wording_for(variant)["convert"]
-    click_q, convert_q = (f": {VERDICT_WORDINGS[s][w2]}" if VERDICT_WORDINGS[s][w2] else "" for s in ("click", "convert"))
+    # the second wording is asked in the prompt text; the JSON value stays the plain "yes|maybe|no"
+    verdict_q = ("For \"would_click\" the question is: " + VERDICT_WORDINGS["click"][w2] + " For \"would_convert\" "
+                 "the question is: " + VERDICT_WORDINGS["convert"][w2] + " Answer each with just yes, maybe or no.\n"
+                 if VERDICT_WORDINGS["convert"][w2] else "")
     price_fields = ""
     if currency:
         price_fields = (f'"price_too_cheap": "price in {currency} so low you would doubt the quality", '
@@ -128,13 +131,14 @@ def survey_prompt(offer: str = "", goal: str = "", messages: Optional[List[str]]
         "own script (for example Devanagari for Hindi). Do not write Hindi, Tagalog or any other language in "
         "Latin letters and do not mix languages (no Hinglish or Taglish) in these four answers. Say how you "
         "really feel; do not be polite. Then give the quick numbers.\n"
+        f"{verdict_q}"
         "Reply with only this JSON, no other text (numbers as plain numbers):\n"
         f'{{"interest_text": "verdict: {q["interest"]} then why", '
         f'"trust_text": "verdict: {q["trust"]} then why or why not", '
         f'"purchase_text": "verdict: {q["purchase"]} then why", '
         f'"recommend_text": "verdict: {q["recommend"]} then why", '
-        f'"noticed": true, "interest": 0-10, "trust": 0-10, "would_click": "yes|maybe|no{click_q}", '
-        f'"would_convert": "yes|maybe|no{convert_q}", '
+        '"noticed": true, "interest": 0-10, "trust": 0-10, "would_click": "yes|maybe|no", '
+        '"would_convert": "yes|maybe|no", '
         '"chances": {"click": {"yes": 0-100, "maybe": 0-100, "no": 0-100}, "convert": {"yes": 0-100, "maybe": 0-100, "no": 0-100}} '
         '(your honest odds, each set adding to 100: people are rarely certain), "recommend": 0-10, '
         f"{msg_fields}{price_fields}"
@@ -237,7 +241,10 @@ def _ynm(v: Any) -> Optional[str]:
         return YES if v >= 7 else MAYBE if v >= 4 else NO
     if not isinstance(v, str):
         return None
-    s = v.strip().lower()
+    # the leading verdict decides: "yes: but only on payday" is yes; an echoed template "yes|maybe|no" is no answer
+    s = re.split(r"\s*[:;,.(\u2013\u2014]\s*|\s+-\s+", v.strip().lower(), maxsplit=1)[0].strip()
+    if "|" in s or "/" in s:
+        return None
     if s.startswith(("maybe", "perhaps", "possibly", "not sure", "unsure", "might", "depends", "it depends")):
         return MAYBE
     if s.startswith(("probably not", "unlikely", "never", "no", "nah", "nope")):

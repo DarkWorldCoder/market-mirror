@@ -26,9 +26,12 @@ Dwell (`market_test` key `dwell`)
     (Liu, White and Dumais, SIGIR 2010, who found this on nearly all web pages). Defaults: feed shape 0.7, scale
     2.5 s (median about 1.5 s); landing shape 0.8, scale 60 s (median about 38 s). The scales are assumptions;
     set them from your analytics (for example GA4 average engagement time).
-    - Feed: the person's stated chances to click, react, comment and share are multiplied by
-      min(1, dwell / read time), read time = words in the ad / 4 per second (about 240 words a minute), at least
-      1 s. Someone who stays 0.6 s on a 3 s ad takes in a fifth of it.
+    - Feed: the share of the ad a person had time to take in is f = min(1, dwell / read time), read time =
+      words in the ad / 4 per second (about 240 words a minute), at least 1 s. Someone who stays 0.6 s on a 3 s ad
+      takes in a fifth of it. The stated chances to click, react, comment and share are multiplied by f, and each
+      action the person took (click, reaction, comment, share, save) is kept with chance f, decided by a draw from
+      the dwell's own stream, so real clicks, CTR and the landing funnel follow. "Stopped" becomes dwell >= 1.5 s.
+      An action the person did not take is never added.
     - Landing page: a visitor who would finish the form still leaves when their time on the page is shorter than
       the form needs (10 s plus 6 s per field plus 5 s per extra step). That multiplies the chance of finishing by
       the Weibull survival at the needed time.
@@ -209,6 +212,46 @@ def feed_dwell(params: Dict[str, Any], creative: Dict[str, Any], seed: Any, agen
     d = weibull(stream(seed, "feed", agent_id, creative.get("id"), exposure), f["shape"], f["scale"])
     need = read_seconds(creative, params)
     return {"dwell_seconds": round(d, 2), "read_seconds": need, "multiplier": round(min(1.0, d / need), 3)}
+
+
+STOP_SECONDS = 1.5        # the feed test's thumb-stop line
+THINNED = ("click", "reaction", "comment", "share", "save")
+
+
+def _outcome(a: Dict[str, Any]) -> Dict[str, Any]:
+    return {"stopped": bool(a.get("stopped")), "click": bool(a.get("click")), "reaction": a.get("reaction"),
+            "comment": bool(a.get("comment")), "share": a.get("share"), "save": bool(a.get("save")),
+            **{k: a.get(k) for k in ("p_click", "p_react", "p_comment", "p_share")}}
+
+
+def apply_feed_dwell(ad_act: Dict[str, Any], dw: Dict[str, Any], seed: Any, agent_id: Any, creative_id: Any,
+                     exposure: int) -> Dict[str, Any]:
+    """Make the sampled dwell change what happened (in place): the dwell time replaces the stated one, stopped is
+    dwell >= STOP_SECONDS, the stated chances are scaled by f, and each action taken is kept with chance f. One
+    draw per action from a stream of its own, always drawn in the same order. Returns the effect record with the
+    outcome before and after."""
+    rng = stream(seed, "feed-act", agent_id, creative_id, exposure)
+    draws = {a: rng.random() for a in THINNED}
+    f = float(dw["multiplier"])
+    before = _outcome(ad_act)
+    ad_act["dwell_stated"] = ad_act.get("dwell")
+    ad_act["dwell"] = round(float(dw["dwell_seconds"]), 1)
+    ad_act["stopped"] = float(dw["dwell_seconds"]) >= STOP_SECONDS
+    for k in ("p_click", "p_react", "p_comment", "p_share"):
+        ad_act[k] = round(float(ad_act.get(k) or 0) * f, 3)
+    if ad_act.get("click") and draws["click"] >= f:
+        ad_act["click"] = False
+    if ad_act.get("reaction", "none") != "none" and draws["reaction"] >= f:
+        ad_act["reaction"] = "none"
+    if ad_act.get("comment") and draws["comment"] >= f:
+        ad_act["comment"] = ""
+    if ad_act.get("share", "none") != "none" and draws["share"] >= f:
+        ad_act["share"] = "none"
+    if ad_act.get("save") and draws["save"] >= f:
+        ad_act["save"] = False
+    after = _outcome(ad_act)
+    return {**dw, "before": before, "after": after,
+            "changed": sorted(k for k in before if before[k] != after[k] and not k.startswith("p_"))}
 
 
 def landing_dwell(params: Dict[str, Any], landing: Dict[str, Any], seed: Any, agent_id: Any, creative_id: Any,

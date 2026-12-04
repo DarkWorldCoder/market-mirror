@@ -54,11 +54,22 @@ class BlindingTests(unittest.TestCase):
 
     def test_word_list_examples(self):
         for s in ("We believe this is the best app.", "Prove that buyers want it.", "Show that customers love the price.",
-                  "The desired answer is yes.", "We predict a 20% uptake.", "Customers will love it."):
+                  "The desired answer is yes.", "We predict a 20% uptake.",
+                  "We want to prove customers love the short sessions.", "The survey should confirm demand.",
+                  "We expect parents to choose the annual plan.", "Our hypothesis is that price is no barrier.",
+                  "The test should show that customers prefer us."):
             self.assertTrue(flattery.hypothesis_sentence(s), s)
         for s in ("Customers can cancel at any time.", "The app shows that you finished a workout today.",
-                  "Parents told us the sessions are short."):
+                  "Parents told us the sessions are short.", "Customers will love it."):
             self.assertFalse(flattery.hypothesis_sentence(s), s)
+
+    def test_product_copy_and_facts_are_kept(self):
+        """Review of #947: buyer-facing copy and facts inside a brief must survive blinding."""
+        for s in ("Parents love that kids train with them.", "You must confirm that you are 18+.",
+                  "We know your mornings are busy.", "Validate that your card is active before checkout."):
+            self.assertFalse(flattery.hypothesis_sentence(s), s)
+            clean, removed = flattery.blind_text(s)
+            self.assertEqual((clean, removed), (s, []))
 
     def test_blind_files_copies_only_changed_text_files(self):
         tmp = tempfile.mkdtemp()
@@ -92,6 +103,21 @@ class WordingTests(unittest.TestCase):
     def test_parse_answer_ignores_the_wording_hint(self):
         ans = mk.parse_answer('{"would_convert": "maybe", "would_click": "yes", "interest": 6}')
         self.assertEqual(ans["would_convert"], "maybe")
+
+    def test_second_wording_is_in_the_text_and_the_value_stays_plain(self):
+        p2 = mk.survey_prompt("Fitloop", "sign up", variant=2)
+        self.assertIn('"would_convert": "yes|maybe|no", ', p2)
+        self.assertIn('"would_click": "yes|maybe|no", ', p2)
+        self.assertIn('For "would_convert" the question is: ' + mk.VERDICT_WORDINGS["convert"][1], p2)
+        self.assertNotIn('For "would_convert"', mk.survey_prompt("Fitloop", "sign up", variant=0))
+
+    def test_leading_verdict_decides(self):
+        for raw, want in (("yes: but only after payday", "yes"), ("No - too expensive", "no"),
+                          ("maybe, if a friend tried it", "maybe"), ("Probably not: no time", "no"),
+                          ("not sure, maybe", "maybe"), ("yes|maybe|no", None), ("yes|maybe|no: being realistic", None)):
+            self.assertEqual(mk._ynm(raw), want, raw)
+        ans = mk.parse_answer('{"would_convert": "yes: being realistic, I would", "interest": 6}')
+        self.assertEqual(ans["would_convert"], "yes")
 
     def test_wording_sensitivity_flags_a_big_shift(self):
         conv = ["yes"] * 12 + ["no"] * 12
@@ -170,7 +196,8 @@ if __name__ == "__main__":
 
 
 class MarketTestBlindingTests(unittest.TestCase):
-    """market-test blinds the requirement and the text seeds before upload and records it in run_manifest.json."""
+    """market-test blinds the requirement and the text seeds before upload and records it in run_manifest.json.
+    The survey offer and goal are copy under test and reach the survey unchanged."""
 
     def test_requirement_and_seeds_are_blinded_and_recorded(self):
         import json
@@ -219,3 +246,41 @@ class MarketTestBlindingTests(unittest.TestCase):
         rec = flattery.blinding_record([], enabled=False)
         self.assertFalse(rec["enabled"])
         self.assertIn("blind_hypothesis: false", rec["note"])
+
+
+class CopyUnderTestTests(unittest.TestCase):
+    def test_survey_offer_and_goal_reach_the_survey_unchanged(self):
+        import json
+        from types import SimpleNamespace
+        import mirofish
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        offer = "We believe parents will love it. Parents love that kids train with them."
+        goal = "start the free week; you must confirm that you are 18+"
+        cfg = {"name": "copy", "out": os.path.join(tmp, "run"), "simulation_id": "sim_1", "approve_spend": True,
+               "report": False, "survey": {"offer": offer, "goal": goal}}
+        path = os.path.join(tmp, "market_test.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        seen = {}
+
+        def survey(c, sid, out_dir, o, g, *a, **k):
+            seen["offer"], seen["goal"] = o, g
+            return {}
+
+        class Client:
+            def data(self, *a, **k):
+                return {}
+        patches = {"step_survey": survey, "step_start": lambda *a, **k: {"runner_status": "completed"},
+                   "collect": lambda *a, **k: {}, "record_provenance": lambda *a, **k: None,
+                   "progress_to": lambda *a, **k: None,
+                   "do_export": lambda *a, **k: {"html": "x", "summary_json": os.path.join(tmp, "none.json")}}
+        old = {k: getattr(mirofish, k) for k in patches}
+        for k, v in patches.items():
+            setattr(mirofish, k, v)
+        try:
+            mirofish._market_test(Client(), SimpleNamespace(config=path), [])
+        finally:
+            for k, v in old.items():
+                setattr(mirofish, k, v)
+        self.assertEqual(seen, {"offer": offer, "goal": goal})

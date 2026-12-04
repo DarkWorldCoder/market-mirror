@@ -836,13 +836,11 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
                 if comp_ids:
                     comp_act = acts.get(comp_ids[0]) or normalize_action({}, platform)
                 organic = [acts.get(iid) or normalize_action({}, platform) for iid, _, ad in items if not ad]
-                if dwell_cfg:   # Weibull time on the ad scales what they could take in (own seeded stream)
+                if dwell_cfg:   # Weibull time on the ad decides how much of it they took in (own seeded streams):
+                    # stopped, the stated odds and the actions they took (click included) all follow it
                     dw = exposure_effects.feed_dwell(dwell_cfg, creative, seed, person["agent_id"], job["k"])
-                    ad_act["dwell_stated"] = ad_act["dwell"]
-                    ad_act["dwell"] = round(dw["dwell_seconds"], 1)
-                    for key in ("p_click", "p_react", "p_comment", "p_share"):
-                        ad_act[key] = round(ad_act[key] * dw["multiplier"], 3)
-                    job["dwell"] = dw
+                    job["dwell"] = exposure_effects.apply_feed_dwell(ad_act, dw, seed, person["agent_id"],
+                                                                     creative["id"], job["k"])
             else:   # never caught their eye: scrolled past without a decision
                 ad_act = normalize_action({"stopped": False, "dwell_seconds": round(rng.uniform(0.2, 0.8), 1),
                                            "p_click": 0, "p_react": 0, "p_comment": 0, "p_share": 0, "p_hide": 0},

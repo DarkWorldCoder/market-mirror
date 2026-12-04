@@ -332,7 +332,7 @@ def _reliability(mk: Dict[str, Any], bundle: Dict[str, Any]) -> Dict[str, Any]:
     blind = (bundle.get("run_manifest") or {}).get("blinding") or {}
     if blind.get("removed_count"):
         out["hypothesis_blinding"] = (f"{blind['removed_count']} sentence(s) stating the brand's hypothesis were "
-                                      "removed before the simulated people saw the brief, question or offer")
+                                      "removed from the question and the briefing documents before the simulated people saw them")
     return out
 
 

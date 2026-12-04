@@ -1876,7 +1876,8 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         req = cfg.get("requirement") or ""
         req_path = _cfg_path(base, req)
         requirement = read_text_arg("@" + req_path) if req_path != req or str(req).startswith("@") else req
-        if blind:     # the people never see the brand's hypothesis (#923); what was removed goes to the manifest
+        if blind:     # the brand's own notes (the question and the briefing seeds) lose their hypothesis sentences (#923);
+            # copy under test (offer, goal, messages, creatives, posts, emails, pitch) is never touched
             requirement, removed = flattery.blind_text(requirement, "requirement")
             seeds, removed_seeds = flattery.blind_files(seeds, out_dir)
             note_blinded(removed + removed_seeds)
@@ -2008,15 +2009,10 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
         if isinstance(fg, dict) and fg.get("guide") and not (cfg.get("resume_steps") and state.get("focus_group")):
             guide = fg["guide"] if isinstance(fg["guide"], list) else [q for q in str(fg["guide"]).splitlines() if q.strip()]
             survey_cfg = cfg.get("survey") if isinstance(cfg.get("survey"), dict) else {}
-            fg_text = {"focus_group.offer": str(fg.get("offer") or survey_cfg.get("offer") or ""),
-                       "focus_group.goal": str(fg.get("goal") or survey_cfg.get("goal") or "")}
-            if blind:
-                fg_text, removed = flattery.blind_fields(fg_text)
-                note_blinded(removed)
-            try:
+            try:   # the offer and goal are copy under test: never blinded
                 state["focus_group"] = market_cli.focus_group(
                     c, sid, guide, out_dir, log, int(fg.get("people") or 6), str(fg.get("segment") or ""),
-                    fg_text["focus_group.offer"], fg_text["focus_group.goal"],
+                    str(fg.get("offer") or survey_cfg.get("offer") or ""), str(fg.get("goal") or survey_cfg.get("goal") or ""),
                     int(fg.get("rounds") or 1))
             except CLIError as e:
                 if cap_id and spend_cap_stopped(e):
@@ -2077,12 +2073,8 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
                     # Study cells use absolute paths. They still denote files even when
                     # _cfg_path returns the same string, so always read an existing file.
                     msgs = read_messages("@" + mp) if isinstance(mp, str) and os.path.isfile(mp) else read_messages(msgs)
-                sv_text = {"survey.offer": survey.get("offer") or "", "survey.goal": survey.get("goal") or ""}
-                if blind:
-                    sv_text, removed = flattery.blind_fields(sv_text)
-                    note_blinded(removed)
                 state["survey"] = quota.guarded("the survey", lambda: step_survey(
-                    c, sid, out_dir, sv_text["survey.offer"], sv_text["survey.goal"], msgs or [], bool(survey.get("split")),
+                    c, sid, out_dir, survey.get("offer") or "", survey.get("goal") or "", msgs or [], bool(survey.get("split")),
                     survey.get("pricing"), ssr=survey.get("ssr", True) is not False, retest=int(survey.get("retest") or 0),
                     seed=int(cfg.get("seed", 11)), ssr_engine=survey.get("ssr_engine") or None,
                     objection_check=bool(survey.get("objection_check")),

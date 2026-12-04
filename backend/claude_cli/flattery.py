@@ -4,8 +4,10 @@ flattery.py - flattery and wording controls for simulated answers (issue #923).
 Simulated panels lean positive and can hand a brand the answer it hoped for (Pew Research Center 2026 silicon
 samples methodology; Verasight's coffee test; arXiv 2310.13548 on sycophancy). Three controls:
 
-1. Hypothesis blinding. Before a persona sees the brief, the question or the survey offer, sentences that state
-   the brand's hypothesis or the answer it wants ("we believe", "prove that", "customers will love") are removed.
+1. Hypothesis blinding. Before a persona sees the brand's own notes (the question and the briefing seed documents),
+   sentences that state the brand's hypothesis or the answer it wants ("we believe parents will love it", "the
+   survey should confirm demand") are removed. Copy under test (offer, goal, messages, creatives, posts, emails,
+   pitch) is never touched.
    `blind_text` is a pure function: a word list plus a sentence filter. What it removed goes to
    run_manifest.json (`blinding`), so a reader can see exactly what the people never saw.
 2. Wording variants. The survey asks each key verdict question in more than one wording (marketing.PARAPHRASES);
@@ -33,30 +35,30 @@ VERSION = 1
 # 1. Hypothesis blinding
 # --------------------------------------------------------------------------
 
-# Each pattern marks a sentence that states the hoped-for answer. A sentence that matches is removed whole.
+# Each pattern marks a sentence in the brand's own notes (the question and the briefing documents) that states what
+# the test should find. A sentence that matches is removed whole. Only notes are blinded: offers, goals, messages,
+# creatives, posts, emails and pitches are copy under test and never pass through here. The patterns stay narrow
+# so a product fact in a brief ("Parents love that kids train with them", "You must confirm that you are 18+",
+# "we know your mornings are busy") is kept: each one needs a belief about buyers or the result, or a test, survey
+# or study that "should show" something.
+_WHO = (r"(?:customers|people|buyers|users|consumers|shoppers|parents|students|the market|our (?:customers|buyers|users|"
+        r"audience)|they|this|it|the (?:product|offer|ad|ads|campaign|launch|price|app))")
+_TEST = r"(?:test|tests|survey|study|simulation|research|panel|experiment|results?|data|run|personas?)"
 HYPOTHESIS_PATTERNS: Tuple[str, ...] = (
-    r"\bwe (?:strongly |really |firmly )?(?:believe|think|expect|assume|are (?:confident|sure|certain)|know)\b",
-    r"\bi (?:strongly |really |firmly )?(?:believe|am (?:confident|sure|certain))\b",
-    r"\bour (?:hypothesis|bet|thesis|belief|expectation|assumption)\b",
-    r"\b(?:the|my) hypothesis\b",
+    r"\bwe (?:strongly |really |firmly )?(?:believe|expect|assume|are (?:confident|sure|certain)) (?:that )?" + _WHO + r"\b",
+    r"\bour (?:hypothesis|bet|thesis|expectation|assumption)\b",
+    r"\bthe hypothesis\b",
     r"\bwe hypothesi[sz]e\b",
-    r"\bwe (?:hope|want|need|aim|intend) (?:to )?(?:prove|show|confirm|validate|demonstrate|see that|hear that)\b",
-    r"\b(?:prove|confirm|validate|demonstrate) that\b",
-    r"\b(?:show|shows|showing) that (?:customers|people|buyers|users|parents|students|the market|our|they|it|this)\b",
-    r"\b(?:desired|expected|hoped[- ]for|right|correct) (?:answer|outcome|result|finding)\b",
+    r"\bwe (?:hope|want|need|aim|intend|expect) to (?:prove|show|confirm|validate|demonstrate)\b",
+    r"\bwe (?:hope|want) to (?:see|hear) that\b",
+    r"\b" + _TEST + r"\s+(?:should|must|will|needs to|is meant to|has to)\s+(?:show|prove|confirm|validate|demonstrate|find)\b",
+    r"\b(?:prove|demonstrate|show) that " + _WHO + r"\s+(?:love|loves|prefer|prefers|want|wants|choose|chooses|"
+    r"will|would|are|is)\b",
+    r"\b(?:desired|expected|hoped[- ]for) (?:answer|outcome|result|finding)\b",
     r"\bthe answer (?:should|must|will) be\b",
-    r"\b(?:should|will|must) (?:show|prove|confirm|find) that\b",
-    r"\b(?:we|i) predict\b",
-    r"\b(?:this|it|the product|our product) (?:will|is going to|is sure to) (?:succeed|win|sell out|go viral|be a (?:hit|success))\b",
-    r"\b(?:obviously|clearly|undoubtedly) (?:better|superior|the best)\b",
-)
-# Claims about how buyers will feel. These only count in statements: "Will customers love it?" is a fair question.
-CLAIM_PATTERNS: Tuple[str, ...] = (
-    r"\b(?:customers|people|buyers|users|consumers|shoppers|everyone|parents|students|they)\s+(?:will|would|are going to|already)\s+(?:love|adore|want|prefer|choose|buy)\b",
-    r"\b(?:customers|people|buyers|users|consumers)\s+(?:love|prefer|adore)\b",
+    r"\bwe predict\b",
 )
 _HYP = [re.compile(p, re.I) for p in HYPOTHESIS_PATTERNS]
-_CLAIM = [re.compile(p, re.I) for p in CLAIM_PATTERNS]
 _SENT = re.compile(r"(?<=[.!?])\s+(?=\S)")
 _BULLET = re.compile(r"^(\s*(?:[-*+]|\d+[.)])\s+)")
 TEXT_EXT = (".md", ".markdown", ".txt")
@@ -64,10 +66,7 @@ TEXT_EXT = (".md", ".markdown", ".txt")
 
 def hypothesis_sentence(sentence: str) -> bool:
     """True when the sentence states the brand's hypothesis or desired answer."""
-    s = sentence or ""
-    if any(p.search(s) for p in _HYP):
-        return True
-    return not s.rstrip().endswith("?") and any(p.search(s) for p in _CLAIM)
+    return any(p.search(sentence or "") for p in _HYP)
 
 
 def blind_text(text: Optional[str], source: str = "") -> Tuple[str, List[Dict[str, str]]]:
@@ -92,16 +91,6 @@ def blind_text(text: Optional[str], source: str = "") -> Tuple[str, List[Dict[st
         elif any(k.strip() for k in keep):
             out_lines.append(prefix + " ".join(k.strip() for k in keep if k.strip()))
     return "\n".join(out_lines), removed
-
-
-def blind_fields(fields: Dict[str, Optional[str]]) -> Tuple[Dict[str, str], List[Dict[str, str]]]:
-    """blind_text over several named strings: ({name: text}, removed with the name as source)."""
-    out: Dict[str, str] = {}
-    removed: List[Dict[str, str]] = []
-    for name, text in fields.items():
-        out[name], r = blind_text(text, name)
-        removed += r
-    return out, removed
 
 
 def blind_files(paths: Sequence[str], out_dir: str) -> Tuple[List[str], List[Dict[str, str]]]:
@@ -138,8 +127,9 @@ def blinding_record(removed: List[Dict[str, str]], enabled: bool = True) -> Dict
     by_source = Counter(r.get("source") or "" for r in removed)
     return {"enabled": bool(enabled), "version": VERSION, "removed": removed[:100], "removed_count": len(removed),
             "by_source": dict(by_source),
-            "note": ("Sentences stating the brand's hypothesis or hoped-for answer were removed before any simulated "
-                     "person saw the brief, question or offer." if enabled else
+            "note": ("Sentences stating the brand's hypothesis or hoped-for answer were removed from the question and "
+                     "the briefing documents before any simulated person saw them. Copy under test was not changed."
+                     if enabled else
                      "Hypothesis blinding was turned off (blind_hypothesis: false).")}
 
 
