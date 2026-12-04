@@ -1,6 +1,5 @@
 .workflow-app {
   --ink: var(--text, #202623);
-  --muted: var(--muted, #626e66);
   --line: var(--line, #e2e7e3);
   --green: var(--accent, #216448);
   --light: var(--panel-2, #f6f8f6);
