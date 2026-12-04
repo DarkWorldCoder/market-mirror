@@ -15,21 +15,7 @@ import { installAuthGuard } from './guard.js'
 // Known before the first page renders: local mode, or team mode with or without someone signed in.
 export const accountReady = loadAccount()
 
-// The app mounts only after the account and session answer. If that takes a moment, show a
-// quiet loading screen in #app instead of a blank window; mounting replaces it (SH9).
-function showBootScreen() {
-  const host = typeof document !== 'undefined' && document.getElementById('app')
-  if (!host || host.childElementCount) return
-  let dark = false
-  try { const saved = localStorage.getItem('mm-theme'); dark = saved ? saved === 'dark' : !!window.matchMedia?.('(prefers-color-scheme: dark)').matches } catch { /* light */ }
-  const boot = document.createElement('div')
-  boot.className = 'mm-boot'
-  boot.dataset.theme = dark ? 'dark' : 'light'
-  boot.setAttribute('role', 'status')
-  boot.innerHTML = '<span class="mm-boot-spinner" aria-hidden="true"></span><span>Loading MarketMirror…</span>'
-  host.appendChild(boot)
-}
-if (typeof window !== 'undefined') setTimeout(showBootScreen, 250)
+// The loading screen shown until the app mounts lives in index.html (inside #app, so mounting replaces it).
 
 // Run links live in links.js; re-exported here for existing imports.
 export { runLink, runPageLink } from './links.js'
