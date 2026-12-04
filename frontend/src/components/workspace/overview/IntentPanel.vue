@@ -37,8 +37,4 @@ const data = computed(() => intentRows(props.intent, all.value ? Infinity : limi
 <style scoped>
 .ovi-tag.warn { color: color-mix(in srgb, var(--maybe) 55%, var(--text)); }
 .intent-more { align-self: flex-start; padding-inline: 0; }
-[data-slot='button'] { font-size: 13px; line-height: 1.4; }
-[data-slot='button']:not([data-variant]), [data-slot='button'][data-variant='default'] { color: var(--accent-foreground, var(--panel)); }
-[data-slot='button'][data-variant='link'] { color: var(--accent); }
-[data-slot='button']:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
