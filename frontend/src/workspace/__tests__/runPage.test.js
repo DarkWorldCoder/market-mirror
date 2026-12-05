@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { audienceNumber, loadProblem, queryForTab, runAudience, runCardStats, runHeading, savedStatus } from '../runCard.js'
-import { answerChartHeight, barsHeight, intentOption, peopleOption, peopleRows, segmentsOption, sharedIntentMax } from '../charts.js'
+import { answerChartHeight, barsHeight, intentOption, peopleOption, peopleRows, segmentsOption, sharedIntentMax, showsIntentStep } from '../charts.js'
 import { roundTotals, splitAgents, actionsByRound } from '../responses.js'
 import { presentReport } from '../reportPresentation.js'
 
@@ -161,4 +161,24 @@ test('the summary report counts agents apart from simulated people', () => {
   assert.deepEqual(seed.cards.map((c) => c.label), ['Agents in the social run'])
   const sim = presentReport('summary.json', { agents: 24, marketing: { people: 12, overall: { convert_no: 25 } } })
   assert.deepEqual(sim.cards.map((c) => c.label), ['Simulated people', 'Would not'])
+})
+
+test('the buyer survey step shows only for runs that have a survey or an intent chart (#604)', () => {
+  const noSurvey = { has_survey: false }
+  assert.equal(intentOption(noSurvey), null)
+  assert.equal(showsIntentStep(noSurvey, intentOption(noSurvey)), false)
+  assert.equal(showsIntentStep(undefined, null), false)
+
+  const surveyed = { has_survey: true, overall: { ssr: { purchase: { pmf: [0.1, 0.2, 0.3, 0.25, 0.15] } } } }
+  assert.equal(showsIntentStep(surveyed, intentOption(surveyed)), true)
+
+  const converted = { overall: { convert_yes: 40, convert_maybe: 20, convert_no: 40 } }
+  assert.equal(showsIntentStep(converted, intentOption(converted)), true)
+})
+
+test('the run page adds the buyer survey step through showsIntentStep (#604)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { fileURLToPath } = await import('node:url')
+  const source = readFileSync(fileURLToPath(new URL('../../components/workspace/RunView.vue', import.meta.url)), 'utf8')
+  assert.match(source, /if \(showsIntentStep\(mk\.value, intent\)\) out\.push\(\{ id: 'intent'/)
 })

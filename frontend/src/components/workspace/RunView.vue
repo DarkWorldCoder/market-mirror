@@ -199,7 +199,7 @@ const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the s
 const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
 import {
-  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
+  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })
@@ -417,7 +417,8 @@ const steps = computed(() => {
   const out = [first]
   if (feed.value) out.push({ id: 'feed', title: 'Ads scrolled in realistic feeds', chart: creativesOption(feed.value), chartTitle: 'Expected click-through per ad', open: true })
   if (mk.value) {
-    out.push({ id: 'intent', title: 'Buyer survey answered', chart: intentOption(mk.value), chartTitle: 'Purchase intent', open: true })
+    const intent = intentOption(mk.value)
+    if (showsIntentStep(mk.value, intent)) out.push({ id: 'intent', title: 'Buyer survey answered', chart: intent, chartTitle: 'Purchase intent', open: true })
     const seg = segmentsOption(mk.value)
     if (seg) out.push({ id: 'segments', title: 'Which audience to target', chart: seg, chartTitle: 'Would convert by segment', height: barsHeight(mk.value.by_segment.length), text: mk.value.segment_shrink?.note, open: true })
     const obj = objectionsOption(mk.value)
