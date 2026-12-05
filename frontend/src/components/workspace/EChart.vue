@@ -9,6 +9,7 @@
 // Apache ECharts in a component: loaded on demand (its own chunk), resized with its box, re-themed when the
 // workspace theme changes.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { applyChartOption } from '../../workspace/chartOption.js'
 
 const props = defineProps({
   option: { type: Object, default: null },
@@ -23,12 +24,15 @@ let observer = null
 let disposed = false
 
 async function render() {
-  if (!el.value || !props.option) return
-  const echarts = await import('echarts')
-  // the chart may have left the page while echarts was loading (a quick tab switch)
-  if (disposed || !el.value) return
-  if (!chart) chart = echarts.init(el.value, null, { renderer: 'svg' })
-  chart.setOption(props.option, true)
+  if (!el.value) return
+  if (props.option && !chart) {
+    const echarts = await import('echarts')
+    // the chart may have left the page while echarts was loading (a quick tab switch)
+    if (disposed || !el.value) return
+    if (!chart) chart = echarts.init(el.value, null, { renderer: 'svg' })
+  }
+  // the option may have changed while echarts was loading
+  applyChartOption(chart, props.option)
 }
 
 onMounted(() => {
