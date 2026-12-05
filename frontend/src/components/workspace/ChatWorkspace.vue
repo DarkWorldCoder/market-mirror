@@ -45,7 +45,7 @@
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
           <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
-          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
+          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
