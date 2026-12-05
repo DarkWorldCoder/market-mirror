@@ -38,3 +38,16 @@ test('retitling a chat after the run list loads changes only its title, and neve
   assert.ok(!/persist\(\)/.test(watcher), 'no persist(): it would bump updated and send a sync PUT')
   assert.ok(!/updated/.test(watcher.replace(/\/\/.*$/gm, '').replace(/mm-chats-updated/g, '')), 'updated is left alone')
 })
+
+test('finished answers are announced once in a live region', () => {
+  const region = chat.match(/<p [^>]*aria-live="polite"[^>]*>\{\{ announcement \}\}<\/p>/)?.[0] || ''
+  assert.ok(region, 'the live region announces the finished answer')
+  assert.ok(/role="status"/.test(region) && /class="direct-announce"/.test(region), 'the region is a visually hidden status')
+  const watcher = chat.match(/watch\(busy, (?:async )?\(now, was\) => \{[\s\S]*?\n\}\)/)?.[0] || ''
+  assert.ok(watcher, 'the announcement is driven by the busy transition, not by streamed content')
+  assert.ok(/if \(now \|\| !was\) return/.test(watcher), 'only a true-to-false transition announces')
+  assert.ok(/last\.failed/.test(watcher), 'a failed answer is not announced as finished')
+  assert.ok(/last\.stopped/.test(watcher), 'a stopped answer with partial content is not announced')
+  assert.ok(/announcement\.value = ''[\s\S]*await nextTick\(\)/.test(watcher), 'the region is cleared first so an identical answer is announced again')
+  assert.ok(!/watch\(\(\) => messages|deep: true/.test(chat.match(/const announcement[\s\S]*?\n\}\)/)?.[0] || ''), 'messages are not watched')
+})
