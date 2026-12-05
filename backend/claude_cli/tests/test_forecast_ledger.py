@@ -2,6 +2,7 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -85,6 +86,73 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(mirofish.main(["forecast", "table", "--ledger", self.ledger]), 0)
         self.assertTrue(os.path.exists(os.path.splitext(self.ledger)[0] + ".md"))
         self.assertEqual(mirofish.main(["forecast", "score", "--run-dir", self.run, "--ledger", self.ledger]), 1)
+
+    def test_verify_reports_first_broken_line(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:           # an old row written before the chain existed
+            f.write(fl.canonical({"kind": "lock", "id": "old"}) + "\n")
+        fl._append(self.ledger, {"kind": "lock", "id": "a"})
+        fl._append(self.ledger, {"kind": "lock", "id": "b"})
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+        with open(self.ledger, encoding="utf-8") as f:
+            lines = f.readlines()
+        del lines[1]                                                   # delete the middle line
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        result = fl.verify(self.ledger)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_broken_line"], 2)
+
+    def test_verify_reports_non_object_lines_instead_of_raising(self):
+        for bad in ("5", "null", "[1]"):
+            with open(self.ledger, "w", encoding="utf-8") as f:
+                f.write(bad + "\n")
+            result = fl.verify(self.ledger)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["first_broken_line"], 1)
+
+    def test_append_chains_after_blank_trailing_lines(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write(fl.canonical({"kind": "lock", "id": "old"}) + "\n\n\n")
+        fl._append(self.ledger, {"kind": "lock", "id": "a"})
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+        self.assertIn("prev", fl.read_ledger(self.ledger)[1])
+
+    def test_append_preserves_trailing_spaces_in_previous_row(self):
+        previous = fl.canonical({"kind": "lock", "id": "old"}) + " \t"
+        with open(self.ledger, "w", encoding="utf-8", newline="") as f:
+            f.write(previous + "\r\n\r\n\t \r\n")
+
+        fl._append(self.ledger, {"kind": "lock", "id": "new"})
+
+        rows = fl.read_ledger(self.ledger)
+        self.assertEqual(rows[1]["prev"], fl._line_hash(previous))
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+
+    def test_verify_reports_physical_line_number_after_blank_lines(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write("\n{}\n\n5\n")
+
+        result = fl.verify(self.ledger)
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_broken_line"], 4)
+
+    def test_concurrent_appends_keep_a_valid_chain(self):
+        module_dir = os.path.dirname(HERE)
+        script = (
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import forecast_ledger; "
+            "forecast_ledger._append(sys.argv[2], {'kind': 'lock', 'id': sys.argv[3]})"
+        )
+        processes = [
+            subprocess.Popen([sys.executable, "-c", script, module_dir, self.ledger, str(i)])
+            for i in range(8)
+        ]
+        for process in processes:
+            self.assertEqual(process.wait(timeout=30), 0)
+
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+        self.assertEqual(len(fl.read_ledger(self.ledger)), len(processes))
 
 
 if __name__ == "__main__":
