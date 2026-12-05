@@ -29,6 +29,7 @@ RECIPES = [
     {"id": "statement", "name": "Announcement or crisis statement", "question": "Which wording keeps more trust?", "hint": "Paste two versions of a price change, recall, apology or policy statement. Name who receives it in the audience field."},
     {"id": "job", "name": "Job posting", "question": "Would the right people apply?", "hint": "Paste two versions of the posting with the real pay, location and hours. Describe the candidates you want in the audience field."},
     {"id": "appeal", "name": "Fundraising appeal", "question": "Which appeal moves people to give?", "hint": "Paste two versions of a donation email, letter or page. Put the organisation in the name field."},
+    {"id": "naming", "name": "Product or brand name", "question": "Which name do people remember and understand?", "hint": "Paste two candidate names, each on one line. In the product field, describe the product in one line. Each person sees only the name."},
     {"id": "regional", "name": "Regional messaging", "question": "Does the wording make sense in this market?", "hint": "Use the same offer and the target language. Validate with native speakers afterward."},
 ]
 IDS = {r["id"] for r in RECIPES}
@@ -118,7 +119,7 @@ def normalize(data):
             "seed": integer(data.get("seed", 7), 0, 1000000, "Seed"), "seeds": 1,
             "ad_budget": amount, "currency": text(data, "currency", 8) or "USD",
             "claim_evidence": text(data, "claim_evidence", 4000),
-            "variants": [{"id": f"v{i+1}", "label": text(v, "label", 80) or f"Version {'AB'[i]}",
+            "variants": [{"id": f"v{i+1}", "label": text(v, "label", 80) or (text(v, "text", 8000) if recipe == "naming" else f"Version {'AB'[i]}"),
                           "text": text(v, "text", 8000)} for i, v in enumerate(variants)]}
 
 
@@ -134,6 +135,11 @@ def validate_ready(inputs):
         raise ValueError("Add the source for customer, testimonial, guarantee or cancellation claims, or remove those claims")
     if inputs["recipe"] in ("saas", "ecommerce") and not inputs["facts"]:
         raise ValueError("Add the actual billing, shipping or return policies before testing this offer")
+    if inputs["recipe"] == "naming":
+        if any("\n" in v["text"] or len(v["text"]) > 60 for v in inputs["variants"]):
+            raise ValueError("Each name must be one line of 60 characters or fewer")
+        if "\n" in inputs["product"] or len(inputs["product"]) > 200:
+            raise ValueError("Describe the product in one line of 200 characters or fewer")
 
 
 def provider():
@@ -432,6 +438,10 @@ def result(record):
         if recipe in ("statement", "job"):                # the exact words that bothered people
             groups[-1]["riskiest_phrases"] = [{"phrase": p, "people": n} for p, n in
                                               Counter(r["riskiest_phrase"] for r in rows if r.get("riskiest_phrase")).most_common(5)]
+        if recipe == "naming":                            # what people guess, and whether it is easy
+            groups[-1]["easy_to_say"] = dict(Counter(r["easy"] for r in rows if r.get("easy")).most_common())
+            groups[-1]["wrong_guesses"] = [{"guess": g, "people": n} for g, n in Counter(
+                r["guess"].lower() for r in rows if r.get("guess") and not r.get("guessed_right")).most_common(5)]
         if recipe == "concept":                           # what they use today instead
             groups[-1]["instead"] = [x for x, _ in Counter(r["instead"] for r in rows if r.get("instead")).most_common(5)]
     complete = record["stages"].get("test", {}).get("status") == "completed"
@@ -447,9 +457,11 @@ def result(record):
         "The comparison is incomplete or lacks comparable scores. Review the saved evidence and remaining work."
     metrics = {"landing": "Simulated share who would continue", "committee": "Simulated share choosing buy", "email": "Simulated share clicking",
                "concept": "Mean simulated chance of buying within a month", "statement": "Mean simulated trust after reading",
-               "job": "Mean simulated chance of applying", "appeal": "Mean simulated chance of giving"}
+               "job": "Mean simulated chance of applying", "appeal": "Mean simulated chance of giving",
+               "naming": "Share who guessed the category right"}
     leads = {"statement": "kept more simulated trust", "concept": "drew more simulated purchase interest",
-             "job": "drew more simulated applications", "appeal": "moved more simulated people to give"}
+             "job": "drew more simulated applications", "appeal": "moved more simulated people to give",
+             "naming": "was guessed correctly by more simulated people"}
     return {"evidence_type": "simulation", "complete": complete, "variants": groups,
             "metric_label": metrics.get(record["inputs"]["recipe"], "Mean model-reported click likelihood"),
             "failed_exposures": len(record.get("failed_exposures", [])),
