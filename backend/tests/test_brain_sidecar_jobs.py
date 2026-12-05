@@ -81,6 +81,17 @@ def test_a_job_that_raises_a_base_exception_does_not_kill_the_worker():
     assert _wait_for(lambda: (jobs.get(second) or {}).get("status") == "done")
 
 
+def test_get_evicts_finished_jobs_after_their_ttl():
+    jobs = ts.Jobs(workers=1, ttl=60)
+    job_id = jobs.submit(lambda: {})
+    assert _wait_for(lambda: (jobs.get(job_id) or {}).get("status") == "done")
+
+    with jobs._lock:
+        jobs._finished[job_id] = time.time() - 61
+
+    assert jobs.get(job_id) is None
+
+
 class _BlockingPredictor:
     model_id = "fake"
     loaded = True

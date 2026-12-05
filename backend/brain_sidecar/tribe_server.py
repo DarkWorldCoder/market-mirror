@@ -394,6 +394,7 @@ class Jobs:
 
     def get(self, job_id: str) -> Optional[Dict[str, Any]]:
         with self._lock:
+            self._evict()
             job = self._jobs.get(job_id)
             return dict(job) if job else None
 
