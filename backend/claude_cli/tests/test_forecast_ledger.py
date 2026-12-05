@@ -80,6 +80,15 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(old["checks"][0]["hit"], True)
         self.assertEqual(old["rate"]["tolerance_points"], 5.0)
 
+    def test_tolerance_compares_unrounded_error(self):
+        exact_boundary = fl.score_one({"rate": 18.0, "tolerance_points": 0.375}, {"rate": 17.625})
+        self.assertEqual(exact_boundary["rate"]["error_points"], 0.38)
+        self.assertTrue(exact_boundary["checks"][0]["hit"])
+
+        rounded_under_boundary = fl.score_one({"rate": 18.0, "tolerance_points": 0.12}, {"rate": 17.875})
+        self.assertEqual(rounded_under_boundary["rate"]["error_points"], 0.12)
+        self.assertFalse(rounded_under_boundary["checks"][0]["hit"])
+
     def test_tolerance_is_locked_with_the_forecast(self):
         fl.lock(BUNDLE, self.run, self.ledger, tolerance_points=1.0)   # rate 18.0 predicted
         with open(os.path.join(self.run, "forecast_lock.json"), encoding="utf-8") as f:

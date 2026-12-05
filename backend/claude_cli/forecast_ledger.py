@@ -149,13 +149,14 @@ def score_one(pred: Dict[str, Any], actual: Dict[str, Any]) -> Dict[str, Any]:
     creative_rates?, decision_held?}. Only parts present on both sides are scored."""
     res: Dict[str, Any] = {"checks": []}
     if isinstance(actual.get("rate"), (int, float)) and pred.get("rate") is not None:
-        err = round(float(pred["rate"]) - float(actual["rate"]), 2)
+        raw_err = float(pred["rate"]) - float(actual["rate"])
+        err = round(raw_err, 2)
         res["rate"] = {"predicted": pred["rate"], "actual": actual["rate"], "error_points": err,
                        "ratio": round(float(pred["rate"]) / float(actual["rate"]), 2) if actual["rate"] else None}
         tol = pred.get("tolerance_points")
         tol = float(tol) if isinstance(tol, (int, float)) and not isinstance(tol, bool) and tol > 0 else DEFAULT_TOLERANCE_POINTS
         res["rate"]["tolerance_points"] = tol
-        res["checks"].append((f"rate within {tol:g} points", abs(err) <= tol))
+        res["checks"].append((f"rate within {tol:g} points", abs(raw_err) <= tol))
     for name, actual_key in (("segment_order", "segment_rates"), ("message_order", "message_rates"),
                              ("creative_order", "creative_rates")):
         if pred.get(name) and actual.get(actual_key):
