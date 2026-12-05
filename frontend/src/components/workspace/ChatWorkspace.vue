@@ -61,6 +61,7 @@
         </section>
       </div>
     </div>
+    <p class="direct-announce" role="status" aria-live="polite">{{ announcement }}</p>
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
@@ -176,6 +177,7 @@ import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
 import { buildConversationContext } from '../../workspace/conversationContext'
+import { spokenAnswer } from '../../workspace/spokenAnswer'
 import TeamPresence from './TeamPresence.vue'
 import { cloudAccount, cloudSyncError, retryCloudSync, postTeamNote } from '../../workspace/cloud'
 import { streamChat } from '../../workspace/chatStream'
@@ -192,6 +194,18 @@ import { runLink } from '../../router/index.js'
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
+// Announce a finished answer once (on the busy true-to-false change), never each streamed update.
+const announcement = ref('')
+watch(busy, async (now, was) => {
+  if (now || !was) return
+  const last = messages.value.at(-1)
+  if (last?.role !== 'assistant' || last.failed || last.stopped || last.agent?.status === 'error' || !last.content) return
+  const line = `MarketMirror answered: ${spokenAnswer(last.content)}`
+  // Clear first so an identical answer still changes the region and is announced again.
+  announcement.value = ''
+  await nextTick()
+  announcement.value = line
+})
 const connected = computed(() => !!token() || (signedIn.value && canEdit.value)), settingsLink = computed(() => `/setup#t=${encodeURIComponent(token())}`)
 const connectionsTab = ref('data')
 const composer = ref(null), runPicker = ref(null), connectionsOpen = ref(false), modelOptions = ref([]), selectedModel = ref(''), modelsLoading = ref(false)
@@ -846,7 +860,7 @@ async function resumeAgent(m, { pendingId, answer, label }) {
 }
 function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else settingsOpen.value = true }
 // [agent-chat] end
-function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } ticket++; controller?.abort(); busy.value = false; persist() }
+function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return
  if (files.some(file => file.size > 5 * 1024 * 1024)) { error.value = 'Choose documents smaller than 5 MB each.'; event.target.value = ''; return }
@@ -944,7 +958,7 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 </style>
 
 <style scoped>
-.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}
+.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}.direct-announce{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 </style>
 
 <style scoped>.direct-run-list>button{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer}.direct-run-list>button span{min-width:0}.direct-run-list>button b{overflow-wrap:anywhere}</style>
