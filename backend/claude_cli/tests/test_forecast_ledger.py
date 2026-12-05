@@ -1,5 +1,6 @@
 """Pre-registered forecasts: lock once, hash check, scoring hits and misses, the published table, the CLI."""
 
+import copy
 import json
 import os
 import sys
@@ -41,6 +42,55 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(p["creative_order"], ["ad_b", "ad_a"])
         self.assertEqual(p["decision"], "iterate")
         self.assertEqual(fl.predictions({}), {})
+
+    def test_shrunk_segment_rates_and_grade_are_locked_and_scored(self):
+        shrunk = copy.deepcopy(BUNDLE)
+        shrunk["summary"]["marketing"]["by_segment"] = [
+            {"key": "Nurses", "expected_convert_yes": 25.0, "convert_yes": 25.0, "convert_yes_shrunk": 21.0},
+            {"key": "Students", "expected_convert_yes": 12.0, "convert_yes": 12.0, "convert_yes_shrunk": 15.0},
+            {"key": "Retirees", "expected_convert_yes": 15.0, "convert_yes": 15.0, "convert_yes_shrunk": 16.0}]
+        p = fl.predictions(shrunk)
+        self.assertEqual(p["segment_rates"], {"Nurses": 25.0, "Students": 12.0, "Retirees": 15.0})
+        self.assertEqual(p["segment_rates_base"], {"Nurses": 25.0, "Students": 12.0, "Retirees": 15.0})
+        self.assertEqual(p["segment_rates_shrunk"], {"Nurses": 21.0, "Students": 15.0, "Retirees": 16.0})
+        self.assertIn(p["evidence"]["grade"], ["A", "B", "C", "D"])
+        self.assertIsInstance(p["evidence"]["points"], int)
+        # the shrunk rates sit closer to these real rates on average, so they are reported as closer
+        res = fl.score_one(p, {"segment_rates": {"Nurses": 20.0, "Students": 14.0, "Retirees": 16.0}})
+        self.assertEqual(res["segment_rate_closer"]["closer"], "shrunk")
+        self.assertLess(res["segment_rate_closer"]["shrunk_mae"], res["segment_rate_closer"]["raw_mae"])
+        # older locks, without shrunk rates or a grade, still score
+        old = fl.score_one(fl.predictions(BUNDLE), {"segment_rates": {"Nurses": 9, "Students": 4, "Retirees": 5}})
+        self.assertNotIn("segment_rate_closer", old)
+        self.assertNotIn("segment_rates_shrunk", fl.predictions(BUNDLE))
+
+    def test_table_shows_raw_and_shrunk_segment_error_and_grade(self):
+        import copy
+        shrunk = copy.deepcopy(BUNDLE)
+        shrunk["summary"]["marketing"]["by_segment"] = [
+            {"key": "Nurses", "expected_convert_yes": 25.0, "convert_yes": 25.0, "convert_yes_shrunk": 21.0},
+            {"key": "Students", "expected_convert_yes": 12.0, "convert_yes": 12.0, "convert_yes_shrunk": 15.0},
+            {"key": "Retirees", "expected_convert_yes": 15.0, "convert_yes": 15.0, "convert_yes_shrunk": 16.0}]
+        fl.lock(shrunk, self.run, self.ledger, outcome_due="2026-12-15")
+        fl.score(self.run, {"segment_rates": {"Nurses": 20.0, "Students": 14.0, "Retirees": 16.0}}, self.ledger)
+        md = fl.table(self.ledger)
+        self.assertIn("segment rates off by 2.67 pts raw, 0.67 pts shrunk (shrunk closer)", md)
+        self.assertIn("evidence", md)
+        self.assertNotIn("not scored yet", md)
+
+    def test_predictions_survive_an_unreadable_bundle(self):
+        class Broken:
+            @staticmethod
+            def grade(bundle):
+                raise KeyError("points")
+        real = fl._evidence_module
+        fl._evidence_module = lambda: Broken()
+        try:
+            p = fl.predictions(BUNDLE)
+        finally:
+            fl._evidence_module = real
+        self.assertEqual(p["rate"], 18.0)
+        self.assertNotIn("evidence", p)
 
     def test_lock_once_then_score_hits_and_misses(self):
         entry = fl.lock(BUNDLE, self.run, self.ledger, "launch test", "2026-12-15")
