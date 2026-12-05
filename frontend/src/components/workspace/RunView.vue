@@ -77,7 +77,7 @@
           <ArtifactExplorer :name="name" :files="detail.files || []" :theme="theme" />
 
           <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary><ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" />Ask about this experiment</summary>
-          <div class="ws-chat" aria-live="polite">
+          <div class="ws-chat">
             <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
               <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
               <ol v-if="m.transcript" class="ws-run-transcript">
@@ -91,6 +91,7 @@
             </div>
             <p v-if="busy" class="ws-note">Thinking…</p>
           </div>
+          <p class="sr-only" role="status" aria-live="polite">{{ lastAnnouncement }}</p>
 
           <div class="ws-dock">
             <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
@@ -181,6 +182,7 @@ import ArtifactExplorer from './ArtifactExplorer.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import BrainResponseSection from './BrainResponseSection.vue'
 import LandingAnalysis from './LandingAnalysis.vue'
+import { announcementFor } from '../../workspace/chatAnnounce.js'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { funnelRows, pricingText, reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { hasFeed, loadProblem, queryForTab, reportDownloadFile, runCardStats, runHeading, savedStatus } from '../../workspace/runCard.js'
@@ -230,6 +232,13 @@ watch(() => [tab.value, !!detail.value], ([id]) => nextTick(() => {
   else if (right + pad > row.scrollLeft + row.clientWidth) row.scrollLeft = right + pad - row.clientWidth
 }), { immediate: true })
 const messages = ref([]), draft = ref(''), busy = ref(false), focused = ref(false), active = ref(0)
+// the only text in the chat's live region: one short line per new message, never a transcript.
+// A role=status region speaks only when its text changes, so every other message ends in a
+// no-break space: two identical replies in a row still differ and are both spoken.
+const lastAnnouncement = computed(() => {
+  const said = announcementFor(messages.value[messages.value.length - 1])
+  return said && messages.value.length % 2 === 0 ? `${said} ` : said
+})
 const mode = ref('run'), personId = ref(null), scroller = ref(null)
 const modes = [
   { id: 'run', label: 'From the results', title: 'Answers from the saved files; no model call' },
