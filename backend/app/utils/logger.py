@@ -112,6 +112,15 @@ def get_logger(name: str = 'mirofish') -> logging.Logger:
         日志器实例
     """
     logger = logging.getLogger(name)
+    if not logger.handlers and name.startswith(ROOT_LOGGER_NAME + '.'):
+        root_logger = logging.getLogger(ROOT_LOGGER_NAME)
+        if root_logger.handlers:
+            # Child loggers inherit the configured root's handlers and level.
+            # Avoid setup_logger's default level from overwriting a level set
+            # explicitly by the caller when the child logger is retrieved again.
+            logger.propagate = True
+            return logger
+
     if not logger.handlers:
         return setup_logger(name)
     return logger

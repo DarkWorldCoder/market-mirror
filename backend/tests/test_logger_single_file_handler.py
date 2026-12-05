@@ -19,3 +19,16 @@ def test_named_loggers_share_one_file_handler():
             ]
 
     assert len(file_handlers) == 1, f"expected 1 file handler, found {len(file_handlers)}"
+
+
+def test_get_logger_preserves_named_logger_level():
+    name = "mirofish.test_preserve_level"
+    get_logger()
+    logger = logging.getLogger(name)
+    logger.handlers.clear()
+    logger.setLevel(logging.WARNING)
+
+    assert get_logger(name) is logger
+    assert logger.level == logging.WARNING
+    assert logger.propagate
+    assert not logger.handlers
