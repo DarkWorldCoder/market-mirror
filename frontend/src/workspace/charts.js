@@ -40,6 +40,14 @@ export function verdictColor(verdict, p) {
   return v === 'yes' ? p.yes : v === 'maybe' ? p.maybe : v === 'no' ? p.no : p.data
 }
 
+/** True when the OS asks for less motion (the same query the world map uses). */
+export const prefersReducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** With reduced motion the chart draws at once: merge animation off, otherwise the option is returned unchanged. */
+export function motionOption(option, reduced) {
+  return reduced ? { ...option, animation: false } : option
+}
+
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 const short = (s, n = 26) => (String(s || '').length > n ? String(s).slice(0, n - 1) + '…' : String(s || ''))
 

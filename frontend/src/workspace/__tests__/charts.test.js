@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { creativesOption, decisionText, decisionTone, objectionsOption, palette, peopleOption, sampleCount, verdictColor } from '../charts.js'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { creativesOption, decisionText, decisionTone, motionOption, objectionsOption, palette, peopleOption, prefersReducedMotion, sampleCount, verdictColor } from '../charts.js'
 
 // charts.js reads its colours from CSS custom properties on .ws; give it a minimal stand-in for the browser.
 const tokens = { '--accent': '#70530d', '--maybe': '#906d1c', '--yes': '#347556', '--no': '#a94f58', '--data': '#4b5563', '--warm': '#a55c32' }
@@ -55,4 +57,28 @@ test('response dots take the verdict colour; anything else is neutral', () => {
   assert.equal(verdictColor('no', p), p.no)
   assert.equal(verdictColor(undefined, p), p.data)
   assert.equal(verdictColor('unsure', p), p.data)
+})
+
+test('reduced motion turns chart animation off and leaves the default option unchanged', () => {
+  const option = { animationDuration: 600, series: [] }
+  assert.equal(motionOption(option, false), option)
+  assert.deepEqual(motionOption(option, true), { animationDuration: 600, series: [], animation: false })
+})
+
+test('prefersReducedMotion asks the OS query and nothing else', () => {
+  const saved = globalThis.matchMedia
+  const asked = []
+  globalThis.matchMedia = (q) => { asked.push(q); return { matches: true } }
+  try {
+    assert.equal(prefersReducedMotion(), true)
+    assert.deepEqual(asked, ['(prefers-reduced-motion: reduce)'])
+  } finally {
+    globalThis.matchMedia = saved
+  }
+  assert.equal(prefersReducedMotion(), false, 'no matchMedia means no reduced motion')
+})
+
+test('EChart applies motionOption with the OS check before every setOption', () => {
+  const source = readFileSync(fileURLToPath(new URL('../../components/workspace/EChart.vue', import.meta.url)), 'utf8')
+  assert.match(source, /chart\.setOption\(motionOption\(props\.option, prefersReducedMotion\(\)\), true\)/)
 })
