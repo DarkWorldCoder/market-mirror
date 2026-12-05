@@ -11,6 +11,9 @@ export function splitForumPost(text, forum) {
   if (sentence) return { title: sentence[1], body: sentence[2] }
   if (t.length <= TITLE_MAX) return { title: t, body: '' }
   const space = t.lastIndexOf(' ', TITLE_MAX)
-  const cut = space >= TITLE_MAX / 2 ? space : TITLE_MAX
+  let cut = space >= TITLE_MAX / 2 ? space : TITLE_MAX
+  // never split a surrogate pair (an emoji) between the title and the body
+  const high = t.charCodeAt(cut - 1)
+  if (high >= 0xd800 && high <= 0xdbff) cut -= 1
   return { title: t.slice(0, cut).trimEnd() + '…', body: t.slice(cut).trimStart() }
 }

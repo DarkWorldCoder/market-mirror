@@ -19,6 +19,14 @@ test('the fallback cuts a long word that has no space before the limit', () => {
   assert.equal(body, 'x'.repeat(180))
 })
 
+test('the hard cut never splits an emoji between the title and the body', () => {
+  const text = 'a'.repeat(119) + '😀' + 'b'.repeat(180)
+  const { title, body } = splitForumPost(text, true)
+  assert.equal(title, `${'a'.repeat(119)}…`)
+  assert.equal(body, '😀' + 'b'.repeat(180))
+  assert.ok(!/[\ud800-\udbff]$/.test(title.slice(0, -1)))
+})
+
 test('a post with a sentence break is unchanged', () => {
   const text = 'Has anyone tried this for a small team? We switched last month and the setup took an afternoon.'
   assert.deepEqual(splitForumPost(text, true), {
