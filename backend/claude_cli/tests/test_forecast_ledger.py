@@ -86,6 +86,36 @@ class LedgerTests(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.splitext(self.ledger)[0] + ".md"))
         self.assertEqual(mirofish.main(["forecast", "score", "--run-dir", self.run, "--ledger", self.ledger]), 1)
 
+    def test_verify_reports_first_broken_line(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:           # an old row written before the chain existed
+            f.write(fl.canonical({"kind": "lock", "id": "old"}) + "\n")
+        fl._append(self.ledger, {"kind": "lock", "id": "a"})
+        fl._append(self.ledger, {"kind": "lock", "id": "b"})
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+        with open(self.ledger, encoding="utf-8") as f:
+            lines = f.readlines()
+        del lines[1]                                                   # delete the middle line
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+        result = fl.verify(self.ledger)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["first_broken_line"], 2)
+
+    def test_verify_reports_non_object_lines_instead_of_raising(self):
+        for bad in ("5", "null", "[1]"):
+            with open(self.ledger, "w", encoding="utf-8") as f:
+                f.write(bad + "\n")
+            result = fl.verify(self.ledger)
+            self.assertFalse(result["ok"])
+            self.assertEqual(result["first_broken_line"], 1)
+
+    def test_append_chains_after_blank_trailing_lines(self):
+        with open(self.ledger, "w", encoding="utf-8") as f:
+            f.write(fl.canonical({"kind": "lock", "id": "old"}) + "\n\n\n")
+        fl._append(self.ledger, {"kind": "lock", "id": "a"})
+        self.assertTrue(fl.verify(self.ledger)["ok"])
+        self.assertIn("prev", fl.read_ledger(self.ledger)[1])
+
 
 if __name__ == "__main__":
     unittest.main()

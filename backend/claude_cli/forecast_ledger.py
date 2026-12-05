@@ -75,8 +75,40 @@ def predictions(bundle: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _last_line(ledger: str) -> Optional[str]:
+    """The last non-blank line, read from the end of the file so an append does not scan the whole ledger."""
+    if not os.path.exists(ledger):
+        return None
+    with open(ledger, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        data = b""
+        while pos > 0:
+            step = min(8192, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+            text = data.rstrip(b"\r\n \t")
+            if b"\n" in text:                 # the last line now lies wholly inside what was read
+                break
+        else:
+            text = data.rstrip(b"\r\n \t")
+    if not text:
+        return None
+    return text.rsplit(b"\n", 1)[-1].decode("utf-8").rstrip("\r")
+
+
+def _line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
 def _append(ledger: str, entry: Dict[str, Any]) -> None:
+    """Append one entry. Each new entry carries `prev`, the SHA-256 of the previous line, so editing or
+    deleting an earlier row breaks the chain (see `verify`). Old ledgers without `prev` stay readable."""
     os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
+    prev_line = _last_line(ledger)
+    if prev_line is not None:
+        entry = {**entry, "prev": _line_hash(prev_line)}
     with open(ledger, "a", encoding="utf-8") as f:
         f.write(canonical(entry) + "\n")
 
@@ -86,6 +118,36 @@ def read_ledger(ledger: str) -> List[Dict[str, Any]]:
         return []
     with open(ledger, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def verify(ledger: str) -> Dict[str, Any]:
+    """Check the hash chain. Lines without `prev` before the first chained line are old rows and are accepted.
+    Those old rows are not covered by the chain: only the first chained line's `prev` pins the last of them, so
+    an edit to an earlier old row is not detected. Returns {ok, lines, first_broken_line, reason}; a removed or
+    edited line shows up as a broken line, reported at the first line whose `prev` no longer matches the line
+    before it. A line that is not a JSON object is reported as broken, never raised."""
+    if not os.path.exists(ledger):
+        return {"ok": True, "lines": 0, "first_broken_line": None, "reason": ""}
+    with open(ledger, encoding="utf-8") as f:
+        raw = [line.rstrip("\r\n") for line in f if line.strip()]
+    chained = False
+    for i, line in enumerate(raw, start=1):
+        prev_line = raw[i - 2] if i > 1 else None
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return {"ok": False, "lines": len(raw), "first_broken_line": i, "reason": "line is not valid JSON"}
+        if not isinstance(obj, dict):
+            return {"ok": False, "lines": len(raw), "first_broken_line": i, "reason": "line is not a JSON object"}
+        if "prev" in obj:
+            if prev_line is None or obj["prev"] != _line_hash(prev_line):
+                return {"ok": False, "lines": len(raw), "first_broken_line": i,
+                        "reason": "prev does not match the line before it"}
+            chained = True
+        elif chained:
+            return {"ok": False, "lines": len(raw), "first_broken_line": i,
+                    "reason": "line has no prev after chained lines"}
+    return {"ok": True, "lines": len(raw), "first_broken_line": None, "reason": ""}
 
 
 def lock(bundle: Dict[str, Any], run_dir: str, ledger: str, note: str = "", outcome_due: str = "") -> Dict[str, Any]:
