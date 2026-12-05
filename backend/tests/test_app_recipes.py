@@ -3,9 +3,10 @@
 import re
 from pathlib import Path
 
-from app.services.workflows import RECIPES
+from app.services.workflows import RECIPES, result
 
 HOME = Path(__file__).resolve().parents[2] / "frontend" / "src" / "views" / "Home.vue"
+FALLBACK_LABEL = "Mean model-reported click likelihood"
 
 
 def test_offline_recipe_list_and_groups_match_the_backend():
@@ -20,3 +21,11 @@ def test_offline_recipe_list_and_groups_match_the_backend():
     assert set(groups) == {r["id"] for r in RECIPES}
     symbols = vue.split("const symbols = {")[1].split("}")[0]
     assert all(re.search(rf"^\s+{rid}:", symbols, re.M) for rid in by_id)
+
+
+def test_every_recipe_has_an_explicit_metric_label():
+    for recipe in RECIPES:
+        record = {"inputs": {"recipe": recipe["id"], "variants": [{"id": "A", "label": "A"}, {"id": "B", "label": "B"}]},
+                  "exposures": {}, "stages": {}, "worksheet": "x", "failed_exposures": []}
+        label = result(record)["metric_label"]
+        assert label != FALLBACK_LABEL, f"recipe {recipe['id']} uses the fallback metric label"
