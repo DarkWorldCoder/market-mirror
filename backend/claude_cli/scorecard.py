@@ -30,7 +30,7 @@ import marketing
 
 VERSION = 1
 MIN_N = 5               # fewer comparisons than this: "too few to judge"
-MISS_POINTS = 5.0       # a rate more than this many points off the real one is a miss (same rule as the ledger)
+MISS_POINTS = 5.0       # default threshold for non-ledger rates and legacy forecast locks
 
 TYPES = [
     ("survey_rate", "Survey rate (would convert)"),
@@ -114,12 +114,16 @@ def _comparison(kind: str, run: str, source: str, preregistered: bool, what: str
     if sim is not None and real is not None:
         c["error_points"] = round(sim - real, 2)
         c["ratio"] = round(sim / real, 3) if real else None
+        miss_points = _num(kw.get("miss_points"))
+        if miss_points is None or miss_points <= 0:
+            miss_points = MISS_POINTS
+        c["miss_points"] = miss_points
     if c["winner_hit"] is not None:
         c["miss"] = not c["winner_hit"]
         rho = _num(c["spearman"])
         c["miss_size"] = round((1 - rho) / 2, 3) if (c["miss"] and rho is not None) else (0.5 if c["miss"] else 0.0)
     elif c["error_points"] is not None:
-        c["miss"] = abs(c["error_points"]) > MISS_POINTS
+        c["miss"] = abs(sim - real) > miss_points
         c["miss_size"] = round(min(1.0, abs(c["error_points"]) / 20), 3)
     else:
         c["miss"], c["miss_size"] = None, None
@@ -164,6 +168,11 @@ def from_ledger(rows: List[Dict[str, Any]], notes: List[str]) -> Tuple[List[Dict
     src = "forecast ledger (locked before the real result)"
     for s in scores:
         run = str(s.get("run") or "?")
+        lock = locks.get(s.get("sha256")) or {}
+        prediction = lock.get("prediction") if isinstance(lock.get("prediction"), dict) else {}
+        tolerance = _num(prediction.get("tolerance_points"))
+        if tolerance is None or tolerance <= 0:
+            tolerance = MISS_POINTS
         res = s.get("result") if isinstance(s.get("result"), dict) else {}
         if not res:
             notes.append(f"skipped a ledger score for {run}: no result")
@@ -171,7 +180,8 @@ def from_ledger(rows: List[Dict[str, Any]], notes: List[str]) -> Tuple[List[Dict
         rate = res.get("rate") if isinstance(res.get("rate"), dict) else None
         if rate and _num(rate.get("predicted")) is not None and _num(rate.get("actual")) is not None:
             out.append(_comparison("survey_rate", run, src, True, "overall would-convert rate",
-                                   simulated=_num(rate["predicted"]), real=_num(rate["actual"])))
+                                   simulated=_num(rate["predicted"]), real=_num(rate["actual"]),
+                                   miss_points=tolerance))
         for key, kind, what in (("segment_order", "segment_winner", "top audience"),
                                 ("message_order", "split_winner", "message winner"),
                                 ("creative_order", "split_winner", "creative winner")):
@@ -183,8 +193,7 @@ def from_ledger(rows: List[Dict[str, Any]], notes: List[str]) -> Tuple[List[Dict
         d = res.get("decision") if isinstance(res.get("decision"), dict) else None
         if d and isinstance(d.get("held"), bool):
             out.append(_comparison("decision", run, src, True, f"decision '{d.get('predicted')}' held", winner_hit=d["held"]))
-        lock = locks.get(s.get("sha256")) or {}
-        sim_seg = (lock.get("prediction") or {}).get("segment_rates")
+        sim_seg = prediction.get("segment_rates")
         real_seg = (s.get("actual") or {}).get("segment_rates")
         if isinstance(sim_seg, dict) and isinstance(real_seg, dict):
             seg_pairs.append((run, sim_seg, real_seg))
@@ -534,7 +543,8 @@ def build(runs_dir: str = "mirofish_runs", ledger: Optional[str] = None) -> Dict
                                                      "how_far", "source", "miss_size")} for c in misses[:10]],
         "miss_size_rule": ("0-1: rate misses are |error| / 20 points (capped at 1); a wrong winner is (1 - rank "
                            "correlation) / 2, or 0.5 when there is no correlation"),
-        "rules": {"min_n": MIN_N, "miss_points": MISS_POINTS},
+        "rules": {"min_n": MIN_N, "miss_points": MISS_POINTS,
+                  "forecast_ledger_tolerance": "locked value; 5 points for legacy locks"},
         "comparisons": comps, "notes": notes,
     }
     out["shows"], out["cannot_show"] = _readings(out)
@@ -628,7 +638,8 @@ def markdown(sc: Dict[str, Any]) -> str:
                  f"{_fmt(c.get('real_order') or c['real'])} | {res} | {c['source']} |")
     if sc["notes"]:
         L += ["", "## Skipped", ""] + [f"- {x}" for x in sc["notes"]]
-    L += ["", f"Rules: a rate more than {MISS_POINTS:g} points from the real one is a miss; a wrong winner is a miss; "
+    L += ["", f"Rules: forecast-ledger rate misses exceed their locked tolerance (5 points for legacy locks); "
+              f"other rate misses exceed {MISS_POINTS:g} points; a wrong winner is a miss; "
               f"fewer than {MIN_N} comparisons is too few to judge. Intervals are 95% (Wilson for shares, bootstrap for means)."]
     return "\n".join(L) + "\n"
 

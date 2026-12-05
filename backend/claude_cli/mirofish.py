@@ -2346,7 +2346,7 @@ def cmd_forecast(c: Optional[Client], a) -> Any:
             if not bundle.get("summary") and os.path.exists(summary_path):   # written by export; not part of the bundle
                 with open(summary_path, encoding="utf-8") as f:
                     bundle["summary"] = json.load(f)
-            entry = fl.lock(bundle, a.run_dir, ledger, a.note or "", a.due or "")
+            entry = fl.lock(bundle, a.run_dir, ledger, a.note or "", a.due or "", a.tolerance)
             log(f"forecast: locked {entry['id']} (sha256 {entry['sha256']}). Publish the hash or commit {ledger} "
                 "somewhere public for an outside timestamp.")
             return {"locked": entry, "ledger": os.path.abspath(ledger)}
@@ -4015,6 +4015,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ledger", help="append-only ledger (default mirofish_runs/forecast_ledger.jsonl)")
     s.add_argument("--note", help="lock: what this forecast is for")
     s.add_argument("--due", help="lock: when the real result is expected (e.g. 2026-12-15)")
+    s.add_argument("--tolerance", type=float, help="lock: hit window for the rate, in points (default 5; locked with the forecast)")
     s.add_argument("--actual", help="score: @real.json {rate, segment_rates, message_rates, creative_rates, decision_held}")
     s.add_argument("--source", help="score: where the real numbers come from")
     s.add_argument("--out", help="table: Markdown path (default next to the ledger)")
