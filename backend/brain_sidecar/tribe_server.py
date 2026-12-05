@@ -17,7 +17,8 @@ MarketMirror talks to it over HTTP (``app/services/brain_response.py``, ``MM_BRA
 API (JSON):
 
 * ``GET  /health`` -> ``{"ok": true, "model", "license", "loaded", "device", "auth"}`` (no token needed)
-* ``GET  /jobs/<id>`` -> ``{"ok": true, "status": "running"|"done"|"failed", "summary"?, "error"?}`` (token needed)
+* ``GET  /jobs/<id>`` -> ``{"ok": true, "status": "queued"|"running"|"done"|"failed", "summary"?, "error"?}`` (token needed)
+  A job is ``queued`` until one of the worker threads picks it up; ``POST /predict`` answers 429 when too many wait.
 * ``POST /predict`` with ``Authorization: Bearer <MM_TRIBE_TOKEN>`` (or ``X-MM-Tribe-Token: <MM_TRIBE_TOKEN>``,
   for hosts such as a private Hugging Face Space whose Authorization header carries the HF token) when a token is
   set, body one of
@@ -46,10 +47,12 @@ import binascii
 import hmac
 import json
 import os
+import queue
 import re
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -324,35 +327,69 @@ def run_predict(body: Dict[str, Any], predictor,
             os.unlink(tmp)
 
 
-class Jobs:
-    """Background predictions for clients behind a tunnel with a short request timeout. Keeps the last 50."""
+class JobsFull(Exception):
+    """Too many async jobs are waiting for a worker; the server answers 429."""
 
-    def __init__(self, keep: int = 50):
+
+class Jobs:
+    """Background predictions for clients behind a tunnel with a short request timeout.
+
+    A bounded queue feeds a few worker threads, so a burst of uploads does not start one thread
+    (each holding its decoded upload) per request. A submit beyond ``max_queued`` waiting jobs
+    raises JobsFull. Only finished jobs are evicted (oldest first beyond ``keep``, or after
+    ``ttl`` seconds); queued and running jobs are never dropped.
+    """
+
+    def __init__(self, keep: int = 50, workers: int = 2, max_queued: int = 8, ttl: float = 3600.0):
         self.keep = keep
+        self.ttl = ttl
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._finished: Dict[str, float] = {}  # finished job id -> finish time, oldest first
         self._lock = threading.Lock()
+        self._queue: "queue.Queue" = queue.Queue(maxsize=max_queued)
+        for _ in range(max(1, workers)):
+            threading.Thread(target=self._worker, daemon=True).start()
+
+    def _worker(self):
+        while True:
+            job_id, fn = self._queue.get()
+            with self._lock:
+                self._jobs[job_id]["status"] = "running"
+            try:
+                result = {"status": "done", "summary": fn()}
+            except ValueError as e:
+                result = {"status": "failed", "error": str(e)}
+            except BaseException as e:  # noqa: BLE001 - reported through the job; a SystemExit must not kill the worker
+                traceback.print_exc()
+                result = {"status": "failed", "error": f"{type(e).__name__}: {str(e)[:300]}"}
+            fn = None
+            with self._lock:
+                self._jobs[job_id] = result
+                self._finished[job_id] = time.time()
+                self._evict()
+            self._queue.task_done()
+
+    def _drop(self, job_id: str) -> None:
+        self._finished.pop(job_id, None)
+        self._jobs.pop(job_id, None)
+
+    def _evict(self) -> None:
+        now = time.time()
+        for job_id in [j for j, t in self._finished.items() if now - t > self.ttl]:
+            self._drop(job_id)
+        while len(self._finished) > self.keep:
+            self._drop(next(iter(self._finished)))
 
     def submit(self, fn: Callable[[], Dict[str, Any]]) -> str:
         import secrets
         job_id = secrets.token_hex(8)
         with self._lock:
-            self._jobs[job_id] = {"status": "running"}
-            while len(self._jobs) > self.keep:
-                self._jobs.pop(next(iter(self._jobs)))
-
-        def work():
+            self._evict()
             try:
-                result = {"status": "done", "summary": fn()}
-            except ValueError as e:
-                result = {"status": "failed", "error": str(e)}
-            except Exception as e:  # noqa: BLE001 - reported through the job
-                traceback.print_exc()
-                result = {"status": "failed", "error": f"{type(e).__name__}: {str(e)[:300]}"}
-            with self._lock:
-                if job_id in self._jobs:
-                    self._jobs[job_id] = result
-
-        threading.Thread(target=work, daemon=True).start()
+                self._queue.put_nowait((job_id, fn))
+            except queue.Full:
+                raise JobsFull("the server is busy: too many jobs are waiting, try again shortly")
+            self._jobs[job_id] = {"status": "queued"}
         return job_id
 
     def get(self, job_id: str) -> Optional[Dict[str, Any]]:
@@ -434,7 +471,11 @@ def make_handler(predictor, atlas, token: Optional[str]):
                 if not isinstance(body, dict):
                     raise ValueError("body must be a JSON object")
                 if body.get("async"):
-                    return self._send(202, {"ok": True, "job": jobs.submit(lambda: run_predict(body, predictor, atlas))})
+                    try:
+                        job = jobs.submit(lambda: run_predict(body, predictor, atlas))
+                    except JobsFull as e:
+                        return self._send(429, {"ok": False, "error": str(e)})
+                    return self._send(202, {"ok": True, "job": job})
                 summary = run_predict(body, predictor, atlas)
             except ValueError as e:
                 return self._send(400, {"ok": False, "error": str(e)})
