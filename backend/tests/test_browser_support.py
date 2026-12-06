@@ -1,10 +1,14 @@
-"""Browser preview readiness and the in-app install: who may start it, fixed argv, one at a time, job progress.
+"""Browser preview readiness and the in-app install: who may start it, fixed argv, one at a time, job progress,
+process-group cleanup, and what other callers may see.
 
-Nothing here downloads Playwright or Chromium: the command runner and the readiness checks are fakes.
+Nothing here downloads Playwright or Chromium: the command runner and the readiness checks are fakes, except the
+runner tests, which start small Python processes.
 """
+import os
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -18,6 +22,9 @@ H = {"X-Setup-Token": "support-test"}
 NOT_READY = {"ready": False, "package": False, "chromium": False, "sandbox": None, "problem": "package",
              "reason": support.REASONS["package"], "command": support.MANUAL_COMMAND, "download_mb": 305,
              "checked_at": 0}
+READY = {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]}
+REAL_VENV_READY = support.venv_ready
+SYNC = ["/fake/bin/uv", "sync", "--locked", "--extra", "browser", "--inexact", "--no-dev", "--no-python-downloads"]
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +32,7 @@ def _fresh(monkeypatch):
     support.forget_status()
     monkeypatch.delenv("MM_ALLOW_BROWSER_INSTALL", raising=False)
     monkeypatch.setattr(support.shutil, "which", lambda name: None if name == "google-chrome" else f"/fake/bin/{name}")
+    monkeypatch.setattr(support, "venv_ready", lambda: None)
     jobs.stop_runner(timeout=5)
     yield
     jobs.stop_runner(timeout=5)
@@ -63,6 +71,19 @@ def fake_runner(monkeypatch):
     return calls, gate
 
 
+def failing_runner(monkeypatch, *lines, code=2):
+    seen = []
+
+    def run(argv, cwd, env, on_line, should_stop, timeout_s=0):
+        seen.append(list(argv))
+        for line in lines:
+            on_line(line)
+        return code
+
+    monkeypatch.setattr(support, "run_command", run)
+    return seen
+
+
 def wait_for(client, job_id, states=("succeeded", "failed", "cancelled"), headers_=H, timeout=60, step=None):
     """Poll until the install reaches one of `states` (and, when given, has written progress for `step`)."""
     deadline = time.time() + timeout
@@ -72,6 +93,12 @@ def wait_for(client, job_id, states=("succeeded", "failed", "cancelled"), header
             return data
         time.sleep(0.05)
     raise AssertionError(f"install {job_id} did not reach {states}: {data}")
+
+
+def start(client, headers_=H):
+    response = client.post("/api/workspace/browser/support/install", headers=headers_, json={"confirm": True})
+    assert response.status_code == 202, response.json
+    return response.json["data"]["job_id"]
 
 
 # ---------------------------------------------------------------------------------------------- status
@@ -84,7 +111,8 @@ def test_status_reports_each_missing_piece_in_plain_words(monkeypatch):
     first = support.status()
     assert not first["ready"] and first["problem"] == "package" and "Playwright" in first["reason"]
     assert first["download_mb"] == support.PACKAGE_MB + support.CHROMIUM_MB
-    assert "uv sync --extra browser" in first["command"] and "playwright install chromium" in first["command"]
+    assert "uv sync --locked --extra browser --inexact --no-dev" in first["command"]
+    assert "playwright install chromium" in first["command"]
     present["package"] = True
     second = support.status(refresh=True)
     assert second["problem"] == "chromium" and second["download_mb"] == support.CHROMIUM_MB
@@ -93,7 +121,7 @@ def test_status_reports_each_missing_piece_in_plain_words(monkeypatch):
     assert third["problem"] == "sandbox" and third["sandbox"] is False and "sandbox" in third["reason"]
 
 
-def test_status_is_cached_and_the_launch_check_runs_rarely(monkeypatch):
+def test_status_is_cached_and_the_launch_check_runs_at_most_every_30_seconds(monkeypatch):
     probes = []
     monkeypatch.setattr(support, "package_present", lambda: True)
     monkeypatch.setattr(support, "chromium_present", lambda: True)
@@ -104,46 +132,70 @@ def test_status_is_cached_and_the_launch_check_runs_rarely(monkeypatch):
     support._status_cache["at"] = 0           # status cache expired, the launch check is still fresh
     support.status()
     assert len(probes) == 1
-    support.status(refresh=True)              # an explicit refresh checks again
+    for _ in range(10):                       # asked-for refreshes inside 30 s do not launch Chromium again
+        support.status(refresh=True)
+    assert len(probes) == 1
+    support._probe_cache["at"] -= support.PROBE_MIN_GAP_S + 1
+    support.status(refresh=True)
     assert len(probes) == 2
 
 
+def test_a_running_launch_check_does_not_block_cached_status(monkeypatch):
+    release, entered = threading.Event(), threading.Event()
+    monkeypatch.setattr(support, "package_present", lambda: True)
+    monkeypatch.setattr(support, "chromium_present", lambda: True)
+    monkeypatch.setattr(support, "sandbox_probe", lambda: None)
+    support.status()                                            # cache filled
+
+    def slow_probe():
+        entered.set()
+        release.wait(10)
+    monkeypatch.setattr(support, "sandbox_probe", slow_probe)
+    support._probe_cache["at"] -= support.PROBE_MIN_GAP_S + 1
+    worker = threading.Thread(target=support.status, kwargs={"refresh": True})
+    worker.start()
+    assert entered.wait(5)
+    started = time.monotonic()
+    assert support.status()["ready"] is True                    # served from the cache while Chromium "launches"
+    assert time.monotonic() - started < 1
+    release.set()
+    worker.join(5)
+
+
 def test_status_endpoint_needs_the_local_token_and_says_who_may_install(client, monkeypatch):
-    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    asked = []
+    monkeypatch.setattr(support, "status", lambda refresh=False: asked.append(refresh) or dict(NOT_READY))
     assert client.get("/api/workspace/browser/support").status_code == 403
-    response = client.get("/api/workspace/browser/support", headers=H)
+    response = client.get("/api/workspace/browser/support?refresh=1", headers=H)
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
     data = response.json["data"]
     assert data["ready"] is False and data["install"] == {"allowed": True, "reason": ""}
-    assert data["install_job"] is None
+    assert data["install_job"] is None and asked == [True]
     monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "0")
-    data = client.get("/api/workspace/browser/support", headers=H).json["data"]
-    assert data["install"]["allowed"] is False and "MM_ALLOW_BROWSER_INSTALL=0" in data["install"]["reason"]
+    data = client.get("/api/workspace/browser/support?refresh=1", headers=H).json["data"]
+    assert data["install"]["allowed"] is False and "turned off" in data["install"]["reason"]
+    assert asked[-1] is False                                   # refresh only for callers who may install
 
 
 # ---------------------------------------------------------------------------------------------- who may install
 
 def test_local_loopback_installs_with_fixed_argv_and_progress(client, monkeypatch, fake_runner):
     calls, _ = fake_runner
-    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY) if not refresh else
-                        {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]})
+    monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
     monkeypatch.setenv("LLM_API_KEY", "sk-should-not-reach-the-installer")
     response = client.post("/api/workspace/browser/support/install", headers=H,
                            json={"confirm": True, "argv": ["rm", "-rf", "/"]})
     assert response.status_code == 400                          # nothing but the confirmation is accepted
-    response = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True})
-    assert response.status_code == 202, response.json
-    job_id = response.json["data"]["job_id"]
+    job_id = start(client)
     done = wait_for(client, job_id)
     assert done["state"] == "succeeded" and done["progress"] == 100 and done["status"]["ready"] is True
-    assert [c["argv"] for c in calls] == [["/fake/bin/uv", "sync", "--extra", "browser", "--inexact"],
-                                          ["/fake/bin/uv", "run", "--no-sync", "python", "-m", "playwright",
-                                           "install", "chromium"]]
+    assert [c["argv"] for c in calls] == [SYNC, ["/fake/bin/uv", "run", "--no-sync", "python", "-m", "playwright",
+                                                 "install", "chromium"]]
     assert all(c["cwd"] == str(support.BACKEND_DIR) for c in calls)
     assert all("LLM_API_KEY" not in c["env"] for c in calls)
     assert "Resolved 120 packages" in done["lines"]             # colour codes removed
     assert any("100% of 170 MiB" in line for line in done["lines"])
-    assert done["lines"][0].startswith("$ uv sync")
+    assert done["lines"][0].startswith("$ uv sync --locked")
     job = jobs.get(job_id)
     assert job["kind"] == support.JOB_KIND and job["spends"] == 0 and job["lane"] == support.LANE
 
@@ -168,7 +220,7 @@ def test_disabled_by_the_operator_even_on_this_computer(client, monkeypatch, fak
     monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "0")
     response = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True})
     assert response.status_code == 403 and response.json["code"] == "install_disabled"
-    assert "MM_ALLOW_BROWSER_INSTALL=0" in response.json["error"]
+    assert "turned off" in response.json["error"]
     assert calls == []
 
 
@@ -179,79 +231,144 @@ def test_confirmation_is_required(client, monkeypatch, fake_runner):
     assert fake_runner[0] == []
 
 
-def test_team_owner_may_install_and_editor_may_not(team, monkeypatch):
+def test_team_mode_is_off_by_default_and_never_open_to_signed_in_members(team, monkeypatch):
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
     started = []
     monkeypatch.setattr(support, "start_install", lambda: started.append(1) or {"job_id": "job-1", "started": True})
-    monkeypatch.setattr(support, "install_progress", lambda job_id: {"job_id": job_id, "state": "queued"})
-    editor, eh = team["editor"]
-    refused = editor.post("/api/workspace/browser/support/install", headers=eh, json={"confirm": True})
-    assert refused.status_code == 403 and refused.json["code"] == "role"
-    seen = editor.get("/api/workspace/browser/support", headers=eh).json["data"]
-    assert seen["install"]["allowed"] is False and "owner" in seen["install"]["reason"]
-    viewer, vh = team["viewer"]
-    assert viewer.post("/api/workspace/browser/support/install", headers=vh, json={"confirm": True}).status_code == 403
-    assert started == []
+    monkeypatch.setattr(support, "install_progress", lambda job_id, detailed=True: {"job_id": job_id, "state": "queued"})
     owner, oh = team["owner"]
-    assert owner.get("/api/workspace/browser/support", headers=oh).json["data"]["install"]["allowed"] is True
-    no_csrf = owner.post("/api/workspace/browser/support/install", headers={**oh, "X-CSRF-Token": "x"},
-                         json={"confirm": True})
-    assert no_csrf.status_code == 403
-    accepted = owner.post("/api/workspace/browser/support/install", headers=oh, json={"confirm": True})
-    assert accepted.status_code == 202 and started == [1]
-    monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "off")
-    disabled = owner.post("/api/workspace/browser/support/install", headers=oh, json={"confirm": True})
-    assert disabled.status_code == 403 and disabled.json["code"] == "install_disabled" and started == [1]
+    assert support.install_enabled() is False                   # MM_ACCOUNTS=on and nothing set
+    off = owner.post("/api/workspace/browser/support/install", headers=oh, json={"confirm": True})
+    assert off.status_code == 403 and off.json["code"] == "install_disabled"
+    monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "1")
+    for role in ("owner", "editor", "viewer"):                  # a session is never enough, whatever the role
+        member, mh = team[role]
+        assert member.post("/api/workspace/browser/support/install", headers=mh, json={"confirm": True}).status_code == 403
+        seen = member.get("/api/workspace/browser/support", headers=mh).json["data"]
+        assert seen["install"]["allowed"] is False and "computer that runs MarketMirror" in seen["install"]["reason"]
+    assert started == []
+    local = team["app"].test_client()                           # this computer with the setup token still may
+    assert local.post("/api/workspace/browser/support/install", headers={"X-Setup-Token": TOKEN},
+                      json={"confirm": True}).status_code == 202
+    assert started == [1]
 
 
-# ---------------------------------------------------------------------------------------------- one at a time
+def test_install_is_offered_only_from_a_writable_backend_venv(client, monkeypatch, fake_runner):
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    monkeypatch.setattr(support, "venv_ready", lambda: "The server cannot write to backend/.venv.")
+    seen = client.get("/api/workspace/browser/support", headers=H).json["data"]
+    assert seen["install"] == {"allowed": False, "reason": "The server cannot write to backend/.venv."}
+    refused = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True})
+    assert refused.status_code == 403 and fake_runner[0] == []
+
+
+def test_venv_check_names_another_interpreter_and_a_read_only_venv(monkeypatch, tmp_path):
+    monkeypatch.setattr(support, "BACKEND_DIR", tmp_path)
+    venv = tmp_path / ".venv"
+    (venv / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+    monkeypatch.setattr(sys, "prefix", "/usr")
+    assert "does not run from backend/.venv" in REAL_VENV_READY()
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    assert REAL_VENV_READY() is None
+    monkeypatch.setattr(support.os, "access", lambda path, mode: Path(path).name != "site-packages")
+    assert "cannot write" in REAL_VENV_READY()
+
+
+# ---------------------------------------------------------------------------------------------- what others see
+
+def test_output_and_errors_only_for_callers_who_may_install(team, monkeypatch):
+    monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "1")
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    failing_runner(monkeypatch, "Using CPython at /home/someone/.local/python", "error: index pypi.internal failed")
+    local, lh = team["app"].test_client(), {"X-Setup-Token": TOKEN}
+    job_id = start(local, lh)
+    done = wait_for(local, job_id, headers_=lh)
+    assert done["state"] == "failed" and any("/home/someone" in line for line in done["lines"])
+    viewer, vh = team["viewer"]
+    seen = viewer.get(f"/api/workspace/browser/support/install/{job_id}", headers=vh).json["data"]
+    assert seen["state"] == "failed" and seen["lines"] == [] and seen["error"] == "The install did not finish."
+    status = viewer.get("/api/workspace/browser/support", headers=vh).json["data"]
+    assert status["install_job"]["lines"] == [] and "pypi.internal" not in str(status)
+    assert viewer.post(f"/api/workspace/browser/support/install/{job_id}/cancel", headers=vh).status_code == 403
+
+
+def test_clean_line_drops_credentials_colour_and_length():
+    line = support.clean_line("\x1b[32mGET https://deploy:s3cret@pypi.example.com/simple/ and git+ssh://git@host/x\x1b[0m")
+    assert "s3cret" not in line and "deploy" not in line and "git@" not in line
+    assert "https://pypi.example.com/simple/" in line
+    assert len(support.clean_line("x" * 5000)) == 300
+
+
+def test_install_env_drops_model_keys_and_uv_env_files(monkeypatch):
+    monkeypatch.setenv("LLM_API_KEY", "sk-secret")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
+    monkeypatch.setenv("UV_CACHE_DIR", "/tmp/uv")
+    monkeypatch.setenv("UV_ENV_FILE", "../.env")
+    monkeypatch.setenv("UV_PUBLISH_TOKEN", "pypi-secret")
+    env = support.install_env()
+    assert "LLM_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env and env["UV_CACHE_DIR"] == "/tmp/uv"
+    assert "UV_ENV_FILE" not in env and "UV_PUBLISH_TOKEN" not in env and "PATH" in env
+
+
+# ---------------------------------------------------------------------------------------------- the job
 
 def test_one_install_at_a_time_and_progress_while_running(client, monkeypatch, fake_runner):
     calls, gate = fake_runner
     gate.clear()
-    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY) if not refresh else
-                        {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]})
-    first = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]
-    running = wait_for(client, first["job_id"], states=("running",), step=1)
+    monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
+    first = start(client)
+    running = wait_for(client, first, states=("running",), step=1)
     assert running["step"] == 1 and running["label"] == "Installing the browser add-on"
     second = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]
-    assert second["job_id"] == first["job_id"] and second["started"] is False
+    assert second["job_id"] == first and second["started"] is False
     status = client.get("/api/workspace/browser/support", headers=H).json["data"]
-    assert status["install_job"]["job_id"] == first["job_id"]
+    assert status["install_job"]["job_id"] == first
     gate.set()
-    assert wait_for(client, first["job_id"])["state"] == "succeeded"
+    assert wait_for(client, first)["state"] == "succeeded"
     assert len(calls) == 2                                       # the second request started nothing
 
 
 def test_failed_step_stops_and_reports_plainly(client, monkeypatch):
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
-    seen = []
-
-    def failing(argv, cwd, env, on_line, should_stop, timeout_s=0):
-        seen.append(argv)
-        on_line("error: Failed to download playwright")
-        return 2
-
-    monkeypatch.setattr(support, "run_command", failing)
-    job_id = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]["job_id"]
+    seen = failing_runner(monkeypatch, "error: Failed to download playwright")
+    job_id = start(client)
     done = wait_for(client, job_id)
     assert done["state"] == "failed" and len(seen) == 1
     assert done["error"].startswith("Installing the browser add-on failed (exit code 2)")
     assert "error: Failed to download playwright" in done["lines"]
     later = client.get("/api/workspace/browser/support", headers=H).json["data"]   # a reloaded page still says why
     assert later["install_job"]["job_id"] == job_id and later["install_job"]["state"] == "failed"
-    monkeypatch.setattr(support, "status", lambda refresh=False: {**NOT_READY, "ready": True})
+    monkeypatch.setattr(support, "status", lambda refresh=False: READY)
     assert client.get("/api/workspace/browser/support", headers=H).json["data"]["install_job"] is None
 
 
-def test_cancel_stops_the_running_step(client, monkeypatch, fake_runner):
+def test_a_stale_lock_file_fails_with_the_manual_command(client, monkeypatch):
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    failing_runner(monkeypatch, "error: The lockfile at `uv.lock` needs to be updated, but `--locked` was provided.")
+    done = wait_for(client, start(client))
+    assert done["state"] == "failed" and "uv.lock does not match pyproject.toml" in done["error"]
+    assert support.MANUAL_COMMAND in done["error"]
+
+
+def test_the_output_kept_in_memory_is_bounded(client, monkeypatch):
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    failing_runner(monkeypatch, *[f"line {i}" for i in range(5000)])
+    done = wait_for(client, start(client))
+    assert len(done["lines"]) == support.MAX_LINES and done["lines"][-1] == "line 4999"
+
+
+def test_cancel_endpoint_stops_the_running_step(client, monkeypatch, fake_runner):
     _, gate = fake_runner
     gate.clear()
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
-    job_id = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]["job_id"]
+    job_id = start(client)
     wait_for(client, job_id, states=("running",), step=1)
-    jobs.cancel(job_id)
+    assert client.post(f"/api/workspace/browser/support/install/{job_id}/cancel", environ_base=REMOTE,
+                       headers=H).status_code == 403
+    response = client.post(f"/api/workspace/browser/support/install/{job_id}/cancel", headers=H)
+    assert response.status_code == 200
     assert wait_for(client, job_id)["state"] == "cancelled"
+    assert client.post("/api/workspace/browser/support/install/nope/cancel", headers=H).status_code == 404
     assert support._install_lock.acquire(blocking=False)
     support._install_lock.release()
 
@@ -259,12 +376,10 @@ def test_cancel_stops_the_running_step(client, monkeypatch, fake_runner):
 def test_installed_google_chrome_skips_the_chromium_download(client, monkeypatch, fake_runner):
     calls, _ = fake_runner
     monkeypatch.setattr(support.shutil, "which", lambda name: f"/fake/bin/{name}")
-    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY) if not refresh else
-                        {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]})
-    job_id = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]["job_id"]
-    done = wait_for(client, job_id)
+    monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
+    done = wait_for(client, start(client))
     assert done["state"] == "succeeded" and done["steps"] == 1
-    assert [c["argv"][1] for c in calls] == ["sync"]
+    assert [c["argv"] for c in calls] == [SYNC]
     assert any("Google Chrome is installed" in line for line in done["lines"])
 
 
@@ -291,6 +406,14 @@ def test_run_command_streams_lines_without_a_shell():
     assert code == 0 and lines == ["one", "two;rm -rf /"]
 
 
+def test_run_command_reads_long_output_in_bounded_pieces():
+    lines = []
+    code = support.run_command([sys.executable, "-c", "import sys; sys.stdout.write('y' * 30000); sys.stdout.flush()"],
+                               ".", {}, lines.append, lambda: False)
+    assert code == 0 and "".join(lines) == "y" * 30000
+    assert len(lines) >= 4 and max(map(len, lines)) <= support.READ_LIMIT
+
+
 def test_run_command_stops_on_cancel_and_timeout():
     sleeper = [sys.executable, "-c", "import time; print('start', flush=True); time.sleep(30)"]
     stop = threading.Event()
@@ -303,13 +426,40 @@ def test_run_command_stops_on_cancel_and_timeout():
     assert time.time() - started < 10
 
 
-def test_install_env_drops_model_keys(monkeypatch):
-    monkeypatch.setenv("LLM_API_KEY", "sk-secret")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-secret")
-    monkeypatch.setenv("UV_CACHE_DIR", "/tmp/uv")
-    env = support.install_env()
-    assert "LLM_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env and env["UV_CACHE_DIR"] == "/tmp/uv"
-    assert "PATH" in env
+def _alive(pid):
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        return state not in ("Z", "X")
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc to tell a reaped process")
+@pytest.mark.parametrize("how", ["cancel", "timeout"])
+def test_stopping_a_step_also_ends_the_processes_it_started(tmp_path, how):
+    """uv starts the Playwright download (and build hooks) as children: they must not outlive a cancel or timeout."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = ("import subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+              "print('started', flush=True)\n"
+              "time.sleep(60)\n")
+    stop = threading.Event()
+    started = []
+
+    def on_line(line):
+        started.append(line)
+        if how == "cancel":
+            stop.set()
+    expected = InterruptedError if how == "cancel" else TimeoutError
+    with pytest.raises(expected):
+        support.run_command([sys.executable, "-c", script], str(tmp_path), dict(os.environ), on_line, stop.is_set,
+                            timeout_s=60 if how == "cancel" else 2)
+    grandchild = int(pid_file.read_text())
+    deadline = time.time() + 5
+    while _alive(grandchild) and time.time() < deadline:
+        time.sleep(0.05)
+    assert started == ["started"] and not _alive(grandchild)
 
 
 # ---------------------------------------------------------------------------------------------- viewports

@@ -43,10 +43,13 @@ def image(session_id):
 #
 #   GET  /api/workspace/browser/support                             readiness (cached) and whether this caller may install
 #   POST /api/workspace/browser/support/install {"confirm": true}   queue the install job (one at a time)
-#   GET  /api/workspace/browser/support/install/<job_id>            progress lines and the final state
+#   GET  /api/workspace/browser/support/install/<job_id>            progress and the final state
+#   POST /api/workspace/browser/support/install/<job_id>/cancel     stop it
 #
-# Reading: this computer with the setup token, or any signed-in member in team mode. Installing: off with
-# MM_ALLOW_BROWSER_INSTALL=0; otherwise this computer with the setup token, or in team mode a workspace owner.
+# Reading: this computer with the setup token, or any signed-in member in team mode. Members get the state only;
+# output lines, error text and ?refresh=1 are for callers who may install. Installing and cancelling: only this
+# computer with the setup token (signed-in team members never, whatever their role), only when the server runs from a
+# writable backend/.venv, and never with MM_ALLOW_BROWSER_INSTALL=0, which is the default with MM_ACCOUNTS=on.
 
 from .. import auth  # noqa: E402
 from ..services import browser_support as support  # noqa: E402
@@ -57,13 +60,15 @@ browser_support_bp = Blueprint("browser_support", __name__)
 def install_permission():
     """(allowed, reason) for the resolved caller. Call after auth.require has set the scope."""
     if not support.install_enabled():
-        return False, ("Installing browser support from the app is turned off on this server "
-                       "(MM_ALLOW_BROWSER_INSTALL=0). Run the command yourself on the server.")
+        return False, ("Installing browser support from the app is turned off on this server. "
+                       "Run the command below on the server.")
     scope = auth.current_scope()
-    if scope is None:
-        return False, "Open MarketMirror on the computer that runs it to install browser support."
-    if not scope.can("owner"):
-        return False, "Only a workspace owner can install browser support. Ask an owner, or run the command on the server."
+    if scope is None or not scope.is_local:
+        return False, ("Browser support can only be installed on the computer that runs MarketMirror. "
+                       "Ask whoever runs the server, or run the command below there.")
+    blocked = support.venv_ready()
+    if blocked:
+        return False, blocked
     return True, ""
 
 
@@ -74,7 +79,8 @@ def protect_support():
     installing = request.method == "POST"
     if installing and not support.install_enabled():
         return jsonify(success=False, error=install_permission()[1], code="install_disabled"), 403
-    return auth.require("owner" if installing else "viewer", write=installing)
+    # installing and cancelling: this computer with the setup token only, never a team session
+    return auth.require("owner" if installing else "viewer", write=installing, local_only=installing)
 
 
 @browser_support_bp.after_request
@@ -86,11 +92,11 @@ def private_support(response):
 
 @browser_support_bp.get("/api/workspace/browser/support")
 def support_status():
-    data = support.status(refresh=request.args.get("refresh") == "1")
     allowed, reason = install_permission()
+    data = support.status(refresh=allowed and request.args.get("refresh") == "1")
     data["install"] = {"allowed": allowed, "reason": reason}
     job = support.active_job() or (None if data["ready"] else support.recent_failure())
-    data["install_job"] = support.install_progress(job["job_id"]) if job else None
+    data["install_job"] = support.install_progress(job["job_id"], detailed=allowed) if job else None
     return jsonify(success=True, data=data)
 
 
@@ -114,7 +120,18 @@ def support_install():
 
 @browser_support_bp.get("/api/workspace/browser/support/install/<job_id>")
 def support_install_progress(job_id):
-    progress = support.install_progress(job_id) if len(job_id) <= 64 else None
+    progress = support.install_progress(job_id, detailed=install_permission()[0]) if len(job_id) <= 64 else None
+    if progress is None:
+        return jsonify(success=False, error="Install not found"), 404
+    return jsonify(success=True, data=progress)
+
+
+@browser_support_bp.post("/api/workspace/browser/support/install/<job_id>/cancel")
+def support_install_cancel(job_id):
+    allowed, reason = install_permission()
+    if not allowed:
+        return jsonify(success=False, error=reason, code="install_refused"), 403
+    progress = support.cancel_install(job_id) if len(job_id) <= 64 else None
     if progress is None:
         return jsonify(success=False, error="Install not found"), 404
     return jsonify(success=True, data=progress)

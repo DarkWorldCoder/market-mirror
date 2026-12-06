@@ -1976,7 +1976,7 @@
     },
     "/api/workspace/browser/support": {
       "get": {
-        "summary": "Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install",
+        "summary": "Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install; refresh=1 only for callers who may install, at most one launch check per 30 s",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2013,7 +2013,7 @@
     },
     "/api/workspace/browser/support/install": {
       "post": {
-        "summary": "Queue the browser preview install job (fixed uv steps, one at a time); this computer with the setup token or a team workspace owner; off with MM_ALLOW_BROWSER_INSTALL=0",
+        "summary": "Queue the browser preview install job (uv sync --locked, then Playwright's Chromium unless Google Chrome is installed; one at a time); this computer with the setup token only, from a writable backend/.venv; off with MM_ALLOW_BROWSER_INSTALL=0, the default with MM_ACCOUNTS=on",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2063,7 +2063,54 @@
     },
     "/api/workspace/browser/support/install/{job_id}": {
       "get": {
-        "summary": "Progress of the browser preview install: state, step, percent, output lines, error and the final readiness",
+        "summary": "Progress of the browser preview install: state, step and percent; output lines and the error text only for callers who may install",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "{job_id,state,progress,step,steps,label,lines,error,status}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/browser/support/install/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel the browser preview install; ends the running step's whole process group; same callers as the install",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],

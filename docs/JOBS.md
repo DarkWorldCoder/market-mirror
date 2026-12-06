@@ -71,7 +71,8 @@ in the server. After a crash they fail with a clear message instead of re-runnin
 
 The browser preview install (`browser_install`, started from the chat's "Enable browser preview" button) is one of
 these. It runs in its own `browser_install` lane, one at a time, makes no model calls (`spends` is off), has a single
-attempt, and kills the running step within a second when cancelled. See `SECURITY.md` for who may start it.
+attempt, and ends the running step's whole process group within a second when cancelled or past its 45-minute limit,
+so the Playwright download and any build hook stop with it. See `SECURITY.md` for who may start it.
 
 A job failed at admission (spend cap reached) has its task marked failed at once, so pollers stop.
 
