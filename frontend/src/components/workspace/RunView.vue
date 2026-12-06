@@ -4,24 +4,26 @@
       <LoadingSkeleton variant="cards" :lines="6" label="Loading the run" />
     </div>
 
-    <section v-else-if="!detail" class="run-state run-empty" :aria-labelledby="`${tabId}-missing`">
-      <component :is="problem === 'missing' ? FileQuestion : CloudOff" :size="28" aria-hidden="true" />
-      <h1 :id="`${tabId}-missing`">{{ problem === 'missing' ? 'This run does not exist' : 'Could not open this run' }}</h1>
-      <p v-if="problem === 'missing'">No saved run is called <code>{{ name }}</code>. It may have been moved, renamed or deleted.</p>
-      <p v-else>The local MarketMirror service did not answer. {{ error }}</p>
-      <div class="run-empty-actions">
+    <div v-else-if="!detail" class="run-state">
+      <FxEmptyState
+        class="run-empty"
+        :heading-level="1"
+        :icon="problem === 'missing' ? FileQuestion : CloudOff"
+        :title="problem === 'missing' ? 'This run does not exist' : 'Could not open this run'"
+        :description="problem === 'missing' ? `No saved run is called “${name}”. It may have been moved, renamed or deleted.` : `The local MarketMirror service did not answer. ${error || ''}`.trim()"
+      >
         <!-- outline buttons: the default (filled) variant's text colour is not settled across the themes yet (WP1) -->
         <Button v-if="problem !== 'missing'" variant="outline" size="sm" @click="load()"><RotateCw aria-hidden="true" />Try again</Button>
         <Button as-child variant="outline" size="sm"><RouterLink to="/workspace/reports" class="run-empty-link">Go to Reports</RouterLink></Button>
-      </div>
-    </section>
+      </FxEmptyState>
+    </div>
 
     <template v-else>
       <header class="run-head">
         <div class="run-head-text">
           <h1 :title="heading.title">{{ heading.title }}</h1>
           <p class="run-meta">
-            <span v-if="decision" class="dw-decision" :class="decisionTone(decision)">Simulated verdict: <b>{{ decisionText(decision) }}</b></span>
+            <span v-if="decision" class="run-verdict"><span class="sr-only">Verdict: </span><VerdictBadge :decision="decision" :label="decisionText(decision)" size="sm" /></span>
             <span v-else class="dw-decision">No verdict saved</span>
             <span class="run-meta-item">Run <code :title="`Run folder: ${name}`">{{ name }}</code></span>
             <span v-if="savedText" class="run-meta-item">{{ savedText }}</span>
@@ -49,11 +51,13 @@
         <div v-show="tab === 'results'" :id="`${tabId}-panel-results`" role="tabpanel" :aria-labelledby="`${tabId}-results`" tabindex="0" class="run-panel">
           <p v-if="detail.summary?.decision?.summary" class="run-summary">{{ detail.summary.decision.summary }}</p>
           <ul v-if="kpis.length" class="run-kpis" aria-label="Key numbers, simulated">
-            <li v-for="k in kpis" :key="k.key"><b>{{ k.value }}</b><span>{{ k.label }}</span><small>{{ k.note ? `${k.note} · ` : '' }}simulated</small></li>
+            <li v-for="k in kpis" :key="k.key">
+              <StatTile :label="k.label" :value="k.tick?.value ?? null" :format="k.tick?.format || 'decimal'" :decimals="k.tick?.decimals || 0" :suffix="k.tick?.suffix || ''" :caption="k.note || ''" compact />
+            </li>
           </ul>
 
           <div class="run-steps">
-            <details v-for="step in steps" :key="step.id" class="run-step" :open="step.open">
+            <BlurFade v-for="(step, i) in steps" :key="step.id" as="details" class="run-step" :open="step.open" :delay="Math.min(i, 4) * 0.04">
               <summary>
                 <ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" /><span>{{ step.title }}</span>
               </summary>
@@ -67,7 +71,7 @@
                   “{{ q.text }}”<small>{{ q.who }}</small>
                 </blockquote>
               </div>
-            </details>
+            </BlurFade>
           </div>
 
           <BrainResponseSection v-if="hasBrain" :brain="extra['brain_response.json'] || null" :feed="feed" :theme="theme" />
@@ -79,7 +83,7 @@
           <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary><ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" />Ask about this experiment</summary>
           <div class="ws-chat">
             <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
-              <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
+              <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}</small>{{ m.text }}
               <ol v-if="m.transcript" class="ws-run-transcript">
                 <li v-for="(t, j) in m.transcript" :key="j" :class="{ mod: t.speaker === 'Moderator' }"><b>{{ t.speaker }}</b><small v-if="t.segment"> · {{ t.segment }}</small>: {{ t.text }}</li>
               </ol>
@@ -95,7 +99,6 @@
 
           <div class="ws-dock">
             <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
-              <p>↑ ↓ to move · Enter to ask · Esc to close</p>
               <button
                 v-for="(s, i) in suggestions"
                 :key="s"
@@ -140,9 +143,9 @@
                 <label class="ws-chat-report-select">Visualize report
                   <select :value="''" aria-label="Visualize a saved report in chat" @change="openReport($event.target.value)"><option value="" disabled>Choose a saved file</option><option v-for="file in detail.files || []" :key="file" :value="file">{{ reportTitle(file) }}</option></select>
                 </label>
+                <InfoHint :theme="theme" label="What this answer mode does">{{ modeNote }}</InfoHint>
                 <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
               </div>
-              <p class="ws-note">{{ modeNote }}</p>
               <span class="ws-sr-only" aria-live="polite">{{ modeAnnounce }}</span>
             </div>
           </div>
@@ -157,8 +160,8 @@
               <button type="button" :aria-pressed="audienceMode === 'globe'" @click="audienceMode = 'globe'"><Globe2 :size="14" aria-hidden="true" />3D audience</button>
             </div>
             <template v-if="audienceMode === 'map'">
-              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.live" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
-              <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
+              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.poll" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
+              <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" tabindex="-1" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
             </template>
             <PersonaScene v-else :people="people" :activity="agentRows" :timeline="activityTimeline" :responses="survey?.responses || []" :theme="theme" :status="status.live ? status.status : ''" :checked-at="lastChecked" />
           </template>
@@ -179,6 +182,7 @@ import { ChevronRight, CloudOff, Download, FileQuestion, Globe2, LayoutDashboard
 import { Button } from '../ui/button'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import { BlurFade, FxEmptyState, StatTile, VerdictBadge } from '../fx'
 import ArtifactExplorer from './ArtifactExplorer.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import BrainResponseSection from './BrainResponseSection.vue'
@@ -202,8 +206,9 @@ const AudiencePersonCard = lazy(() => import('./AudiencePersonCard.vue'), 'Loadi
 const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the simulated people')
 const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
+import InfoHint from './InfoHint.vue'
 import {
-  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
+  answerChartHeight, barsHeight, creativesOption, decisionText, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })
@@ -319,7 +324,8 @@ function refreshVisibleRun() {
   ticks++
   if (status.value.poll || ticks % 8 === 0) load(true)
 }
-function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
+// a run left unfinished long ago polls slowly, so check it again whenever the tab comes back
+function onVisible() { if (!document.hidden && detail.value && (status.value.poll || status.value.unfinished)) load(true) }
 function onModeKey(e) {
   const index = modeIndexFromShortcut(e, tab.value)
   if (index < 0) return
@@ -391,7 +397,16 @@ function askPerson(arg) {
     box?.focus({ preventScroll: true })
   })
 }
-function showMapProfile() { nextTick(() => document.getElementById('map-person-profile')?.scrollIntoView({ behavior: 'smooth', block: 'start' })) }
+// "Full profile" on the map: bring the card into view and move keyboard focus to it, so the next Tab starts there
+function showMapProfile() {
+  nextTick(() => {
+    const card = document.getElementById('map-person-profile')
+    if (!card) return
+    const reduce = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    card.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
+    card.focus({ preventScroll: true })
+  })
+}
 const mapPersonRow = computed(() => people.value.find((p) => String(p.agent_id) === mapPerson.value) || null)
 const personNames = computed(() => Object.fromEntries(index.value.map((p) => [String(p.agent_id), p.name])))
 const decision = computed(() => detail.value?.summary?.decision?.decision || detail.value?.decision || '')
@@ -613,13 +628,10 @@ async function openDashboard() {
 <style scoped>
 .run-page { --run-pad: 28px; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
 .run-state { padding: 28px var(--run-pad); overflow-y: auto; }
-.run-empty { display: grid; justify-items: start; gap: 10px; max-width: 560px; margin: 8vh auto 0; padding: 32px var(--run-pad); color: var(--muted); }
-.run-empty h1 { margin: 4px 0 0; font-size: 22px; font-weight: 600; color: var(--text); letter-spacing: -.2px; }
-.run-empty p { margin: 0; font-size: 14px; line-height: 1.6; }
-.run-empty code { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
-.run-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
-.run-empty-actions > * { color: var(--text); text-decoration: none; }
-.run-empty-actions :deep(svg) { color: var(--muted); }
+.run-empty { max-width: 560px; margin: 6vh auto 0; overflow-wrap: anywhere; }
+.run-empty :deep(.fx-empty__actions) > * { color: var(--text); text-decoration: none; }
+.run-empty :deep(.fx-empty__actions svg) { color: var(--muted); }
+.run-verdict { display: inline-flex; }
 
 .run-head { flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; padding: 20px var(--run-pad) 0; min-width: 0; }
 .run-head-text { min-width: 0; flex: 1 1 auto; }
@@ -634,7 +646,7 @@ async function openDashboard() {
 .run-live i { background: var(--yes); }
 .run-stale i { background: transparent; border: 1.5px solid var(--muted); }
 .run-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
-.run-actions > *, .run-empty-actions > * { font-size: 13px; }
+.run-actions > *, .run-empty :deep(.fx-empty__actions) > * { font-size: 13px; }
 .run-actions :deep(svg) { color: var(--muted); }
 
 .run-alert { flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 14px var(--run-pad) 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); color: var(--text); font-size: 13px; line-height: 1.5; }
@@ -648,25 +660,20 @@ async function openDashboard() {
 .run-tabs [role='tab']:hover { color: var(--text); }
 .run-tabs [role='tab'][aria-selected='true'] { color: var(--text); font-weight: 600; }
 .run-tabs [role='tab'][aria-selected='true']::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.run-tabs [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
 
 .run-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .run-panel { padding: 22px var(--run-pad) 36px; min-width: 0; }
-.run-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .run-none { margin: 0; padding: 24px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center; }
 .run-summary { margin: 0 0 14px; max-width: 760px; font-size: 15px; line-height: 1.6; color: var(--text); }
 .run-kpis { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-width: 920px; }
-.run-kpis li { display: grid; gap: 1px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; }
-.run-kpis b { font-size: 18px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.run-kpis span { font-size: 12.5px; color: var(--text); }
-.run-kpis small { font-size: 11.5px; color: var(--muted); }
+.run-kpis li { display: grid; min-width: 0; }
+.run-kpis :deep(.fx-stat__value) { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* one column of sections; open ones show their chart, closed ones are a single row */
 .run-steps { display: grid; gap: 10px; margin-top: 20px; }
 .run-step { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; overflow: hidden; }
 .run-step > summary, .ws-run-questions > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; font-size: 14px; font-weight: 600; list-style: none; cursor: pointer; }
 .run-step > summary::-webkit-details-marker, .ws-run-questions > summary::-webkit-details-marker { display: none; }
-.run-step > summary:focus-visible, .ws-run-questions > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; }
 .run-step-chevron { flex-shrink: 0; color: var(--muted); transition: transform .15s; }
 details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 .run-step-body { padding: 0 16px 16px; }
@@ -689,7 +696,6 @@ details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 .run-toggle { display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
 .run-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
 .run-toggle button[aria-pressed='true'] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
-.run-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .run-panel :deep(.persona-viewport) { height: clamp(330px, 55vh, 600px); }
 
 @media (max-width: 760px) {
@@ -708,4 +714,8 @@ details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
 }
 @media (pointer: coarse) { .run-step > summary, .ws-run-questions > summary { min-height: 52px; } }
 @media (prefers-reduced-motion: reduce) { .run-step-chevron { transition: none; } }
+/* the shared ring, drawn inside where the tab row and cards clip their edges */
+.run-tabs [role='tab']:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.run-panel:focus-visible { outline-offset: -2px; }
+.run-step > summary:focus-visible, .ws-run-questions > summary:focus-visible { outline-offset: -2px; border-radius: 12px; }
 </style>
