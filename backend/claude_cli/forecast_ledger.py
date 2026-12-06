@@ -43,9 +43,38 @@ def _rate(row: Dict[str, Any]) -> Optional[float]:
     return None
 
 
+def _shrunk(row: Dict[str, Any]) -> Optional[float]:
+    """The segment rate shrunk toward the average (marketing.segment_shrink), as the dashboard shows it."""
+    v = row.get("convert_yes_shrunk")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+        return round(float(v), 2)
+    return None
+
+
+def _observed(row: Dict[str, Any]) -> Optional[float]:
+    """The segment rate the shrink is derived from (convert_yes), so raw and shrunk compare like with like."""
+    v = row.get("convert_yes")
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
+        return round(float(v), 2)
+    return None
+
+
+def _evidence_module():
+    """app/services/evidence.py, loaded by path (it is stdlib only). None if the backend is not next to this file."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "services", "evidence.py")
+    if not os.path.exists(path):
+        return None
+    spec = importlib.util.spec_from_file_location("mm_evidence_grade", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def predictions(bundle: Dict[str, Any]) -> Dict[str, Any]:
     """Scorable predictions from a run's saved files: the decision, the overall rate, and the order of segments,
-    messages and creatives. Only what the run actually measured is included."""
+    messages and creatives. Only what the run actually measured is included. When the run shrank segment rates,
+    the shrunk rates (what the dashboard shows) are locked next to the raw ones, with the evidence grade."""
     summary = bundle.get("summary") or {}
     mk = summary.get("marketing") or {}
     out: Dict[str, Any] = {}
@@ -60,6 +89,15 @@ def predictions(bundle: Dict[str, Any]) -> Dict[str, Any]:
     if len(segs) >= 2:
         out["segment_rates"] = dict(segs)
         out["segment_order"] = [k for k, _ in sorted(segs, key=lambda kv: -kv[1])]
+        shrunk = {str(r.get("key")): _shrunk(r) for r in mk.get("by_segment") or []
+                  if isinstance(r, dict) and r.get("key") and _shrunk(r) is not None}
+        base = {str(r.get("key")): _observed(r) for r in mk.get("by_segment") or []
+                if isinstance(r, dict) and r.get("key") and _observed(r) is not None}
+        keys = list(out["segment_rates"])
+        if all(k in shrunk and k in base for k in keys):
+            # the shrunk rates are locked with the convert_yes they were derived from, for the same segments
+            out["segment_rates_shrunk"] = {k: shrunk[k] for k in keys}
+            out["segment_rates_base"] = {k: base[k] for k in keys}
     msgs = [(str(m.get("key")), _rate(m)) for m in mk.get("messages_ranked") or [] if isinstance(m, dict) and m.get("key")]
     msgs = [(k, v) for k, v in msgs if v is not None]
     if len(msgs) >= 2:
@@ -72,6 +110,13 @@ def predictions(bundle: Dict[str, Any]) -> Dict[str, Any]:
         ctr = {k: v for k, v in ctr.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
         if ctr:
             out["creative_expected_ctr"] = ctr
+    mod = _evidence_module() if out else None
+    if mod is not None:                       # how strong the evidence was claimed to be, as the dashboard shows it
+        try:
+            g = mod.grade(bundle)
+            out["evidence"] = {"grade": g["grade"], "points": g["points"]}
+        except Exception:                     # a bundle the grade cannot read must not block the lock
+            pass
     return out
 
 
@@ -167,6 +212,17 @@ def score_one(pred: Dict[str, Any], actual: Dict[str, Any]) -> Dict[str, Any]:
             top_hit = [k for k in pred[name] if k in real][0] == real[0]
             res[name] = {"predicted": pred[name], "actual": real, "top_hit": top_hit, "spearman": spearman(pred[name], real)}
             res["checks"].append((f"{name.replace('_order', '')} winner", top_hit))
+    if pred.get("segment_rates_shrunk") and pred.get("segment_rates_base") and isinstance(actual.get("segment_rates"), dict):
+        real_rates = {str(k): v for k, v in actual["segment_rates"].items()
+                      if isinstance(v, (int, float)) and not isinstance(v, bool)}
+        errs = {}
+        for label, rates in (("raw", pred["segment_rates_base"]), ("shrunk", pred["segment_rates_shrunk"])):
+            keys = [k for k in rates if k in real_rates]
+            if keys:
+                errs[label] = round(sum(abs(float(rates[k]) - real_rates[k]) for k in keys) / len(keys), 2)
+        if len(errs) == 2:                    # which of the raw or shrunk rates was closer on average
+            closer = "tie" if errs["raw"] == errs["shrunk"] else min(errs, key=errs.get)
+            res["segment_rate_closer"] = {"raw_mae": errs["raw"], "shrunk_mae": errs["shrunk"], "closer": closer}
     if isinstance(actual.get("decision_held"), bool) and pred.get("decision"):
         res["decision"] = {"predicted": pred["decision"], "held": actual["decision_held"]}
         res["checks"].append(("decision held", actual["decision_held"]))
@@ -215,14 +271,20 @@ def table(ledger: str) -> str:
     for e in locks:
         s = scores.get(e["sha256"])
         pred = e.get("prediction") or {}
+        ev = pred.get("evidence") or {}
         guess = ", ".join(x for x in (f"rate {pred['rate']}% (within {pred.get('tolerance_points', DEFAULT_TOLERANCE_POINTS):g} pts)"
                                       if "rate" in pred else "",
                                       f"top segment {pred['segment_order'][0]}" if pred.get("segment_order") else "",
-                                      pred.get("decision", "")) if x)
+                                      pred.get("decision", ""),
+                                      f"evidence {ev['grade']} ({ev.get('points')} pts)" if ev.get("grade") else "") if x)
         if s:
             r = s["result"]
+            sr = r.get("segment_rate_closer") or {}
+            seg_mae = (f"segment rates off by {sr['raw_mae']} pts raw, {sr['shrunk_mae']} pts shrunk "
+                       f"({sr['closer']} closer)") if sr else ""
             real = ", ".join(x for x in (f"rate {r['rate']['actual']}%" if r.get("rate") else "",
-                                         f"top segment {r['segment_order']['actual'][0]}" if r.get("segment_order") else "") if x)
+                                         f"top segment {r['segment_order']['actual'][0]}" if r.get("segment_order") else "",
+                                         seg_mae) if x)
             hits = f"{r['hits']} of {r['total']}"
         else:
             real, hits = "not scored yet" + (f" (due {e['outcome_due']})" if e.get("outcome_due") else ""), "-"
