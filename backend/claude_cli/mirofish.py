@@ -1873,6 +1873,14 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
             built = json.load(f)
         persona_spec = market_cli.load_service("analytics_audience").merge_into_spec(
             built, persona_spec, population_only=bool((analytics_cfg or {}).get("population_only")))
+    if isinstance(persona_spec, dict) and isinstance(persona_spec.get("population"), dict):
+        # target shares and the analytics segment labels only, no records (read by persona_datasheet)
+        targets = {"population": persona_spec["population"]}
+        an_segs = [str(s["label"]) for s in persona_spec.get("segments") or []
+                   if isinstance(s, dict) and s.get("source") == "analytics" and s.get("label")]
+        if an_segs or state.get("analytics"):
+            targets["analytics"] = {"source": str((state.get("analytics") or {}).get("source") or ""), "segments": an_segs}
+        save_json(out_dir, "persona_targets", targets)
     if cfg.get("auto_personas"):
         persona_spec = {**(persona_spec or {}), "auto": True, "auto_total": int(cfg["auto_personas"])}
     if cfg.get("personas_lite") and persona_spec is not None:
