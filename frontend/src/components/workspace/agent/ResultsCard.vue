@@ -1,6 +1,6 @@
 <template>
-  <section class="agent-card" :aria-label="`Results of ${artifact.run}`">
-    <header><ChartNoAxesCombined :size="16" aria-hidden="true" /><b>{{ artifact.run }}</b></header>
+  <section class="agent-card" :aria-label="`Results of ${title}`">
+    <header><ChartNoAxesCombined :size="16" aria-hidden="true" /><b>{{ title }}</b></header>
     <p v-if="decision" class="agent-decision"><span :class="decisionTone(decision.decision)">{{ decisionText(decision.decision) }}</span> {{ decision.summary }}</p>
     <dl v-if="overall" class="agent-spend">
       <div><dt>Would buy</dt><dd>{{ pct(overall.convert_yes) }}</dd></div>
@@ -23,6 +23,7 @@ const props = defineProps({ artifact: { type: Object, required: true } })
 const emit = defineEmits(['open'])
 const decision = computed(() => (props.artifact.decision && typeof props.artifact.decision === 'object' ? props.artifact.decision : props.artifact.decision ? { decision: props.artifact.decision } : null))
 const overall = computed(() => props.artifact.overall || null)
+const title = computed(() => props.artifact.title || props.artifact.run)
 const pct = (v) => (typeof v === 'number' && Number.isFinite(v) ? `${Math.round(v * 10) / 10}%` : '—')
 </script>
 <style scoped src="./agent-cards.css"></style>

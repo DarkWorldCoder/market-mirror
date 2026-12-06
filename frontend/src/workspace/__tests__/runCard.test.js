@@ -2,8 +2,16 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   EVIDENCE_PROMPTS, RUN_CARD_TABS, cardTabs, fullPageTab, actionMix, evidencePrompt, localRunIntent, messageRun, objectionAnswer, segmentAnswer, shownChips, activityRounds, buyerResponses, compareChoices, hasFeed, moveTab, nextStepChips, reportDownloadFile,
-  resultsFile, runCardIntro, runCardStats, tabForView, topActors, verdictCounts
+  resultsFile, runCardIntro, runCardStats, shouldCacheRun, tabForView, topActors, verdictCounts
 } from '../runCard.js'
+
+test('a run still running is not cached by the compare page; a finished one is', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z')
+  const live = { status: 'running', updated_at: '2026-12-05T11:59:00Z', simulation_on_backend: true, manifest: { started_at: '2026-12-05T11:50:00Z' } }
+  const done = { status: 'completed', updated_at: '2026-12-05T11:00:00Z', manifest: { started_at: '2026-12-05T10:50:00Z', finished_at: '2026-12-05T11:00:00Z' } }
+  assert.equal(shouldCacheRun(live, now), false, 'running run must not be cached')
+  assert.equal(shouldCacheRun(done, now), true, 'finished run must stay cached')
+})
 
 const runs = [
   { name: 'fitloop_1000_sonnet', title: 'Fitloop, 1,000 simulated customers (Sonnet)', decision: 'iterate' },

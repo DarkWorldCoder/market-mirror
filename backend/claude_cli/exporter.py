@@ -54,6 +54,7 @@ try:  # marketing layer (stdlib only)
     import report_view  # type: ignore
     import real_check  # type: ignore
     import disclosure  # type: ignore
+    import persona_datasheet  # type: ignore
     import brain_view  # type: ignore
 except ImportError:  # pragma: no cover - imported as a package
     from . import tokens  # type: ignore
@@ -67,6 +68,7 @@ except ImportError:  # pragma: no cover - imported as a package
     from . import report_view  # type: ignore
     from . import real_check  # type: ignore
     from . import disclosure  # type: ignore
+    from . import persona_datasheet  # type: ignore
     from . import brain_view  # type: ignore
 try:  # social feed section (Phase 2, optional until wired)
     import social_feed  # type: ignore
@@ -106,7 +108,7 @@ RUN_FILES = [
     "gtm_suite", "buying_committee", "creative_optimizer", "sales_battlecard", "journey_sim", "pricing_conjoint", "competitor_intel",
     "cro_lab", "landing_teardown", "sales_roleplay", "causal_whatif", "segment_personalization",
     "geo_visibility", "voc_grounding", "dark_social", "search_index", "spend_cap", "brain_response", "scorecard", "norms_position",
-    "abtest", "page_five_second", "page_first_click", "page_preference",
+    "abtest", "persona_targets", "page_five_second", "page_first_click", "page_preference",
 ]
 
 
@@ -1370,6 +1372,10 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
     disclosed = _safe("disclosure.md", lambda: disclosure.markdown(bundle))
     if disclosed:                             # AI-use disclosure to attach to a deck (AAPOR 2026, ESOMAR 20 questions)
         files["disclosure.md"] = disclosed
+    ds = _safe("persona datasheet", lambda: persona_datasheet.build(bundle))
+    if ds:                                    # who the simulated people are, sources and target vs actual (JSON + Markdown)
+        files["persona_datasheet.json"] = json.dumps(ds, ensure_ascii=False, indent=2, default=str)
+        files["persona_datasheet.md"] = persona_datasheet.markdown(ds)
     kit = _safe("real check", lambda: real_check.build(bundle, mk))
     if kit:                                   # the questions that decided the run, to ask real people
         files["real_check.md"], files["real_check.csv"] = kit["markdown"], kit["csv"]

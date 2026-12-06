@@ -196,6 +196,11 @@ export function savedStatus(detail, now = Date.now(), freshMinutes = 15, pollMin
   }
 }
 
+/** Whether a loaded run may be kept in a page cache: a run still running or unfinished is read again each time. */
+export function shouldCacheRun(detail, now = Date.now()) {
+  return !savedStatus(detail, now).poll
+}
+
 /** A failed run load: 'missing' when the server says the run does not exist, otherwise 'error' (offline, refused). */
 export function loadProblem(message) {
   return /unknown run|not found|no such run|\(404\)/i.test(String(message || '')) ? 'missing' : 'error'

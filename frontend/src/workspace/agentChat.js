@@ -107,6 +107,7 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.cards.push({ type: 'artifact', ...data })
   } else if (name === 'approval_request') {
     state.pending = data
+    arrivedApprovals.add(data.id)
     state.cards.push({ type: 'approval', card: data, answered: null })
   } else if (name === 'error') {
     state.status = 'error'
@@ -145,6 +146,24 @@ export function settleTurn(state, done, shown = '') {
   return state
 }
 
+// ids of approval requests that arrived live and have not been mounted yet
+const arrivedApprovals = new Set()
+
+/**
+ * Text to announce for an approval card, once: only for a request that arrived live and is still open.
+ * A card that mounts again later (thread switch, list re-render, scrolling back) returns null.
+ */
+export function consumeApprovalAnnouncement(card, answered = null) {
+  if (!card || !arrivedApprovals.delete(card.id) || answered) return null
+  return `Approval needed: ${card.title || 'Before I go on'}`
+}
+
+/** Focus the new card unless the person is typing in a field, so their input is not interrupted. */
+export function approvalFocusWanted(el) {
+  if (!el) return true
+  return !(el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+}
+
 /** Mark the card a user answered, so it shows what they chose and cannot be answered twice. */
 export function markAnswered(state, pendingId, label) {
   const card = state.cards.find((c) => c.type === 'approval' && c.card?.id === pendingId)
@@ -156,6 +175,11 @@ export function markAnswered(state, pendingId, label) {
 // ---- labels ----------------------------------------------------------------------------------------------
 
 const SIMULATED = new Set(['market_test', 'run_test', 'study', 'pitch', 'email_test', 'website_test', 'results', 'compare_runs', 'ask_buyers', 'open_view', 'predict', 'ideas', 'quickstart', 'design_audience'])
+
+/** The Settings tab an agent action opens: open_spending -> Spending, anything else -> Models. */
+export function settingsTabForAction(id) {
+  return id === 'open_spending' ? 'spending' : 'models'
+}
 
 /** Cards derived from simulated buyers carry a Simulated badge: decided by the tool, never by the model's words. */
 export function isSimulated(tool, flag) {

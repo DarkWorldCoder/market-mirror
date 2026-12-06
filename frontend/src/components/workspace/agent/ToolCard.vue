@@ -11,6 +11,7 @@
       <small>{{ statusText }}</small>
     </summary>
     <div class="agent-tool-body">
+      <span class="agent-tool-status-announce" role="status" aria-live="polite">{{ statusAnnouncement }}</span>
       <p v-if="card.error" class="agent-tool-error" role="alert">{{ card.error }}</p>
       <template v-if="hasArgs">
         <h4>Arguments</h4>
@@ -18,7 +19,7 @@
       </template>
       <template v-if="card.log?.length">
         <h4>Latest log lines<span v-if="card.elapsed_s != null"> · {{ card.elapsed_s }} s</span></h4>
-        <pre class="agent-tool-log" aria-live="polite">{{ lastLines(card.log, 15).join('\n') }}</pre>
+        <pre class="agent-tool-log">{{ lastLines(card.log, 15).join('\n') }}</pre>
       </template>
       <template v-if="card.preview">
         <h4>Result</h4>
@@ -40,6 +41,16 @@ const statusText = computed(() => {
   if (c.status === 'failed') return 'failed'
   return durationText(c.duration_ms) || 'done'
 })
+// Only status changes are announced: the text changes once per transition, while the log
+// (polled every few seconds) is not inside a live region.
+const statusAnnouncement = computed(() => {
+  const s = props.card.status
+  if (s === 'running') return 'Running'
+  if (s === 'declined') return 'Declined, nothing ran'
+  if (s === 'failed') return 'Failed'
+  if (s === 'completed') return 'Finished'
+  return ''
+})
 </script>
 <style scoped>
 .agent-tool { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); font-size: 12px; }
@@ -54,6 +65,7 @@ const statusText = computed(() => {
 .agent-tool-body { padding: 0 12px 10px; }
 .agent-tool-body h4 { margin: 10px 0 4px; font-size: 11px; font-weight: 550; color: var(--muted); }
 .agent-tool-body pre { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--panel-2); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-tool-status-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .agent-tool-error { margin-top: 8px; color: color-mix(in srgb, #c2410c 55%, var(--text)); line-height: 1.6; }
 .spin { animation: agent-spin 1.4s linear infinite; }
 @keyframes agent-spin { to { transform: rotate(360deg); } }

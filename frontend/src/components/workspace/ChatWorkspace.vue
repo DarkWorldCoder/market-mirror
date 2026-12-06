@@ -51,7 +51,7 @@
             <button type="button" class="direct-plan" @click="m.experiment_setup = { workflow: m.workflow_id }; persist()"><FlaskConical /><span><b>Your test draft is ready</b><small>Open it here to review the audience, ideas and model usage before running.</small></span><ChevronRight /></button>
             <RouterLink class="direct-plan-full" :to="`/workflows/${m.workflow_id}`">Open full page</RouterLink>
           </template>
-          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="String(s.label || s)" type="button" :disabled="busy" :title="chipBehavior(s) === 'fill' ? 'Fills the message box for you to finish' : ''" @click="useSuggestion(s)">{{ s.label || s }}</button></div>
+          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="String(s.label || s)" type="button" :disabled="busy" :title="chipBehavior(s) === 'fill' ? 'Fills the message box for you to finish' : ''" @click="useSuggestion(s)">{{ s.label || s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
@@ -68,6 +68,7 @@
         </section>
       </div>
     </div>
+    <p class="direct-announce" role="status" aria-live="polite">{{ announcement }}</p>
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
@@ -184,13 +185,15 @@ import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
 import { buildConversationContext } from '../../workspace/conversationContext'
+import { spokenAnswer } from '../../workspace/spokenAnswer'
 import TeamPresence from './TeamPresence.vue'
 import { cloudAccount, cloudSyncError, retryCloudSync, postTeamNote } from '../../workspace/cloud'
 import { streamChat } from '../../workspace/chatStream'
 import { api, authHeaders, token } from '../../workspace/api.js'
 import { chatFilename } from '../../workspace/chatFilename.js'
+import { chatExportLabel, escapeMarkdownLabel } from '../../workspace/chatExportLabel.js'
 import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
-import { canEdit, signedIn } from '../../workspace/account.js'
+import { account, canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
 import { evidencePrompt, funnelAnswer, localRunIntent, messageRun, nextStepChips, objectionAnswer, pricingAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
@@ -198,11 +201,24 @@ import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitl
 import { plural } from '../../workspace/plural.js'
 import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
 import { asksPeople } from '../../workspace/chatViews.js' // [chat-inline]
+import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
 import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
+// Announce a finished answer once (on the busy true-to-false change), never each streamed update.
+const announcement = ref('')
+watch(busy, async (now, was) => {
+  if (now || !was) return
+  const last = messages.value.at(-1)
+  if (last?.role !== 'assistant' || last.failed || last.stopped || last.agent?.status === 'error' || !last.content) return
+  const line = `MarketMirror answered: ${spokenAnswer(last.content)}`
+  // Clear first so an identical answer still changes the region and is announced again.
+  announcement.value = ''
+  await nextTick()
+  announcement.value = line
+})
 const connected = computed(() => !!token() || (signedIn.value && canEdit.value)), settingsLink = computed(() => `/setup#t=${encodeURIComponent(token())}`)
 const connectionsTab = ref('data')
 const composer = ref(null), runPicker = ref(null), connectionsOpen = ref(false), modelOptions = ref([]), selectedModel = ref(''), modelsLoading = ref(false)
@@ -308,7 +324,7 @@ function retryAnswer(m) {
 function exportChat() {
   const title = stored().find((c) => c.id === conversationId.value)?.title || messages.value.find((m) => m.role === 'user')?.content?.slice(0, 80) || 'MarketMirror chat'
   const lines = [`# ${title}`, '', '_Answers about simulated buyers are simulated. Check decisions with real people before you spend._', '']
-  for (const m of messages.value) if (m.content) lines.push(`**${m.role === 'user' ? 'You' : 'MarketMirror'}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
+  for (const m of messages.value) if (m.content) lines.push(`**${escapeMarkdownLabel(chatExportLabel(m, account.value.account?.id || cloudAccount.value?.account?.id))}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
   const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' }))
   const a = Object.assign(document.createElement('a'), { href: url, download: chatFilename(String(title)) })
   a.click()
@@ -890,9 +906,9 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
 }
-function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else settingsOpen.value = true }
+function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
-function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } ticket++; controller?.abort(); busy.value = false; persist() }
+function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return
  if (files.some(file => file.size > 5 * 1024 * 1024)) { error.value = 'Choose documents smaller than 5 MB each.'; event.target.value = ''; return }
@@ -990,7 +1006,7 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 </style>
 
 <style scoped>
-.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}
+.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}.direct-announce{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 </style>
 
 <style scoped>.direct-plan{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer;font:inherit}.direct-plan-full{display:inline-flex;margin-top:6px;font-size:12px;color:var(--muted);text-decoration:underline;text-underline-offset:3px}.direct-plan-full:hover{color:var(--text)}</style>

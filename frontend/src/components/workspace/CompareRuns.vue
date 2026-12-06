@@ -13,6 +13,7 @@
         </select>
       </label>
       <Button type="button" variant="outline" size="icon" class="compare-swap" aria-label="Swap A and B" title="Swap A and B" :disabled="!picks.a || !picks.b" @click="swap"><ArrowLeftRight :size="16" aria-hidden="true" /></Button>
+      <Button type="button" variant="outline" size="sm" class="compare-refresh" :disabled="!picks.a || !picks.b || loading" @click="reload"><RefreshCw :size="14" aria-hidden="true" />Refresh</Button>
     </div>
 
     <LoadingSkeleton v-if="listState === 'loading' && !picks.a && !picks.b" variant="cards" :lines="3" label="Loading saved experiments" />
@@ -77,7 +78,7 @@
 </template>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { ArrowLeftRight, ArrowUpRight, CircleAlert, GitCompare, RefreshCw, Scale } from 'lucide-vue-next'
 import { Button } from '../ui/button'
@@ -91,6 +92,7 @@ import { intentOption, sharedIntentMax } from '../../workspace/charts'
 import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun, shortText } from '../../workspace/compareRuns'
 import { runLink } from '../../router/links.js'
 import { runListState } from '../../workspace/overviewInsights'
+import { savedStatus, shouldCacheRun } from '../../workspace/runCard'
 import { useChatNav } from '../../workspace/chatNav.js'
 // [chat-inline] inside the chat, a run name opens that run here; outside it the links stay as they were
 const nav = useChatNav()
@@ -159,32 +161,43 @@ async function loadOne(name) {
     name, title: d.title || name,
     decision: decision.decision || d.decision, decisionSummary: decision.summary || null,
     mk: d.summary?.marketing || null, feed, pitch, story,
-    count: people.length || (Number(d.people) || null)
+    count: people.length || (Number(d.people) || null),
+    poll: savedStatus(d).poll
   }
-  cache.set(name, run)
+  // a run still running (or unfinished) is never cached, so the next load reads its current numbers
+  if (shouldCacheRun(d)) cache.set(name, run)
   return run
 }
 let loadTicket = 0
-async function load([a, b]) {
+async function load([a, b], { quiet = false } = {}) {
   const mine = ++loadTicket
   if (sameRun(a, b)) { A.value = B.value = null; loading.value = false; loadError.value = ''; return }
-  loading.value = true
-  loadError.value = ''
+  if (!quiet) { loading.value = true; loadError.value = '' }
   try {
     const [ra, rb] = await Promise.all([loadOne(a), loadOne(b)])
     if (mine !== loadTicket) return
     A.value = ra
     B.value = rb
+    loadError.value = ''
   } catch (e) {
     if (mine !== loadTicket) return
     A.value = B.value = null
     loadError.value = e?.message || 'The server did not answer.'
   } finally {
-    if (mine === loadTicket) loading.value = false
+    if (mine === loadTicket && !quiet) loading.value = false
   }
 }
-watch(() => [picks.value.a, picks.value.b], load, { immediate: true })
+watch(() => [picks.value.a, picks.value.b], () => load([picks.value.a, picks.value.b]), { immediate: true })
 function reload() { cache.clear(); load([picks.value.a, picks.value.b]) }
+
+// while either side is still running, re-read both every few seconds, quietly (no skeleton flicker)
+const anyLive = computed(() => [A.value, B.value].some((r) => r && r.poll))
+let liveTimer = null
+watch(anyLive, (on) => {
+  clearInterval(liveTimer)
+  liveTimer = on ? setInterval(() => load([picks.value.a, picks.value.b], { quiet: true }), 5000) : null
+})
+onBeforeUnmount(() => clearInterval(liveTimer))
 
 const sections = computed(() => compareSections(A.value, B.value))
 const verdict = computed(() => compareVerdict(A.value, B.value))

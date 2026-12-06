@@ -48,6 +48,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
 import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { canGoFullscreen } from '../../workspace/fullscreen'
 
 const props = defineProps({
   points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight?, shape?: solid | half | ring }
@@ -65,7 +66,9 @@ const props = defineProps({
 const emit = defineEmits(['select', 'basemap-fallback'])
 const el = ref(null), root = ref(null), failed = ref(''), fellBack = ref(false), tilted = ref(false), bearing = ref(0), isFull = ref(false)
 // loading | idle | failed, for tests and screenshots that must wait for the tiles; compact folds the controls into a menu
-const mapState = ref('loading'), compact = ref(false), menuOpen = ref(false), canFull = ref(false)
+const mapState = ref('loading'), compact = ref(false), menuOpen = ref(false)
+// iPhone Safari cannot put a div in full screen, so the button only shows where it works
+const canFull = canGoFullscreen(globalThis.document)   // globalThis: the map also mounts in tests without a DOM
 const COMPACT_WIDTH = 600, COMPACT_HEIGHT = 330
 const map = shallowRef(null)
 let m = null // the MapLibre map; `map` mirrors it for the template
@@ -385,7 +388,7 @@ function toggleTilt() {
 function pointNorth() { m?.resetNorthPitch(); tilted.value = false }
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.()
-  else root.value?.requestFullscreen?.()
+  else if (canFull) root.value?.requestFullscreen?.()
 }
 // the street map failed; try it again (also when the reader picks another map type)
 function retryTiles() {
@@ -416,8 +419,6 @@ watch(() => props.mixKeys.map((m) => m.key + m.color).join('|'), rebuild)
 watch(() => props.heat, (v) => m?.getLayer('mm-heat') && m.setLayoutProperty('mm-heat', 'visibility', v ? 'visible' : 'none'))
 
 onMounted(() => {
-  // iPhone Safari cannot put a div in full screen, so the button only shows where it works
-  canFull.value = !!(document.fullscreenEnabled && root.value?.requestFullscreen)
   measure()
   if (typeof ResizeObserver !== 'undefined') { rootObserver = new ResizeObserver(measure); rootObserver.observe(root.value) }
   init()
