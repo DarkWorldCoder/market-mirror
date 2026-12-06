@@ -11,7 +11,7 @@
       <button type="button" class="rwm-ctrl" :aria-pressed="tilted" :title="tilted ? 'Flat view' : 'Tilt to 3D'" :aria-label="tilted ? 'Flat view' : 'Tilt to 3D'" @click="toggleTilt"><span class="rwm-3d">{{ tilted ? '2D' : '3D' }}</span></button>
       <button type="button" class="rwm-ctrl" aria-label="Point north" title="Point north" @click="map?.resetNorthPitch(); tilted = false"><Compass :size="16" :style="{ transform: `rotate(${-bearing}deg)` }" /></button>
       <button type="button" class="rwm-ctrl" aria-label="Show everyone" title="Show everyone" @click="fitAll"><Locate :size="16" /></button>
-      <button type="button" class="rwm-ctrl" :aria-label="isFull ? 'Exit full screen' : 'Full screen'" :title="isFull ? 'Exit full screen' : 'Full screen'" @click="toggleFull"><Minimize2 v-if="isFull" :size="16" /><Maximize2 v-else :size="16" /></button>
+      <button v-if="canFull" type="button" class="rwm-ctrl" :aria-label="isFull ? 'Exit full screen' : 'Full screen'" :title="isFull ? 'Exit full screen' : 'Full screen'" @click="toggleFull"><Minimize2 v-if="isFull" :size="16" /><Maximize2 v-else :size="16" /></button>
     </div>
     <p v-if="failed" class="rwm-fail" role="status">{{ failed }}</p>
     <p v-else-if="fellBack" class="rwm-offline" role="status">The street map could not load, so this is the offline map.</p>
@@ -29,6 +29,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
 import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { canGoFullscreen } from '../../workspace/fullscreen'
 
 const props = defineProps({
   points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight? }
@@ -332,9 +333,10 @@ function toggleTilt() {
   m.easeTo({ pitch: on ? 55 : 0, bearing: on ? -15 : 0, duration: reduced ? 0 : 800 })
   tilted.value = on
 }
+const canFull = canGoFullscreen(document)
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.()
-  else root.value?.requestFullscreen?.()
+  else if (canFull) root.value?.requestFullscreen?.()
 }
 const onFull = () => { isFull.value = document.fullscreenElement === root.value; setTimeout(() => m?.resize(), 50) }
 
