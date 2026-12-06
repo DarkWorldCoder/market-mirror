@@ -76,11 +76,11 @@
         <li v-for="r in paged" :key="r.id" class="pe-card" :class="{ picked: picked.includes(r.id) }">
           <button type="button" class="pe-open" :aria-label="cardLabel(r)" :aria-describedby="`${uid}-why-${r.id}`" @click="openPerson(r, $event)">
             <span class="pe-top">
-              <span class="pe-avatar" :style="{ background: r.color }" aria-hidden="true">{{ r.initials }}</span>
+              <span class="pe-avatar" :style="{ background: avatarBg(r.color) }" aria-hidden="true">{{ r.initials }}</span>
               <span class="pe-who">
-                <span class="pe-name">{{ r.name }}</span>
-                <span class="pe-meta">{{ [r.age, [r.city, r.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ') }}</span>
-                <span v-if="r.occupation" class="pe-occ">{{ r.occupation }}</span>
+                <span class="pe-name" :title="r.name">{{ r.name }}</span>
+                <span class="pe-meta" :title="metaLine(r)">{{ metaLine(r) }}</span>
+                <span v-if="r.occupation" class="pe-occ" :title="r.occupation">{{ r.occupation }}</span>
               </span>
             </span>
             <span class="pe-verdict" :class="r.verdict">{{ VERDICT_LABEL[r.verdict] }}<small>simulated</small></span>
@@ -141,7 +141,7 @@
                 <th scope="col" class="pe-cmp-corner"><span class="sr-only">Field</span></th>
                 <th v-for="r in pickedRows" :key="r.id" scope="col">
                   <span class="pe-cmp-person">
-                    <span class="pe-avatar" :style="{ background: r.color }" aria-hidden="true">{{ r.initials }}</span>
+                    <span class="pe-avatar" :style="{ background: avatarBg(r.color) }" aria-hidden="true">{{ r.initials }}</span>
                     <span><b>{{ r.name }}</b><small>{{ r.segment }}</small></span>
                   </span>
                   <span class="pe-cmp-actions">
@@ -267,13 +267,17 @@ watch(() => rows.value.length, (n) => {
 const summary = computed(() => peopleSummary(filtered.value))
 
 // pages: 1,000+ people would be too many cards at once
-const pageSize = computed(() => (props.compact ? 12 : 36))
+// the same page size in the chat card and on the run page (and in Buyer responses), so the two read alike
+const pageSize = computed(() => 24)
 const page = ref(0)
 watch([query, sort, filters], () => { page.value = 0 })
 watch(() => filtered.value.length, (n) => { page.value = Math.min(page.value, Math.max(0, Math.ceil(n / pageSize.value) - 1)) })
 const head = ref(null)
 watch(page, () => nextTick(() => head.value?.scrollIntoView({ block: 'nearest' })))
 const paged = computed(() => filtered.value.slice(page.value * pageSize.value, (page.value + 1) * pageSize.value))
+const metaLine = (r) => [r.age, [r.city, r.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ')
+// segment colours darkened so the white initials stay readable (4.5:1)
+const avatarBg = (c) => `color-mix(in srgb, ${c || '#4b5563'} 72%, #000)`
 const cardLabel = (r) => `${r.name}${r.age ? `, ${r.age}` : ''}${r.city ? `, ${r.city}` : ''}, ${r.country}. ${VERDICT_LABEL[r.verdict]}, simulated. Open profile`
 
 // person sheet and comparison
@@ -337,9 +341,10 @@ watch(() => props.name, (now, before) => {
 .pe-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer; text-underline-offset: 3px; }
 .pe-link:hover { text-decoration: underline; }
 .pe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
-.pe-search { flex: 1 1 260px; min-width: 0; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); }
-.pe-search:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
-.pe-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 8px 0; }
+.pe-search { flex: 1 1 260px; min-width: 0; display: flex; align-items: stretch; gap: 8px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--muted); }
+.pe-search:focus-within { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pe-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font: inherit; font-size: 13px; padding: 0; }
+.pe-search > svg { align-self: center; flex-shrink: 0; }
 .pe-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .pe-sort select { min-height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; padding: 6px 8px; }
 .pe-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px 18px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
@@ -356,7 +361,7 @@ watch(() => props.name, (now, before) => {
 .pe-count b { color: var(--text); font-variant-numeric: tabular-nums; }
 .pe-summary { position: relative; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
 .pe-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
-.pe-sim { font-weight: 500; font-size: 10.5px; color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
+.pe-sim { font-weight: 500; font-size: 11px; color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
 .pe-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; margin: 0; }
 .pe-summary dl > div { min-width: 0; }
 .pe-summary dt { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
@@ -376,10 +381,11 @@ watch(() => props.name, (now, before) => {
 .pe-avatar { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 650; letter-spacing: .3px; }
 .pe-who { display: grid; gap: 1px; min-width: 0; }
 .pe-name { font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pe-meta, .pe-occ { font-size: 12px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pe-meta { font-size: 12px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pe-occ { font-size: 12px; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .pe-occ { color: var(--text); }
 .pe-verdict { align-self: flex-start; display: inline-flex; align-items: baseline; gap: 5px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.7; }
-.pe-verdict small { font-size: 10px; font-weight: 500; color: var(--muted); }
+.pe-verdict small { font-size: 11px; font-weight: 500; color: var(--muted); }
 .pe-verdict.yes, .pe-v-yes[aria-pressed='true'] { color: var(--yes); border-color: color-mix(in srgb, var(--yes) 45%, var(--line)); }
 .pe-verdict.maybe, .pe-v-maybe[aria-pressed='true'] { color: var(--maybe); border-color: color-mix(in srgb, var(--maybe) 50%, var(--line)); }
 .pe-verdict.no, .pe-v-no[aria-pressed='true'] { color: var(--no); border-color: color-mix(in srgb, var(--no) 45%, var(--line)); }
@@ -388,7 +394,7 @@ watch(() => props.name, (now, before) => {
 .pe-why-src { color: var(--muted); }
 .pe-muted { color: var(--muted); }
 .pe-pick { display: inline-flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 13px 6px; font-size: 12px; color: var(--muted); cursor: pointer; align-self: flex-start; }
-.pe-pick input { width: 16px; height: 16px; accent-color: var(--accent); cursor: pointer; }
+.pe-pick input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
 .pe-pick input:disabled + span { opacity: .55; }
 .pe-pick:has(input:disabled) { cursor: not-allowed; }
 .pe-foot { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; font-size: 11.5px; }

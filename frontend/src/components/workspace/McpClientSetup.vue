@@ -7,27 +7,33 @@
       </div>
     </div>
     <LoadingSkeleton v-if="!setup && !error" :lines="3" label="Building the setup for this computer" />
-    <p v-else-if="error" class="mm-conn-error" role="alert">{{ error }} <Button variant="outline" size="sm" @click="load">Try again</Button></p>
+    <div v-else-if="error" class="cs-alert" role="alert">
+      <CircleAlert :size="16" aria-hidden="true" />
+      <span>{{ error }}</span>
+      <Button variant="outline" size="sm" @click="load">Try again</Button>
+    </div>
     <template v-else>
-      <p v-if="!setup.server_found" class="mm-conn-error" role="alert">The MCP server file was not found at {{ setup.server_path }}. The setup below will not work until it is there.</p>
-      <div class="mm-conn-tabs workspace-modal-tabs" role="tablist" aria-label="AI app" @keydown="keys">
-        <button v-for="c in setup.clients" :id="`${uid}-${c.id}`" :key="c.id" type="button" role="tab" :aria-selected="active === c.id" :aria-controls="`${uid}-panel`" :tabindex="active === c.id ? 0 : -1" @click="active = c.id">{{ c.label }}</button>
-      </div>
-      <section v-if="client" :id="`${uid}-panel`" class="mm-conn-card" role="tabpanel" :aria-labelledby="`${uid}-${client.id}`" tabindex="0">
-        <p class="mm-steps"><b>{{ client.format === 'shell' ? 'Run in:' : 'Add to:' }}</b> <code>{{ client.where }}</code><br />{{ client.steps }}</p>
-        <figure class="mm-code"><pre :aria-label="`${client.label} setup`"><code>{{ client.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(client.snippet, client.id)"><Check v-if="copied === client.id" /><Copy v-else />{{ copied === client.id ? 'Copied' : 'Copy' }}</Button></figure>
-        <p class="mm-conn-help" style="margin-top:10px">This starts MarketMirror from <code class="mm-path">{{ setup.home }}</code> each time the app needs it. Model calls it makes use the model you set in Settings and ask before spending.</p>
-      </section>
+      <div v-if="!setup.server_found" class="cs-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>The MCP server file was not found at <code class="mm-path">{{ setup.server_path_display || setup.server_path }}</code>. The setup below will not work until it is there.</span></div>
+      <TabsRoot v-model="active" activation-mode="automatic">
+        <TabsList class="cs-tabs" aria-label="AI app">
+          <TabsTrigger v-for="c in setup.clients" :key="c.id" :value="c.id" class="cs-tab">{{ c.label }}</TabsTrigger>
+        </TabsList>
+        <TabsContent v-for="c in setup.clients" :key="c.id" :value="c.id" class="mm-conn-card cs-panel">
+          <p class="mm-steps"><b>{{ c.format === 'shell' ? 'Run in:' : 'Add to:' }}</b> <code>{{ c.where }}</code><br />{{ c.steps }}</p>
+          <figure class="mm-code cs-code"><pre tabindex="0" :aria-label="`${c.label} setup`"><code>{{ c.display || c.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(c.snippet, c.id)"><Check v-if="copied === c.id" /><Copy v-else />{{ copied === c.id ? 'Copied' : 'Copy' }}</Button></figure>
+          <p class="mm-conn-help cs-after">This starts MarketMirror from <code class="mm-path">{{ setup.home_display || setup.home }}</code> each time the app needs it. <span v-if="(c.display || c.snippet) !== c.snippet">Your home folder shows as ~ here; Copy puts in the full path the app needs.</span></p>
+        </TabsContent>
+      </TabsRoot>
       <details class="mm-advanced mm-http">
         <summary><ChevronRight aria-hidden="true" />Connect over HTTP instead</summary>
         <div>
           <p class="mm-conn-help">For apps that take a URL. Make a file holding a long random token (24 characters or more) that only you can read, start the server with it, then give the app the address and token.</p>
-          <p class="mm-field" style="margin:0">1. Start the server</p>
-          <figure class="mm-code"><pre><code>{{ setup.http.start }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.start, 'http-start')"><Check v-if="copied === 'http-start'" /><Copy v-else />{{ copied === 'http-start' ? 'Copied' : 'Copy' }}</Button></figure>
-          <p class="mm-field" style="margin:0">2. Add it to your app</p>
-          <figure class="mm-code"><pre><code>{{ setup.http.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.snippet, 'http-json')"><Check v-if="copied === 'http-json'" /><Copy v-else />{{ copied === 'http-json' ? 'Copied' : 'Copy' }}</Button></figure>
-          <p class="mm-field" style="margin:0">Or, in Claude Code</p>
-          <figure class="mm-code"><pre><code>{{ setup.http.claude_code }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.claude_code, 'http-cc')"><Check v-if="copied === 'http-cc'" /><Copy v-else />{{ copied === 'http-cc' ? 'Copied' : 'Copy' }}</Button></figure>
+          <p class="mm-field cs-step">1. Start the server</p>
+          <figure class="mm-code cs-code"><pre tabindex="0" aria-label="Command to start the HTTP server"><code>{{ setup.http.start_display || setup.http.start }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.start, 'http-start')"><Check v-if="copied === 'http-start'" /><Copy v-else />{{ copied === 'http-start' ? 'Copied' : 'Copy' }}</Button></figure>
+          <p class="mm-field cs-step">2. Add it to your app</p>
+          <figure class="mm-code cs-code"><pre tabindex="0" aria-label="App setup for the HTTP server"><code>{{ setup.http.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.snippet, 'http-json')"><Check v-if="copied === 'http-json'" /><Copy v-else />{{ copied === 'http-json' ? 'Copied' : 'Copy' }}</Button></figure>
+          <p class="mm-field cs-step">Or, in Claude Code</p>
+          <figure class="mm-code cs-code"><pre tabindex="0" aria-label="Claude Code command for the HTTP server"><code>{{ setup.http.claude_code }}</code></pre><Button variant="outline" size="sm" @click="copy(setup.http.claude_code, 'http-cc')"><Check v-if="copied === 'http-cc'" /><Copy v-else />{{ copied === 'http-cc' ? 'Copied' : 'Copy' }}</Button></figure>
           <p class="mm-conn-help">{{ setup.http.note }} Replace the parts in angle brackets with your own file path and token.</p>
         </div>
       </details>
@@ -37,19 +43,27 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, useId } from 'vue'
-import { Check, ChevronRight, Copy } from 'lucide-vue-next'
+import { ref, watch } from 'vue'
+import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { Check, ChevronRight, CircleAlert, Copy } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api.js'
 
-const uid = useId()
 const setup = ref(null), error = ref(''), active = ref('claude-desktop'), copied = ref('')
-const client = computed(() => setup.value?.clients.find(c => c.id === active.value) || setup.value?.clients[0])
+// A failed fetch says "Failed to fetch"; say what happened in plain words instead.
+function plainError(e) {
+  const message = String(e?.message || '')
+  return !message || /failed to fetch|networkerror|load failed|network request failed/i.test(message)
+    ? 'Could not reach MarketMirror to build the setup. Check that it is running, then try again.'
+    : message
+}
 async function load() {
   error.value = ''
-  try { setup.value = await api('/api/workspace/mcp-setup') } catch (e) { error.value = e.message }
+  try { setup.value = await api('/api/workspace/mcp-setup') } catch (e) { error.value = plainError(e) }
 }
+// Keep the chosen app valid when the list arrives without the default.
+watch(setup, value => { if (value?.clients?.length && !value.clients.some(c => c.id === active.value)) active.value = value.clients[0].id })
 async function copy(text, id) {
   try { await navigator.clipboard.writeText(text) }
   catch {
@@ -59,19 +73,36 @@ async function copy(text, id) {
   copied.value = id
   setTimeout(() => { if (copied.value === id) copied.value = '' }, 1800)
 }
-function keys(event) {
-  const ids = setup.value.clients.map(c => c.id), current = ids.indexOf(active.value)
-  const next = event.key === 'ArrowRight' ? (current + 1) % ids.length : event.key === 'ArrowLeft' ? (current + ids.length - 1) % ids.length : event.key === 'Home' ? 0 : event.key === 'End' ? ids.length - 1 : -1
-  if (next < 0) return
-  event.preventDefault(); active.value = ids[next]
-  nextTick(() => document.getElementById(`${uid}-${ids[next]}`)?.focus())
-}
 load()
 </script>
 
 <style scoped>
 .mm-http { margin-top: 14px; }
-.mm-path { font-size: 11.5px; overflow-wrap: anywhere; }
-.mm-clients .mm-conn-tabs { margin-bottom: 12px; }
-.mm-clients .mm-conn-tabs [role='tab'] { padding: 7px 12px; }
+.mm-path { font-size: 12px; overflow-wrap: anywhere; }
+.cs-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--no) 35%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); color: var(--text); font-size: 13px; line-height: 1.55; }
+.cs-alert > svg { color: var(--no); flex-shrink: 0; }
+.cs-alert > span { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+
+/* Sub-tabs inside a panel: underline style, one level below the page's segmented tabs. */
+.cs-tabs { display: flex; gap: 4px; max-width: 100%; margin: 0 0 12px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+.cs-tabs::-webkit-scrollbar { display: none; }
+.cs-tab { position: relative; flex-shrink: 0; min-height: 38px; padding: 0 12px; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.cs-tab:hover { color: var(--text); }
+.cs-tab[data-state='active'] { color: var(--text); font-weight: 600; }
+.cs-tab[data-state='active']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.cs-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+.cs-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (pointer: coarse) { .cs-tab { min-height: 44px; } }
+
+/* Code blocks: long paths wrap instead of hiding off the side, and the block takes focus so a keyboard can scroll it. */
+.cs-code pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
+.cs-code pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
+.cs-after { margin-top: 10px; }
+.cs-step { margin: 0; }
+@media (max-width: 520px) {
+  /* the Copy button moves under the code so the code gets the full width */
+  .cs-code { display: grid; }
+  .cs-code pre { padding-right: 14px; }
+  .cs-code > button { position: static; justify-self: end; margin: 0 8px 8px; }
+}
 </style>

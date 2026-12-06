@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   compareGapNote, compareSections, compareVerdict, continueEntries, decisionText, displayTitle, evidenceTitle,
-  findEvidenceChat, isCompareRequest, mentionedRuns, pickCompareRuns, shareText
+  findEvidenceChat, isCompareRequest, mentionedRuns, pickCompareRuns, sameRun, shareRow, shareText, trustRow
 } from '../compareRuns.js'
 
 // newest first, as the run index returns them
@@ -88,8 +88,8 @@ test('Continue cards keep one chat per title and run, and a slot for the newest 
 })
 
 test('shares under 100 people read as x of n', () => {
-  assert.equal(shareText(3.6, 28), '1 of 28 (4%)')
-  assert.equal(shareText(53.6, 28, 15), '15 of 28 (54%)')
+  assert.equal(shareText(3.6, 28), '1 of 28 (3.6%)')
+  assert.equal(shareText(53.6, 28, 15), '15 of 28 (53.6%)')
   assert.equal(shareText(12.34, 400), '12.3%')
   assert.equal(shareText(null, 28), null)
 })
@@ -124,14 +124,48 @@ test('compare lists every section with labelled rows', () => {
   const get = (title, label) => sections.find((s) => s.title === title).rows.find((r) => r.label === label).values
   assert.deepEqual(get('At a glance', 'Decision')[0], { pill: 'Iterate', tone: 'iterate' })
   assert.equal(get('At a glance', 'Answered the survey')[0], '28 of 28 (100%)')
-  assert.equal(get('Buying intent', 'Interest')[0], '4.8 / 10')
+  assert.equal(get('Buying intent', 'Interest')[0], '4.8 / 10 (stated)')
+  assert.equal(get('Buying intent', 'Trust')[0], '3.7 / 10 (stated)')
   assert.equal(get('Audiences', 'Strongest')[0], 'Parents: 2 of 10 (20%) would buy')
   assert.equal(get('Audiences', 'Weakest')[0], 'Students: 0 of 8 (0%) would buy')
   assert.equal(get('Why people said no', 'Main reason')[0], 'Trust: 5 of 28 (25%)')
   assert.equal(get('Ads in the feed', 'Best ad (expected click-through)')[0], 'Ad Y: 5.9%')
   assert.deepEqual(get('Ads in the feed', 'Every ad, ranked')[0], { list: ['Ad Y: 5.9%', 'Ad X: 2.1%'] })
-  assert.equal(get('Sales pitch', 'Said yes after the pitch')[0], '2 of 28 (7%)')
+  assert.equal(get('Sales pitch', 'Said yes after the pitch')[0], '2 of 28 (7.1%)')
   assert.equal(get('Sales pitch', 'Hot leads')[0], '3')
   assert.equal(get('Social activity', 'Posts')[0], '34 (Reddit 5 · Twitter 29)')
   assert.equal(get('Social activity', 'Likes')[1], null)
+})
+
+test('every value in a row uses one format (#668, CO1)', () => {
+  // a 1,001-person run next to a 12-person run: both read as counts
+  assert.deepEqual(shareRow([{ pct: 1.1, n: 1001 }, { pct: 0, n: 12 }]), ['11 of 1,001 (1.1%)', '0 of 12 (0%)'])
+  // both runs large: both read as percentages
+  assert.deepEqual(shareRow([{ pct: 12.34, n: 400 }, { pct: 5, n: 1001 }]), ['12.3%', '5%'])
+  // an unknown base cannot be a count, so the row falls back to percentages for both
+  assert.deepEqual(shareRow([{ pct: 20, n: null }, { pct: 10, n: 12 }]), ['20%', '10%'])
+  assert.deepEqual(shareRow([null, { pct: 10, n: 12 }]), [null, '1 of 12 (10%)'])
+  const sections = compareSections(run('big', 1.1, 1001), run('small', 0, 12))
+  const answered = sections[0].rows.find((r) => r.label === 'Answered the survey').values
+  assert.deepEqual(answered, ['1,001 of 1,001 (100%)', '12 of 12 (100%)'])
+  assert.deepEqual(wouldBuy(sections).values, ['11 of 1,001 (1.1%)', '0 of 12 (0%)'])
+})
+
+test('the Trust row uses one source for both runs (#668)', () => {
+  const ssrA = { trust: 3.5, ssr: { trust: { mean: 2.72, sd: 1.0 } } }
+  const ssrB = { trust: 3.8, ssr: { trust: { mean: 3.1 } } }
+  // both runs have the free-text score: 1-5 with its spread (when saved), like the dashboard tile
+  assert.deepEqual(trustRow([ssrA, ssrB]), ['2.7 / 5 ±1.0 (from free text)', '3.1 / 5 (from free text)'])
+  // only one has it: the stated 0-10 score for both, never a 1-5 next to a 0-10
+  assert.deepEqual(trustRow([ssrA, { trust: 3.8 }]), ['3.5 / 10 (stated)', '3.8 / 10 (stated)'])
+  assert.deepEqual(trustRow([ssrA, {}]), ['3.5 / 10 (stated)', null])
+  assert.deepEqual(trustRow([{}, {}]), [null, null])
+  const sections = compareSections(run('a', 10, 40, { mk: { ...run('a', 10, 40).mk, overall: { ...run('a', 10, 40).mk.overall, ssr: { trust: { mean: 2.5, sd: 0.9 } } } } }), run('b', 12, 40))
+  assert.deepEqual(sections.find((s) => s.title === 'Buying intent').rows.find((r) => r.label === 'Trust').values, ['3.7 / 10 (stated)', '3.7 / 10 (stated)'])
+})
+
+test('a run cannot be compared with itself (#667)', () => {
+  assert.equal(sameRun('a', 'a'), true)
+  assert.equal(sameRun('a', 'b'), false)
+  assert.equal(sameRun('', ''), false)
 })
