@@ -12,7 +12,10 @@ Two scopes, both built without a model call:
 
 Reads summary.json, market_report.json, ideas.json, triage.json (or runs triage offline without writing),
 real_check.md, run_manifest.json (fit_check, blinding, provenance), survey.json, feed_test.json, focus_group.json,
-calibration.json, norms_position.json, library.json and scorecard.json. Nothing is written.
+calibration.json, norms_position.json, library.json and scorecard.json, all through one loader (load_run). When
+summary.json has no survey block or no decision, the run index (app/services/run_index, when importable) fills those
+gaps from the raw files; saved files always win. Nothing is written to the run folder (the index keeps its own
+SQLite file under uploads/run_index).
 
 Rules the output keeps: every simulated number carries ``simulated: True`` and a margin (a 95% Wilson half-width in
 points, or the range across seeds), and is worded as a direction, never a forecast. Spend ideas carry
@@ -197,8 +200,66 @@ def load_run(run_dir: str) -> Dict[str, Any]:
             people = [{"country": r.get("country"), "provenance": r.get("provenance")} for r in rows if isinstance(r, dict)]
             files[name] = True
             break
-    return {"dir": os.path.abspath(run_dir), "name": os.path.basename(os.path.abspath(run_dir)), "files": files,
-            "people": people}
+    run = {"dir": os.path.abspath(run_dir), "name": os.path.basename(os.path.abspath(run_dir)), "files": files,
+           "people": people, "index": "not needed", "read": sorted(k for k in files if files.get(k))}
+    _fill_from_index(run)
+    return run
+
+
+def _run_index():
+    """app/services/run_index when it can be imported (the Flask app, the CLI with backend/ on sys.path), else None."""
+    try:
+        from . import run_index  # type: ignore
+        return run_index
+    except ImportError:
+        try:
+            from app.services import run_index  # type: ignore
+            return run_index
+        except Exception:  # noqa: BLE001 - loaded by path without the backend package: read the files only
+            return None
+
+
+def _fill_from_index(run: Dict[str, Any]) -> None:
+    """When summary.json has no survey block (or no decision), fill the gaps from the run index's results summary,
+    which reads the raw files (survey.json, survey_partial.json, profiles, posts). Saved files always win."""
+    f = run["files"]
+    summary = _obj(f.get("summary.json"))
+    mk = _obj(summary.get("marketing"))
+    if mk.get("has_survey") and _obj(summary.get("decision")).get("decision"):
+        return
+    ri = _run_index()
+    if ri is None:
+        run["index"] = "unavailable"
+        return
+    try:
+        from pathlib import Path
+        idx = ri.results_summary(Path(run["dir"]))
+    except Exception:  # noqa: BLE001 - the index is a fallback; the advice still comes from whatever files exist
+        run["index"] = "failed"
+        return
+    run["index"] = "used"
+    summary = dict(summary)
+    overall = _obj(_obj(idx.get("verdicts")).get("overall"))
+    if not mk.get("has_survey") and overall.get("n"):
+        pct = lambda v: _num(_obj(overall.get(v)).get("pct"))  # noqa: E731
+        offer = _obj(idx.get("offer"))
+        people = next((h.get("value") for h in _list(idx.get("headline")) if h.get("key") == "people"), None)
+        mk = {"has_survey": True, "people": people, "answered": overall["n"], "offer": offer.get("offer"),
+              "goal": offer.get("goal"),
+              "overall": {"n": overall["n"], "convert_yes": pct("yes"), "convert_maybe": pct("maybe"), "convert_no": pct("no")},
+              "by_segment": [{"key": r.get("key"), "n": r.get("n"), "convert_yes": _num(_obj(r.get("yes")).get("pct"))}
+                             for r in _list(_obj(idx.get("verdicts")).get("by_segment")) if isinstance(r, dict)],
+              "by_country": [{"key": r.get("key"), "n": r.get("n"), "convert_yes": _num(_obj(r.get("yes")).get("pct"))}
+                             for r in _list(_obj(idx.get("verdicts")).get("by_country")) if isinstance(r, dict)],
+              "objections": [{"label": o.get("label"), "share": o.get("share"), "count": o.get("people")}
+                             for o in _list(idx.get("objections")) if isinstance(o, dict) and o.get("label")],
+              "source": "run index"}
+        summary["marketing"] = mk
+    if not _obj(summary.get("decision")).get("decision") and idx.get("decision"):
+        summary["decision"] = {"decision": idx.get("decision"), "confidence": "low", "derived": True,
+                               "summary": idx.get("decision_basis") or "Derived from the run index."}
+    if summary:
+        f["summary.json"] = summary
 
 
 def _people(run: Dict[str, Any]) -> int:
@@ -700,9 +761,9 @@ def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_ca
         "has_survey": bool(mk.get("has_survey")), "people": _people(run) or None,
         "worked": worked[:5], "didnt": didnt[:6], "best_next": best, "ideas": others,
         "real_check": check, "confidence": conf,
-        "sources": sorted(k for k in f if f.get(k)),
+        "sources": run["read"], "run_index": run["index"],
         "missing": [k for k in ("summary.json", "survey.json", "feed_test.json", "real_check.md", "triage.json",
-                                "ideas.json", "focus_group.json", "calibration.json") if k not in f],
+                                "ideas.json", "focus_group.json", "calibration.json") if k not in run["read"]],
         "model_calls": 0,
     }
     if empty:

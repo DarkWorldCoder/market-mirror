@@ -85,7 +85,8 @@ FIT = {"fit": "caution", "warnings": [{"code": "small_segments", "text": "2 segm
 
 
 @pytest.fixture
-def root(tmp_path):
+def root(tmp_path, monkeypatch):
+    monkeypatch.setenv("MM_RUN_INDEX_DIR", str(tmp_path / "run_index"))
     return str(tmp_path / "mirofish_runs")
 
 
@@ -394,3 +395,35 @@ def test_explain_needs_approval_and_makes_one_call(client, root, monkeypatch):
     monkeypatch.setattr(llm, "LLMClient", FakeLLM)
     r = client.post("/api/advisor/explain", json={"run": "go_run", "approve_spend": True}, headers=H)
     assert r.status_code == 200 and r.get_json()["data"]["explanation"] == "Plain words." and len(calls) == 1
+
+
+def test_the_run_index_fills_a_missing_survey_block_and_saved_files_win(root, monkeypatch):
+    class FakeIndex:
+        calls = []
+
+        @staticmethod
+        def results_summary(path):
+            FakeIndex.calls.append(path.name)
+            return {"decision": "iterate", "decision_basis": "derived",
+                    "headline": [{"key": "people", "value": 40}],
+                    "verdicts": {"overall": {"n": 40, "yes": {"pct": 20.0}, "maybe": {"pct": 50.0}, "no": {"pct": 30.0}},
+                                 "by_segment": [{"key": "Parents", "n": 20, "yes": {"pct": 30.0}},
+                                                {"key": "Students", "n": 20, "yes": {"pct": 10.0}}]},
+                    "objections": [{"label": "Too expensive", "share": 35.0, "people": 14}]}
+    monkeypatch.setattr(A, "_run_index", lambda: FakeIndex)
+    path = os.path.join(root, "raw_only")
+    _write(path, "run_manifest.json", {"title": "Raw", "simulation_id": "sim_raw"})
+    adv = A.advise(root, "raw_only")
+    assert adv["run_index"] == "used" and "summary.json" in adv["missing"]
+    assert {w["area"] for w in adv["worked"]} == {"audience"} and adv["worked"][0]["title"] == "Parents"
+    assert adv["didnt"][-1]["title"] == "Too expensive" and adv["decision"]["decision"] == "iterate"
+    make_run(root, "full", "go", _marketing())
+    assert A.advise(root, "full")["run_index"] == "not needed" and FakeIndex.calls == ["raw_only"]
+
+
+def test_without_the_run_index_the_files_alone_still_advise(root, monkeypatch):
+    monkeypatch.setattr(A, "_run_index", lambda: None)
+    path = os.path.join(root, "people_only")
+    _write(path, "run_manifest.json", {"title": "People", "simulation_id": "sim_p"})
+    adv = A.advise(root, "people_only")
+    assert adv["run_index"] == "unavailable" and adv["best_next"]["id"] == "first_survey"
