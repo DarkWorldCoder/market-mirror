@@ -434,6 +434,20 @@ def _usd(v: Optional[float]) -> str:
     return "unknown" if v is None else f"about ${v:.2f}"
 
 
+def ask_card(card: Dict[str, Any], args: Dict[str, Any], person: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The approval card for asking one person: who is asked (name and segment when the run has them), one person,
+    and the message, in place of the run's whole panel."""
+    agent_id = args.get("agent_id")
+    p = person if isinstance(person, dict) else {}
+    who = {"agent_id": agent_id, "name": str(p.get("name") or "").strip(), "segment": str(p.get("segment") or "").strip()}
+    label = who["name"] or (f"Person {agent_id}" if agent_id is not None else "One person")
+    if who["segment"]:
+        label = f"{label} ({who['segment']})"
+    return {**card, "people": 1, "person": who,
+            "message": f"Ask {label} one question. One model call writes their answer.",
+            "question": str(args.get("message") or "")[:500]}
+
+
 def spend_card(name: str, args: Dict[str, Any], plan: Dict[str, Any], *, elicitation: Optional[Dict[str, Any]] = None,
                fit: Optional[Dict[str, Any]] = None, notes: Optional[List[str]] = None) -> Dict[str, Any]:
     """The approval card. For market_test the options and message come from the MCP server's own elicitation

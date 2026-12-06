@@ -542,3 +542,18 @@ def test_a_finished_focus_group_shows_its_card_with_the_run_it_saved_to():
     card = next(d for e, d in events if e == "artifact")
     assert card["kind"] == "focus_group" and card["run"] == "fitloop_v2"
     assert card["shift"]["mean_post"] == 3.5 and card["themes"] == ["Price", "Trust"] and card["guide"] == ["Is $9 fair?"]
+
+
+def test_the_ask_approval_card_names_the_person_not_the_run_total():
+    """Asking one person showed the run's 3,011 people on the approval card; it names the person and one call."""
+    ex = FakeExecutor()
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", VALID_SPEND["ask_buyers"])])
+    card = run(ask("Ask person 2: would you pay $9?"), ex, adapter)["pending"]
+    assert card["kind"] == "spend" and card["tool"] == "ask_buyers"
+    assert card["people"] == 1 and card["total_calls"] == 1
+    assert card["person"] == {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "India young professionals"}
+    assert card["message"] == "Ask Ishita Deshmukh (India young professionals) one question. One model call writes their answer."
+    assert card["question"] == "Would you pay $9?"
+    # a person the run cannot name still gets a one-person card with the id
+    unknown = T.ask_card({"people": 3011}, {"agent_id": 77, "message": "Hi"}, None)
+    assert unknown["people"] == 1 and unknown["person"]["name"] == "" and unknown["message"].startswith("Ask Person 77 one question.")

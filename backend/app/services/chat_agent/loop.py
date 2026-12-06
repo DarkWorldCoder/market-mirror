@@ -603,7 +603,15 @@ class Turn:
             plan = self.ex.spend_plan(name, args)
         except Exception:  # noqa: BLE001
             plan = T.plan_from({}, None, getattr(self.ex, "usd_per_call", 0.005))
-        return {"pause": T.spend_card(name, args, plan, elicitation=elicitation, fit=fit, notes=cls["notes"]), "call": call}
+        card = T.spend_card(name, args, plan, elicitation=elicitation, fit=fit, notes=cls["notes"])
+        if name == "ask_buyers" and args.get("action") == "ask":
+            # one person answers: the card names them instead of the run's whole panel
+            try:
+                found = self.ex.person_of(args.get("simulation_id"), args.get("agent_id"))
+            except Exception:  # noqa: BLE001 - the card still shows the id and the one call
+                found = None
+            card = T.ask_card(card, args, found)
+        return {"pause": card, "call": call}
 
     def execute(self, call, cost) -> Dict[str, Any]:
         name, args = call["name"], call["arguments"]
