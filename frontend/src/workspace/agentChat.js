@@ -151,6 +151,11 @@ export function markAnswered(state, pendingId, label) {
 
 const SIMULATED = new Set(['market_test', 'run_test', 'study', 'pitch', 'email_test', 'website_test', 'results', 'compare_runs', 'ask_buyers', 'open_view', 'predict', 'ideas', 'quickstart', 'design_audience'])
 
+/** The Settings tab an agent action opens: open_spending -> Spending, anything else -> Models. */
+export function settingsTabForAction(id) {
+  return id === 'open_spending' ? 'spending' : 'models'
+}
+
 /** Cards derived from simulated buyers carry a Simulated badge: decided by the tool, never by the model's words. */
 export function isSimulated(tool, flag) {
   return typeof flag === 'boolean' ? flag || SIMULATED.has(tool) : SIMULATED.has(tool)
