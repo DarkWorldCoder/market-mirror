@@ -2793,6 +2793,44 @@ def cmd_triage(c: Optional[Client], a) -> Any:
             "total": p["total"], "days": p["days"], "baseline": p["baseline"],
             "baseline_is_simulated": p["baseline_is_simulated"], "warnings": t["warnings"]}
 
+
+def _advisor_module():
+    """backend/app/services/advisor.py by path (stdlib; no Flask needed)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "services", "advisor.py")
+    spec = importlib.util.spec_from_file_location("mm_cli_advisor", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_advise(c: Optional[Client], a) -> Any:
+    """The advice card from saved files: what worked, what did not, the best next step, other ideas, what to check
+    with real people and how far to trust it. Offline and free; --explain adds one model call through the backend."""
+    adv = _advisor_module()
+    runs = a.runs or "mirofish_runs"
+    run = None
+    if a.run_dir:
+        if not os.path.isdir(a.run_dir):
+            raise CLIError(f"advise: no run folder at {a.run_dir}")
+        runs = os.path.dirname(os.path.abspath(a.run_dir))
+        run = os.path.basename(os.path.abspath(a.run_dir))
+    try:
+        out = adv.advise(runs, run, scope=a.scope)
+    except ValueError as e:
+        raise CLIError(str(e))
+    if a.explain:
+        if not a.approve_spend:
+            raise CLIError("advise --explain makes one model call; add --approve-spend to allow it")
+        cl = c or Client(a.base_url, lang=a.lang or "en")
+        res = cl.data("POST", "/api/advisor/explain", json={"run": run, "scope": a.scope, "approve_spend": True}, timeout=180)
+        out["explanation"] = res.get("explanation")
+        out["model_calls"] = res.get("model_calls", 1)
+    best = out.get("best_next") or {}
+    log(f"advise: {out['kind']}; best next step: {best.get('title') or 'none'} ({best.get('cost_label') or '-'}); "
+        f"{len(out.get('ideas') or [])} other ideas")
+    return out
+
 def cmd_questionnaire(c: Client, a) -> Any:
     out_dir = a.run_dir or os.path.join("mirofish_runs", a.simulation)
     raw = read_text_arg(a.questions) or ""
@@ -4272,6 +4310,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--source", choices=["auto", "split", "feed", "experiment"], default="auto")
     s.add_argument("--out", help="triage JSON path (default <run-dir>/triage.json; Markdown next to it)")
 
+    s = sub.add_parser("advise", help="advice from saved files: what worked, what did not, the best next step, other "
+                                      "ideas with their cost, what to check with real people and how far to trust it "
+                                      "(offline, no model call; --explain adds one)")
+    s.add_argument("--run-dir", help="one run (default: the newest run, or every run with --scope workspace)")
+    s.add_argument("--runs", help="the runs folder (default mirofish_runs)")
+    s.add_argument("--scope", choices=["auto", "run", "workspace"], default="auto",
+                   help="run: one run; workspace: what keeps winning or losing across every run")
+    s.add_argument("--explain", action="store_true", help="also explain it in plain words (one model call, via the backend)")
+    s.add_argument("--approve-spend", action="store_true", help="allow the one model call --explain makes")
+
     s = sub.add_parser("questionnaire", help="your own questions (scale, nps, choice, multi, open) answered by the "
                                              "saved personas, with option order shuffled per person")
     s.add_argument("--simulation", required=True)
@@ -4789,7 +4837,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "index": cmd_index, "query": cmd_query, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "advise": cmd_advise, "library": cmd_library, "index": cmd_index, "query": cmd_query, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4806,7 +4854,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics", "index", "query") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "advise", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics", "index", "query") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

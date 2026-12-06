@@ -49,7 +49,8 @@
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
           <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
           <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
-          <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
+          <AdviceCard v-if="m.advice" :run="m.advice.run || ''" :scope="m.advice.scope || 'auto'" :busy="busy" @act="(i) => adviceAct(i, m.advice.run)" /><!-- [advisor] -->
+          <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length && !m.agent?.chips?.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
           </div>
@@ -186,6 +187,8 @@ import LibraryComposer from './LibraryComposer.vue'
 import MarkdownText from './MarkdownText.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import AgentTurn from './agent/AgentTurn.vue' // [agent-chat]
+import AdviceCard from './advisor/AdviceCard.vue' // [advisor]
+import { adviceRequest, chipRunAction } from '../../workspace/advisor.js' // [advisor]
 import { agentBody, agentChatEnabled, agentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
 import AutopilotToggle from './AutopilotToggle.vue' // [autopilot]
 import AutopilotPlanCard from './agent/AutopilotPlanCard.vue' // [autopilot]
@@ -446,7 +449,7 @@ async function openModelPicker() { await loadModels(); await nextTick(); if (mod
 function pickFeature(feature) {
   const slash = splitSlash(draft.value)
   const typed = slash && (feature.command === slash.command || feature.aliases?.some(alias => `/${alias}` === slash.command))
-  selectFeature(feature, typed && feature.view ? slash.rest : '')
+  selectFeature(feature, typed && (feature.view || feature.action === 'advise') ? slash.rest : '') // [advisor] /advise keeps its words too
 }
 function selectFeature(feature, rest = '') {
   setDraft(''); skillsDismissed.value = true
@@ -458,6 +461,7 @@ function selectFeature(feature, rest = '') {
   else if (feature.action === 'analyze') openWebPreview()
   else if (feature.action === 'experiment') startExperiment()
   else if (feature.action === 'runs') send('Show my saved runs and reports.')
+  else if (feature.action === 'advise') showAdvice(rest) // [advisor]
   else setDraft(feature.prompt)
 }
 // The full Settings or Connections panel, from a view card's link (their internals stay on their own pages).
@@ -722,6 +726,7 @@ async function send(text, options = {}) {
   const slash = splitSlash(text)
   const named = (command) => featureCatalog.find(item => item.command === command || item.aliases?.some(alias => `/${alias}` === command))
   // "/people kenya": a view with filters; other commands only match on their own
+  if (slash && named(slash.command)?.action === 'advise') { selectFeature(named(slash.command), slash.rest); return } // [advisor]
   const viewFeature = slash?.rest && named(slash.command)?.view ? named(slash.command) : null
   if (viewFeature) { selectFeature(viewFeature, slash.rest); return }
   const feature = named(text)
@@ -893,6 +898,19 @@ async function sendToAutopilot(ownTicket, runName) { // [autopilot]
 }
 function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
+// [advisor] begin: /advise shows the advice card from saved files (no model call); its buttons fill the box or go to
+// the chat agent through runCardAction, which asks for approval before anything spends
+async function showAdvice(rest = '') {
+  if (busy.value) return
+  if (!conversationId.value) { conversationId.value = uid(); await router.replace({ path: route.path, query: { chat: conversationId.value, ...(activeProject.value ? { project: activeProject.value.id } : {}) } }) }
+  const pick = adviceRequest(rest, { runs: props.runs, run: selectedRun.value })
+  const title = pick.run ? (props.runs.find((r) => r.name === pick.run)?.title || pick.run) : ''
+  messages.value.push({ id: uid(), role: 'user', content: rest ? `/advise ${rest}` : '/advise' })
+  messages.value.push({ id: uid(), role: 'assistant', content: pick.scope === 'workspace' ? 'What keeps working across your runs, and what to try next.' : `What worked in **${title}** and what to do next.`, advice: pick })
+  persist(); scrollBottom()
+}
+function adviceAct(item, run) { const a = chipRunAction(item, run); if (a) runCardAction(a) }
+// [advisor] end
 function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return

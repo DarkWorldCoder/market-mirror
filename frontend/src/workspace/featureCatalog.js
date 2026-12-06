@@ -31,6 +31,8 @@ export const featureCatalog = reactive([
   view('connectors', 'Connector status', 'Which connectors and models are set up. Manage them on the full page.', 'connectors', ['connector-status']),
   view('settings', 'Settings summary', 'Model, memory and spending limit at a glance. Change them in Settings.', 'settings_summary', ['settings-summary', 'model-settings']),
   view('spend', 'Model spend', 'What model calls cost so far, the spending limit and the run caps.', 'spend', ['spend-cap', 'cost', 'budget']),
+  // [advisor] free: the advice card from saved files; "/advise all" for what works across every run
+  feature('advise', 'What worked and what next', 'Workspace', 'What worked, what didn’t, the best next step and other ideas, from your saved runs. Add “all” for every run.', '', { action: 'advise', mode: 'read-only', cost: 'free', aliases: ['advice', 'next-step', 'what-next', 'learned'] }),
   feature('new-experiment', 'New experiment', 'Workspace', 'Set up a marketing experiment in this chat. Nothing spends until you approve it.', '', { action: 'experiment', mode: 'configuration', aliases: ['experiment'] }),
   feature('analyze', 'Analyze a website', 'Workspace', 'Capture a page and analyze it with your chosen model or team.', '', { action: 'analyze', mode: 'model', aliases: ['browser', 'web-analysis'] }),
   feature('project', 'Create a project', 'Workspace', 'Turn a brief into a saved project.', 'Help me create a project. Ask for its name, product, audience, and decision.', { action: 'project', mode: 'configuration', aliases: ['upload', 'understand'] }),

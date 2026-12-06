@@ -33,6 +33,11 @@ OUTCOME_COLS = {"converted", "purchased", "bought", "y", "outcome", "churned", "
 ANSWER_COLS = {"segment", "country", "gender", "age"}
 MEDIA = re.compile(r"\.(png|jpe?g|webp|gif|mp4|mov|webm|m4v)$", re.I)
 TRANSCRIPT = re.compile(r"\.(vtt|srt|txt)$", re.I)
+ADVISE = re.compile(r"(^|\s)/advise\b|\bwhat (?:should (?:i|we) (?:do|test|try) next|(?:did|didn't|did not) work|worked|works for us|"
+                    r"have we learned|did we learn)\b|\bnext steps?\b|\b(?:any|more|other|test) ideas\b|\bwhat to do next\b",
+                    re.I)
+ACROSS = re.compile(r"\b(?:what (?:works|worked) for us|we learned|have we learned|across (?:all |my |our )?(?:runs|tests)|all (?:my |our )?runs|"
+                    r"keeps? (?:winning|losing)|track record)\b|/advise\s+(?:all|workspace)", re.I)
 LAUNCH = re.compile(r"\b(before (?:we |the |our |i )?launch|pre-?launch|ahead of (?:the )?launch|launching (?:next|this) (?:week|month))\b", re.I)
 
 
@@ -111,6 +116,12 @@ def plan(files: List[Dict[str, Any]], message: str, run: Optional[str], latest_r
             notes.append(f"Uploaded {f['name']} is saved at {path}")
     for url in re.findall(r"\S+\.(?:png|jpe?g|webp|gif|mp4|mov|webm)\b", message or "", re.I)[:4]:
         offers.append(f"Check {os.path.basename(url)} before any buyer sees it")
+    if ADVISE.search(message or "") or ACROSS.search(message or ""):           # [advisor] free, saved files only
+        across = bool(ACROSS.search(message or ""))
+        target = None if across else (run or latest_run)
+        auto.append({"tool": "advise", "args": {"scope": "workspace"} if across or not target else {"run": target, "scope": "run"},
+                     "reason": "Reading what worked across your runs and what to do next." if across or not target else
+                               f"Reading what worked in {target} and what to do next."})
     if LAUNCH.search(message or "") and (run or latest_run):
         offers.append(f"Lock a forecast for {run or latest_run} before launch")
         notes.append("The user mentions a launch: offer `cli` with args [\"forecast\", \"lock\", \"--run-dir\", "
