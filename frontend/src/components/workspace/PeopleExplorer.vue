@@ -1,9 +1,9 @@
 <template>
   <section class="pe" :class="{ 'pe-compact': compact }" :aria-labelledby="`${uid}-title`">
     <header ref="head" class="pe-head">
-      <div>
+      <div class="pe-title-row">
         <h3 :id="`${uid}-title`">People in this run</h3>
-        <p class="pe-note">Every invented person in the run, read from the saved files. Browsing is free: no model calls.</p>
+        <InfoHint :theme="theme" label="About these people">Every invented person in the run, read from the saved files. Each answer was written by an AI model playing them, so read the numbers as directions, not measurements. Browsing is free: no model calls.</InfoHint>
       </div>
       <button v-if="rows.length" type="button" class="pe-btn" :disabled="!filtered.length" @click="downloadCsv">
         <Download :size="15" aria-hidden="true" />Download CSV<span class="sr-only"> of the {{ filtered.length }} people shown, simulated</span>
@@ -49,7 +49,7 @@
       </div>
 
       <section v-if="filtered.length" class="pe-summary" :aria-label="`Summary of the ${filtered.length} people shown, simulated`">
-        <p class="pe-summary-head">For the people shown <span class="pe-sim">Simulated</span></p>
+        <p class="pe-summary-head">For the people shown</p>
         <dl>
           <div><dt>People shown</dt><dd><b>{{ fmt(summary.people) }}</b></dd></div>
           <div>
@@ -83,7 +83,7 @@
                 <span v-if="r.occupation" class="pe-occ" :title="r.occupation">{{ r.occupation }}</span>
               </span>
             </span>
-            <span class="pe-verdict" :class="r.verdict">{{ VERDICT_LABEL[r.verdict] }}<small>simulated</small></span>
+            <span class="pe-verdict" :class="r.verdict">{{ VERDICT_LABEL[r.verdict] }}</span>
             <span v-if="r.why" :id="`${uid}-why-${r.id}`" class="pe-why"><span class="pe-why-src">{{ r.whySource }}:</span> {{ r.why }}</span>
             <span v-else :id="`${uid}-why-${r.id}`" class="pe-why pe-muted">No answer saved.</span>
           </button>
@@ -94,7 +94,6 @@
         </li>
       </ul>
       <WorkspacePager v-if="filtered.length > pageSize" v-model:page="page" :size="pageSize" :total="filtered.length" label="people" />
-      <p class="pe-note pe-foot"><ShieldCheck :size="13" aria-hidden="true" />Invented people. Every answer was written by an AI model playing them, so read the numbers as directions, not measurements.</p>
 
       <div v-if="picked.length" class="pe-compare-bar" role="region" aria-label="People picked to compare">
         <span><b>{{ picked.length }}</b> of {{ MAX_COMPARE }} picked</span>
@@ -122,8 +121,8 @@
               <input type="checkbox" :checked="picked.includes(current.id)" :disabled="!picked.includes(current.id) && picked.length >= MAX_COMPARE" @change="pick(current.id)" />
               <span>Add to comparison</span>
             </label>
+            <InfoHint :theme="theme" label="What asking costs">{{ askNote }}</InfoHint>
           </div>
-          <p class="pe-note">{{ askNote }}</p>
         </div>
       </DialogContent>
     </Dialog>
@@ -160,7 +159,6 @@
               </tr>
             </tbody>
           </table>
-          <p class="pe-note">{{ askNote }}</p>
         </div>
       </DialogContent>
     </Dialog>
@@ -172,7 +170,7 @@
 // sheet with the plain-language card, a side-by-side comparison of up to three people and a CSV of the filtered list.
 // Everything comes from saved files; "Ask this person" hands over to the existing person chat, which asks first.
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { Download, GitCompare, MessageCircle, Search, ShieldCheck, SlidersHorizontal, X } from 'lucide-vue-next'
+import { Download, GitCompare, MessageCircle, Search, SlidersHorizontal, X } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import WorkspacePager from './WorkspacePager.vue'
@@ -180,6 +178,7 @@ import AudiencePersonCard from './AudiencePersonCard.vue'
 import { api } from '../../workspace/api.js'
 import { segmentPalette } from '../../workspace/geoPlace.js'
 import { feedEdges } from '../../workspace/runActivity.js'
+import InfoHint from './InfoHint.vue'
 import {
   FACETS, MAX_COMPARE, SORTS, VERDICT_LABEL, activeFilterCount, buildPeople, compareRows, csvFileName, decisionCard, emptyFilters,
   facetOptions, filterPeople, peopleCsv, peopleSummary, seedFilters, sortPeople, toggleCompare, toggleValue
@@ -343,7 +342,7 @@ watch(() => props.name, (now, before) => {
 .pe-primary { background: var(--text); color: var(--panel); border-color: var(--text); }
 .pe-primary:hover:not(:disabled) { background: var(--text); opacity: .9; }
 .pe-primary svg { color: inherit; }
-.pe-badge { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-2); color: var(--accent); font-size: 11px; font-weight: 650; text-align: center; }
+.pe-badge { min-width: 18px; padding: 0 5px; border-radius: 999px; background: var(--accent-2); color: var(--accent); font-size: var(--text-caption); font-weight: 650; text-align: center; }
 .pe-link { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: none; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer; text-underline-offset: 3px; }
 .pe-link:hover { text-decoration: underline; }
 .pe-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
@@ -356,24 +355,24 @@ watch(() => props.name, (now, before) => {
 .pe-filters { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px 18px; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
 .pe-facet { margin: 0; padding: 0; border: 0; min-width: 0; }
 .pe-facet-wide { grid-column: 1 / -1; }
-.pe-facet legend { padding: 0; margin-bottom: 6px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.pe-facet legend { padding: 0; margin-bottom: 6px; font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
 .pe-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .pe-chips button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; padding: 4px 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
 .pe-chips button:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
 .pe-chips button[aria-pressed='true'] { border-color: color-mix(in srgb, var(--accent) 60%, var(--line)); background: var(--accent-2); font-weight: 550; }
-.pe-chip-n { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pe-chip-n { font-size: var(--text-caption); color: var(--muted); font-variant-numeric: tabular-nums; }
 .pe-count { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
 .pe-count p { margin: 0; font-size: 12.5px; color: var(--muted); }
 .pe-count b { color: var(--text); font-variant-numeric: tabular-nums; }
 .pe-summary { position: relative; margin-top: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
-.pe-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: 11px; font-weight: 600; color: var(--muted); }
-.pe-sim { font-weight: 500; font-size: 11px; color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
+.pe-summary-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 8px; font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
+.pe-sim { font-weight: 500; font-size: var(--text-caption); color: var(--warm); border: 1px solid color-mix(in srgb, var(--warm) 45%, var(--line)); border-radius: 999px; padding: 0 7px; }
 .pe-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 16px; margin: 0; }
 .pe-summary dl > div { min-width: 0; }
-.pe-summary dt { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
+.pe-summary dt { font-size: var(--text-caption); color: var(--muted); margin-bottom: 2px; }
 .pe-summary dd { margin: 0; display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .pe-summary dd b { font-size: 14px; font-weight: 650; font-variant-numeric: tabular-nums; }
-.pe-summary dd small { font-size: 11.5px; color: var(--muted); }
+.pe-summary dd small { font-size: var(--text-caption); color: var(--muted); }
 .pe-job-line { font-size: 12.5px; line-height: 1.45; }
 .pe-job-line small { color: var(--muted); font-variant-numeric: tabular-nums; }
 .pe-grid { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
@@ -382,7 +381,6 @@ watch(() => props.name, (now, before) => {
 .pe-card:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); box-shadow: 0 2px 10px rgb(40 40 70 / 6%); }
 .pe-card.picked { border-color: color-mix(in srgb, var(--accent) 65%, var(--line)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent); }
 .pe-open { display: flex; flex: 1; flex-direction: column; gap: 9px; width: 100%; padding: 13px 13px 8px; border: 0; border-radius: 13px 13px 0 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; min-width: 0; }
-.pe-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .pe-top { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
 .pe-avatar { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; color: #fff; font-size: 13px; font-weight: 650; letter-spacing: .3px; }
 .pe-who { display: grid; gap: 1px; min-width: 0; }
@@ -390,8 +388,8 @@ watch(() => props.name, (now, before) => {
 .pe-meta { font-size: 12px; line-height: 1.4; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pe-occ { font-size: 12px; line-height: 1.4; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .pe-occ { color: var(--text); }
-.pe-verdict { align-self: flex-start; display: inline-flex; align-items: baseline; gap: 5px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.7; }
-.pe-verdict small { font-size: 11px; font-weight: 500; color: var(--muted); }
+.pe-verdict { align-self: flex-start; display: inline-flex; align-items: baseline; gap: 5px; padding: 1px 9px; border: 1px solid var(--line); border-radius: 999px; font-size: var(--text-caption); font-weight: 600; line-height: 1.7; }
+.pe-verdict small { font-size: var(--text-caption); font-weight: 500; color: var(--muted); }
 .pe-verdict.yes, .pe-v-yes[aria-pressed='true'] { color: var(--yes); border-color: color-mix(in srgb, var(--yes) 45%, var(--line)); }
 .pe-verdict.maybe, .pe-v-maybe[aria-pressed='true'] { color: var(--maybe); border-color: color-mix(in srgb, var(--maybe) 50%, var(--line)); }
 .pe-verdict.no, .pe-v-no[aria-pressed='true'] { color: var(--no); border-color: color-mix(in srgb, var(--no) 45%, var(--line)); }
@@ -403,7 +401,7 @@ watch(() => props.name, (now, before) => {
 .pe-pick input { width: 18px; height: 18px; accent-color: var(--accent); cursor: pointer; }
 .pe-pick input:disabled + span { opacity: .55; }
 .pe-pick:has(input:disabled) { cursor: not-allowed; }
-.pe-foot { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; font-size: 11.5px; }
+.pe-foot { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; font-size: var(--text-caption); }
 .pe-compare-bar { position: sticky; bottom: 8px; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 13px; background: var(--panel); box-shadow: 0 6px 24px rgb(30 30 60 / 14%); font-size: 12.5px; }
 .pe-compare-names { flex: 1 1 160px; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pe-sheet-body { min-width: 0; }
@@ -411,7 +409,7 @@ watch(() => props.name, (now, before) => {
 .pe-bde { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); }
 .pe-bde h5 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .pe-bde dl { display: grid; gap: 6px; margin: 0; }
-.pe-bde dt { font-size: 11px; color: var(--muted); }
+.pe-bde dt { font-size: var(--text-caption); color: var(--muted); }
 .pe-bde dd { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .pe-sheet-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
 .pe-sheet-actions .pe-pick { padding: 0; }
@@ -424,10 +422,10 @@ watch(() => props.name, (now, before) => {
 .pe-cmp th, .pe-cmp td { padding: 9px 10px; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
 .pe-cmp thead th { border-top: 0; position: sticky; top: 0; background: var(--panel); z-index: 1; }
 .pe-cmp-corner { width: 150px; }
-.pe-cmp tbody th { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.pe-cmp tbody th { font-size: var(--text-caption); font-weight: 600; color: var(--muted); }
 .pe-cmp-person { display: flex; gap: 8px; align-items: center; min-width: 0; }
 .pe-cmp-person b { display: block; font-size: 13px; font-weight: 600; }
-.pe-cmp-person small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.pe-cmp-person small { display: block; font-size: var(--text-caption); font-weight: 400; color: var(--muted); }
 .pe-cmp-person .pe-avatar { flex-basis: 32px; width: 32px; height: 32px; font-size: 12px; border-radius: 9px; }
 .pe-cmp-actions { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; }
 .pe-cmp-actions .pe-link { min-height: 30px; font-size: 12px; }
@@ -443,7 +441,7 @@ watch(() => props.name, (now, before) => {
   .pe-cmp-corner { display: none !important; }
   .pe-cmp tbody th { grid-column: 1 / -1; padding-bottom: 4px; }
   .pe-cmp-person { flex-direction: column; align-items: flex-start; gap: 4px; }
-  .pe-cmp-who { display: block; font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pe-cmp-who { display: block; font-size: var(--text-caption); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 @media (max-width: 600px) {
@@ -459,4 +457,6 @@ watch(() => props.name, (now, before) => {
   .pe-pick { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { .pe-card { transition: none; } }
+.pe-title-row { display: flex; align-items: center; gap: 6px; }
+.pe-open:focus-visible { outline-offset: -2px; }
 </style>

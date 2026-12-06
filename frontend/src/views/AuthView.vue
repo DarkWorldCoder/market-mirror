@@ -2,6 +2,8 @@
   <!-- Layout from the shadcn-vue login block (centered card on a muted page), with the team-invite accept block's banner.
        The column is anchored near the top, so a message under a field grows the card downward instead of moving it. -->
   <main class="mm-auth text-foreground flex min-h-svh flex-col items-center px-4 pb-10 md:px-10" :data-theme="theme">
+    <!-- faint dots and a few meteors behind the card; still under reduced motion, hidden from assistive tech -->
+    <div class="mm-auth-decor" aria-hidden="true"><DotPattern :gap="22" /><Meteors :count="8" /></div>
     <div class="mm-auth-column flex w-full max-w-sm flex-col gap-6">
       <a href="/" class="text-foreground flex items-center gap-2 self-center text-sm font-medium no-underline"><MarketMirrorLogo :size="24" />MarketMirror</a>
 
@@ -74,8 +76,6 @@
           </div>
         </CardContent>
       </Card>
-
-      <p class="text-muted-foreground text-center text-xs text-balance">MarketMirror tests ideas on simulated buyers. Its results are simulated directions, not measurements of real people.</p>
     </div>
   </main>
 </template>
@@ -85,6 +85,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRoute, useRouter } from 'vue-router'
 import { CircleAlert, LoaderCircle } from 'lucide-vue-next'
 import MarketMirrorLogo from '../components/MarketMirrorLogo.vue'
+import { DotPattern, Meteors } from '../components/fx'
 import { Avatar } from '../components/ui/avatar'
 import { Badge } from '../components/ui/badge'
 import { Button } from '../components/ui/button'
@@ -199,24 +200,25 @@ async function submit() {
 </script>
 
 <style>
-/* This page sits outside the workspace shell and its stylesheets, so it carries the shell's colour tokens itself.
-   The values match .ws in assets/workspace-theme.css (gold accent on lavender); move them to design-system.css
-   when the shared tokens land there. The reset lives in the base layer so the shadcn utility classes still win. */
-.mm-auth{--bg:#eef0fb;--panel:#fff;--panel-2:#f4f5fb;--line:#dfe2ef;--text:#242536;--muted:#626579;--accent:#70530d;--accent-2:#fbf2cc;--no:#a94f58;--primary-foreground:#fff;font-family:'Geist',ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;color:var(--text);background:radial-gradient(ellipse at 0% 0%,#dfe7ff 0%,transparent 48%),radial-gradient(ellipse at 100% 0%,#f2e6f7 0%,transparent 44%),radial-gradient(ellipse at 100% 100%,#e3f4ec 0%,transparent 47%),#f3f3fc}
-.mm-auth[data-theme='dark']{--bg:#202335;--panel:#292d42;--panel-2:#30354e;--line:#43465f;--text:#f1eff8;--muted:#b9b9cf;--accent:#f1d77a;--accent-2:#4c432e;--no:#edabb4;--primary-foreground:#2c2940;background:radial-gradient(ellipse at 0% 0%,#303652,transparent 60%),radial-gradient(ellipse at 100% 100%,#29413d,transparent 56%),#212438}
+/* This page sits outside the workspace shell. Its colour tokens come from design-system.css (.mm-auth, light and
+   dark); only the page background lives here. The reset lives in the base layer so the shadcn utility classes
+   still win. */
+.mm-auth{font-family:'Geist',ui-sans-serif,system-ui,sans-serif;-webkit-font-smoothing:antialiased;color:var(--text);background:radial-gradient(ellipse at 0% 0%,#dfe7ff 0%,transparent 48%),radial-gradient(ellipse at 100% 0%,#f2e6f7 0%,transparent 44%),radial-gradient(ellipse at 100% 100%,#e3f4ec 0%,transparent 47%),#f3f3fc}
+.mm-auth[data-theme='dark']{background:radial-gradient(ellipse at 0% 0%,#303652,transparent 60%),radial-gradient(ellipse at 100% 100%,#29413d,transparent 56%),#212438}
 @layer base{.mm-auth *,.mm-auth *::before,.mm-auth *::after{border-color:var(--line)}.mm-auth button,.mm-auth input{appearance:none;background-color:transparent;border:0 solid var(--line);font:inherit;color:inherit;margin:0}.mm-auth button{cursor:pointer}.mm-auth h1,.mm-auth h3,.mm-auth p{margin:0}}
 /* The card's top edge stays put: roughly centred on a tall screen, near the top on a short one. */
 .mm-auth-column{padding-top:max(24px,calc(50svh - 300px))}
+.mm-auth{position:relative;isolation:isolate}.mm-auth-decor{position:absolute;inset:0;z-index:0;overflow:hidden;pointer-events:none}.mm-auth-column{position:relative;z-index:1}
 .mm-auth [data-slot='card']{border-color:var(--line);box-shadow:0 2px 5px rgb(57 54 100 / 3%),0 14px 45px rgb(74 72 122 / 6%)}
 .mm-auth [data-slot='input']{height:40px;background:var(--panel)}
 .mm-auth [data-slot='input'][aria-invalid='true']{border-color:var(--no)}
-.mm-auth [data-slot='input']:focus-visible{border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 30%,transparent)}
+.mm-auth [data-slot='input']:focus-visible{border-color:var(--ring)}
 .mm-auth [data-slot='button']{height:40px}
 .mm-auth-alert{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--no) 40%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--no) 8%,var(--panel));color:var(--text);font-size:13px;line-height:1.5}
 .mm-auth-alert svg{margin-top:2px;color:var(--no)}
 .mm-auth-field-error{color:var(--no);font-size:12px;line-height:1.5}
 .mm-auth-link{display:inline;min-height:24px;padding:0;text-decoration:underline;text-underline-offset:4px;color:var(--text)}
 .mm-auth-link:hover{color:var(--accent)}
-.mm-auth a:focus-visible,.mm-auth-link:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.mm-auth a:focus-visible,.mm-auth-link:focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:4px}
 @media (pointer:coarse){.mm-auth [data-slot='button'],.mm-auth [data-slot='input']{height:44px}}
 </style>

@@ -61,9 +61,9 @@
         <div v-if="syncStatus" class="ws-side-alert ws-sync" :role="chatSyncState === 'offline' ? 'alert' : 'status'"><CircleAlert v-if="chatSyncState === 'offline' || chatSyncState === 'read-only'" :size="14" aria-hidden="true" /><span>{{ syncStatus }}</span><button v-if="chatSyncState === 'offline'" class="ws-retry" @click="retryChatSync">Retry</button></div>
         <p v-if="signedIn && !canEdit" class="ws-side-empty">You can view this workspace. Ask an owner for edit access.</p>
         <button v-if="spendMeter && !signedIn" class="ws-spend-meter" @click="openSettings"><Wallet class="ico" /><span>Estimated spend {{ spendMeter }}<template v-if="spend.limit"> of {{ money(spend.limit) }}</template></span></button>
-        <DropdownMenuRoot v-model:open="accountMenuOpen" :modal="false">
+        <DropdownMenu v-model:open="accountMenuOpen" :modal="false">
           <DropdownMenuTrigger as-child><button class="ws-account-trigger" data-account-menu :aria-label="`Workspace menu: ${accountLabel}`"><UsersRound class="ico" /><span class="ws-foot-workspace">{{ accountLabel }}<small v-if="accountDetail">{{ accountDetail }}</small></span><ChevronsUpDown :size="14" class="ws-account-chevron" aria-hidden="true" /></button></DropdownMenuTrigger>
-          <DropdownMenuPortal>
+          
             <DropdownMenuContent class="ws-overlay ws-menu" :data-theme="theme" side="top" align="start" :side-offset="6" :collision-padding="12">
               <template v-if="cloudAccount">
                 <DropdownMenuItem class="ws-menu-item" @select="goTo('/team')"><UsersRound :size="15" aria-hidden="true" />Team and workspaces</DropdownMenuItem>
@@ -77,8 +77,8 @@
               <DropdownMenuItem class="ws-menu-item" @select="toggleTheme"><component :is="theme === 'dark' ? Sun : Moon" :size="15" aria-hidden="true" />{{ theme === 'dark' ? 'Light appearance' : 'Dark appearance' }}</DropdownMenuItem>
               <p v-if="signedIn" class="ws-menu-note">Engine settings belong to the computer running MarketMirror. Ask whoever set it up.</p>
             </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenuRoot>
+          
+        </DropdownMenu>
       </div>
     </nav>
 
@@ -101,7 +101,7 @@
 
         <ChatWorkspace v-else-if="view === 'chat'" :runs="runs" :provider="provider" :theme="theme" />
         <ConnectionsPage v-else-if="view === 'connectors'" :runs="runs" :theme="theme" />
-        <CompareRuns v-else-if="view === 'compare'" :runs="runs" :theme="theme" />
+        <CompareRuns v-else-if="view === 'compare'" :runs="runs" :list-loading="!loaded" :list-error="error" :theme="theme" @refresh="refresh" />
         <TeamPanel v-else-if="view === 'team'" />
         <GuidedSetup v-else-if="view === 'start'" in-shell @settings="openSettings" />
 
@@ -114,7 +114,7 @@
           <div class="ws-project-empty" v-if="projectsError" role="alert"><FolderOpen :size="30" /><h2>Projects could not load</h2><p>Check the connection and try again. Nothing was deleted.</p><button class="ws-project-create" @click="loadProjects">Retry</button></div>
           <LoadingSkeleton v-else-if="!projectsLoaded" variant="cards" :lines="2" label="Loading projects" />
           <p v-if="!projectsError && search.trim()" class="ws-note ws-filter-note" role="status">Filtered by sidebar search: “{{ search.trim() }}” <button class="ws-retry" @click="search = ''">Clear</button></p>
-          <div v-if="!projectsError && filteredProjects.length" class="ws-cards"><div v-for="p in filteredProjects" :key="p.id" class="ws-project-card-wrap"><RouterLink class="ws-card ws-project-card" :to="{path:'/',query:{project:p.id}}" :title="p.description ? `${p.name}: ${p.description}` : p.name"><FolderOpen :size="23" aria-hidden="true" /><b class="ws-clamp-2">{{ p.name }}</b><span class="ws-clamp-3">{{ p.description || 'Open this project to continue your work.' }}</span></RouterLink><DropdownMenuRoot v-if="canEdit" :modal="false"><DropdownMenuTrigger as-child><button class="ws-project-archive" :aria-label="`Actions for ${p.name}`" title="Project actions"><MoreHorizontal :size="16" /></button></DropdownMenuTrigger><DropdownMenuPortal><DropdownMenuContent class="ws-overlay ws-menu" :data-theme="theme" align="end" :side-offset="4" :collision-padding="12"><DropdownMenuItem class="ws-menu-item" @select="goTo({path:'/',query:{project:p.id}})"><FolderOpen :size="15" aria-hidden="true" />Open project</DropdownMenuItem><DropdownMenuSeparator class="ws-menu-separator" /><DropdownMenuItem class="ws-menu-item ws-menu-danger" @select="archiveProject(p)"><Archive :size="15" aria-hidden="true" />Archive project</DropdownMenuItem></DropdownMenuContent></DropdownMenuPortal></DropdownMenuRoot></div></div>
+          <div v-if="!projectsError && filteredProjects.length" class="ws-cards"><div v-for="p in filteredProjects" :key="p.id" class="ws-project-card-wrap"><RouterLink class="ws-card ws-project-card" :to="{path:'/',query:{project:p.id}}" :title="p.description ? `${p.name}: ${p.description}` : p.name"><FolderOpen :size="23" aria-hidden="true" /><b class="ws-clamp-2">{{ p.name }}</b><span class="ws-clamp-3">{{ p.description || 'Open this project to continue your work.' }}</span></RouterLink><DropdownMenu v-if="canEdit" :modal="false"><DropdownMenuTrigger as-child><button class="ws-project-archive" :aria-label="`Actions for ${p.name}`" title="Project actions"><MoreHorizontal :size="16" /></button></DropdownMenuTrigger><DropdownMenuContent class="ws-overlay ws-menu" :data-theme="theme" align="end" :side-offset="4" :collision-padding="12"><DropdownMenuItem class="ws-menu-item" @select="goTo({path:'/',query:{project:p.id}})"><FolderOpen :size="15" aria-hidden="true" />Open project</DropdownMenuItem><DropdownMenuSeparator class="ws-menu-separator" /><DropdownMenuItem class="ws-menu-item ws-menu-danger" @select="archiveProject(p)"><Archive :size="15" aria-hidden="true" />Archive project</DropdownMenuItem></DropdownMenuContent></DropdownMenu></div></div>
           <div v-else-if="!projectsError && projects.length && search.trim()" class="ws-project-empty"><Search :size="30" /><h2>No projects match</h2><p>Nothing matches “{{ search.trim() }}”.</p><button class="ws-project-create" @click="search = ''">Clear search</button></div>
           <div v-if="projectsLoaded && !projects.length && !projectsError" class="ws-project-empty"><FolderOpen :size="30" /><h2>A space for each idea</h2><p>Start a project to organize your conversations and findings.</p><button v-if="canEdit" class="ws-project-create" @click="createProject"><Plus :size="16" />Create a project</button><p v-else class="ws-note">You can view this workspace. Ask an owner for edit access.</p></div>
         </div>
@@ -148,7 +148,8 @@
         <dl class="ws-shortcut-list"><div v-for="k in shortcuts" :key="k.what"><dt><kbd v-for="x in k.keys" :key="x">{{ x }}</kbd></dt><dd>{{ k.what }}</dd></div></dl>
       </DialogContent>
     </Dialog>
-
+    <!-- One toaster for the shell: toast() from vue-sonner shows short confirmations such as Copied or Saved. -->
+    <Toaster :theme="theme" position="bottom-right" />
   </div>
 </template>
 
@@ -156,14 +157,15 @@
 import { computed, defineAsyncComponent, defineComponent, h, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { LoaderCircle, MoreHorizontal, Pencil, Brain, Cpu, Database, FileText, Globe, Mail, FlaskConical, Lightbulb, Target, Image, Camera, ClipboardList, ShieldCheck, Scale, Wallet, Network, Mic, Tag, Route, Workflow, GitCompare, Layers, Clock, BookOpen, ArrowUpRight, UsersRound, Megaphone, Compass, Sparkles, LayoutDashboard, MessageSquare, ChartNoAxesCombined, FolderOpen, Shapes, Plug, Split, Plus, Search, X, ChevronDown, Settings2, Sun, Moon, Menu, Trash2, Archive, CircleAlert, ChevronRight, ChevronsUpDown, Keyboard, MessageSquareQuote, Activity, Newspaper, Map as MapIcon, PanelTop, Earth, Gauge, ScanSearch, WandSparkles } from 'lucide-vue-next'
-import { DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuRoot, DropdownMenuSeparator, DropdownMenuTrigger } from 'reka-ui'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import LoadingSkeleton from '../components/workspace/LoadingSkeleton.vue'
-import { RUN_CARD_TABS, tabForView } from '../workspace/runCard.js'
+import { RUN_CARD_TABS, runHeading, tabForView } from '../workspace/runCard.js'
 import { runLink } from '../router/index.js'
 import { featureCatalog, featureGroups, searchFeatures, loadCustomSkills, customSkillError } from '../workspace/featureCatalog'
 import CustomSkillDialog from '../components/workspace/CustomSkillDialog.vue'
 import CompareRuns from '../components/workspace/CompareRuns.vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog'
+import { Toaster } from '../components/ui/sonner'
 import { Pin, PinOff } from 'lucide-vue-next'
 import { pins, togglePin } from '../workspace/pins'
 import { plural } from '../workspace/plural.js'
@@ -296,27 +298,21 @@ function onSystemTheme(event) {
 }
 
 const view = computed(() => (route.name === 'NotFound' ? 'notfound' : route.name === 'Start' || route.name === 'Workflow' ? 'start' : route.params.run ? 'run' : route.params.page || (route.path === '/' ? 'chat' : 'dashboard')))
-// Readable run name for the top bar. Mirrors WP4's runHeading() in workspace/runCard.js: a saved title
-// that is only a folder name (csca_mirofish_seed) gives way to the first sentence of the brief, then to
-// the folder name with spaces. Switch to runHeading() once that helper is on main.
-const identifierLike = (v) => /^[\w.-]+$/.test(v) && /[_.-]/.test(v)
-const firstSentence = (v) => String(v || '').trim().split(/(?<=[.!?:])\s|\n/)[0].trim()
+// Readable run name for the top bar, by the same rule as the run page and run card (runCard.runHeading): a saved
+// title that is only a folder name (csca_mirofish_seed) gives way to the first sentence of the brief, then to the
+// folder name with spaces.
 const runBriefs = ref({})
 function runHeadingTitle(name) {
   const run = runs.value.find((r) => r.name === name)
-  const detail = runBriefs.value[name] || {}
-  const saved = [run?.title, detail.project_name, detail.report_title].map((v) => String(v || '').trim()).filter(Boolean)
-  const readable = saved.find((v) => !identifierLike(v))
-  if (readable) return readable
-  const brief = firstSentence(detail.simulation_requirement)
-  if (brief) return brief.length <= 90 ? brief : `${brief.slice(0, 90).replace(/\s+\S*$/, '').replace(/[\s,:;(-]+$/, '')}…`
-  return String(saved[0] || name || '').replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase())
+  return runHeading({ name, title: run?.title, summary: runBriefs.value[name] || {} }).title
 }
-// Only a run whose saved title is a folder name needs its brief; fetch it once.
+// Only a run whose saved title is not readable on its own needs its brief; fetch it once.
 watch(() => [route.params.run, runs.value.length], async ([name]) => {
   if (!name || runBriefs.value[name]) return
   const run = runs.value.find((r) => r.name === name)
-  if (!run || !identifierLike(String(run.title || name))) return
+  if (!run) return
+  const title = String(run.title || '').trim()
+  if (title && runHeading({ name, title }).title === title) return
   try { const detail = await api(`/api/runs/${encodeURIComponent(name)}`); runBriefs.value = { ...runBriefs.value, [name]: detail?.summary || {} } } catch { runBriefs.value = { ...runBriefs.value, [name]: {} } }
 }, { immediate: true })
 const crumb = computed(() => (view.value === 'run' ? runHeadingTitle(route.params.run)
@@ -333,15 +329,15 @@ const ChatRowMenu = defineComponent({
   props: { chat: { type: Object, required: true } },
   setup(p) {
     const item = (icon, label, onSelect, cls = '') => h(DropdownMenuItem, { class: `ws-menu-item ${cls}`, onSelect }, () => [h(icon, { size: 15, 'aria-hidden': 'true' }), label])
-    return () => h(DropdownMenuRoot, { modal: false }, () => [
+    return () => h(DropdownMenu, { modal: false }, () => [
       h(DropdownMenuTrigger, { asChild: true }, () => h('button', { class: 'ws-chat-move', 'data-chat-menu': p.chat.id, 'aria-label': `Actions for ${p.chat.title}`, title: 'Chat actions' }, [h(MoreHorizontal, { size: 15, 'aria-hidden': 'true' })])),
-      h(DropdownMenuPortal, null, () => h(DropdownMenuContent, { class: 'ws-overlay ws-menu', 'data-theme': theme.value, align: 'end', sideOffset: 4, collisionPadding: 12 }, () => [
+      h(DropdownMenuContent, { class: 'ws-overlay ws-menu', 'data-theme': theme.value, align: 'end', sideOffset: 4, collisionPadding: 12 }, () => [
         item(p.chat.pinned ? PinOff : Pin, p.chat.pinned ? 'Unpin chat' : 'Pin to top', () => toggleChatPin(p.chat)),
         item(Pencil, 'Rename chat', () => openRename(p.chat)),
         item(FolderOpen, 'Move to project', () => moveChat(p.chat.id)),
         h(DropdownMenuSeparator, { class: 'ws-menu-separator' }),
         item(Trash2, 'Delete chat', () => deleteChat(p.chat), 'ws-menu-danger')
-      ]))
+      ])
     ])
   }
 })
@@ -614,6 +610,8 @@ onMounted(() => {
   refreshTimer = setInterval(refreshVisible, 15000)
 })
 onUnmounted(() => {
+  // The theme on <html> is for portalled workspace overlays; pages outside the shell start without it.
+  delete document.documentElement.dataset.theme
   systemTheme?.removeEventListener?.('change', onSystemTheme)
   window.removeEventListener('mm-account-changed', onAccountChanged)
   window.removeEventListener('mm-workspace-renamed', onAccountChanged)

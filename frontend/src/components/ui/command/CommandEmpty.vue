@@ -1,6 +1,6 @@
 <script setup>
 import { reactiveOmit } from "@vueuse/core";
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 import { Primitive } from "reka-ui";
 import { computed } from "vue";
 import { useCommand } from ".";
@@ -24,7 +24,7 @@ const isRender = computed(
     v-if="isRender"
     data-slot="command-empty"
     v-bind="delegatedProps"
-    :class="cn('py-6 text-center text-sm', props.class)"
+    :class="cn('py-6 text-center text-body', props.class)"
   >
     <slot />
   </Primitive>

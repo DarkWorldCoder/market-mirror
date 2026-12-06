@@ -6,7 +6,7 @@
       </div>
       <ul class="br-legend">
         <li v-for="v in verdictKeys" :key="v"><span :class="['br-dot', v]" aria-hidden="true"></span>{{ verdictLabel[v] }} <b>{{ summary.verdicts[v] }}</b> <small>{{ pct(summary.verdicts[v]) }}%</small></li>
-        <li class="br-sim">of {{ summary.asked.toLocaleString() }} survey answers · simulated</li>
+        <li class="br-sim">of {{ summary.asked.toLocaleString() }} survey answers</li>
       </ul>
     </div>
 
@@ -39,7 +39,7 @@
     </div>
 
     <div class="br-head">
-      <p>{{ shown.length.toLocaleString() }} of {{ rows.length.toLocaleString() }} things people said or thought <small>· written by a model playing each person</small></p>
+      <p>{{ shown.length.toLocaleString() }} of {{ rows.length.toLocaleString() }} things people said or thought </p>
       <button v-if="filtered" type="button" class="br-clear" @click="clear"><X :size="13" aria-hidden="true" />Clear filters</button>
     </div>
 
@@ -51,7 +51,7 @@
           <header>
             <b>{{ r.name }}</b>
             <small>{{ [r.segment, r.city || r.country].filter(Boolean).join(' · ') }}</small>
-            <span v-if="r.verdict" :class="['br-pill', r.verdict]">{{ verdictLabel[r.verdict] }}</span>
+            <Badge v-if="r.verdict" :variant="r.verdict">{{ verdictLabel[r.verdict] }}</Badge>
             <span class="br-src">{{ sourceLabel[r.source] }}<template v-if="r.detail"> · {{ r.detail }}</template></span>
           </header>
           <p class="br-text">{{ r.text }}</p>
@@ -75,6 +75,7 @@
 import { computed, ref, watch } from 'vue'
 import { MessageCircle, Search, X } from 'lucide-vue-next'
 import WorkspacePager from './WorkspacePager.vue'
+import { Badge } from '../ui/badge'
 import { segmentPalette } from '../../workspace/geoPlace'
 import { buildResponses, filterResponses, plainLabel, summarizeResponses } from '../../workspace/responses'
 
@@ -171,13 +172,10 @@ function clear() { q.value = ''; verdict.value = ''; source.value = ''; segment.
 .br-body { min-width: 0; display: grid; gap: 4px; }
 .br-body header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
 .br-body header small, .br-src { color: var(--muted); font-size: 12px; }
-.br-pill { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
-.br-pill.yes { color: var(--yes); } .br-pill.maybe { color: var(--maybe); } .br-pill.no { color: var(--no); }
 .br-text { margin: 0; font-size: 13.5px; line-height: 1.5; overflow-wrap: anywhere; }
 .br-meta { margin: 0; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
 .br-meta b { color: var(--text); font-weight: 600; }
 .br-ask { justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; margin: 0 0 -4px -6px; border: 0; border-radius: 8px; background: none; padding: 0 6px; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .br-ask:hover { text-decoration: underline; }
-.br button:focus-visible, .br select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (max-width: 600px) { .br-chips button, .br-reasons button, .br-tools select { min-height: 40px; } .br-search { height: 44px; flex-basis: 100%; } .br-ask { min-height: 40px; } .br-item { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 12px; } .br-avatar { width: 28px; height: 28px; font-size: 11px; } }
+@media (max-width: 600px) { .br-chips button, .br-reasons button, .br-tools select { min-height: 40px; } .br-search { height: 44px; flex-basis: 100%; } .br-ask { min-height: 40px; } .br-item { grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 10px 12px; } .br-avatar { width: 28px; height: 28px; font-size: var(--text-caption); } }
 </style>

@@ -78,29 +78,6 @@ function retry() { loadAccount().then(() => { if (!accountError.value) location.
   cursor: pointer;
 }
 
-/* Shown in #app while the first account check is slow; the mounted app replaces it. */
-.mm-boot {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: #eef0fb;
-  color: #45495e;
-  font: 14px/1.5 'Geist', ui-sans-serif, system-ui, sans-serif;
-}
-.mm-boot[data-theme='dark'] { background: #202335; color: #d1cfe5; }
-.mm-boot-spinner {
-  width: 18px;
-  height: 18px;
-  border: 2px solid currentColor;
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: mm-boot-spin 0.8s linear infinite;
-}
-@keyframes mm-boot-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .mm-boot-spinner { animation: none; border-right-color: currentColor; opacity: 0.6; } }
 
 #app {
   font-family: 'Geist', ui-sans-serif, system-ui, sans-serif;
