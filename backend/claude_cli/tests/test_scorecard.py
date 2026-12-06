@@ -185,6 +185,30 @@ class ReviewRoundTwo(unittest.TestCase):
         self.assertEqual(sc["sources"]["ledger_scores"], 1)
         self.assertTrue(any("4 earlier scores" in n for n in sc["notes"]))
 
+    def test_ledger_scorecard_uses_locked_rate_tolerance(self):
+        locks = [
+            {"kind": "lock", "sha256": "a" * 64, "run": "custom", "prediction": {"rate": 18.0, "tolerance_points": 1.0}},
+            {"kind": "lock", "sha256": "b" * 64, "run": "legacy", "prediction": {"rate": 18.0}},
+            {"kind": "lock", "sha256": "c" * 64, "run": "fractional", "prediction": {"rate": 18.0, "tolerance_points": 0.12}},
+        ]
+        scores = []
+        for lock, actual in zip(locks, (16.5, 16.5, 17.875)):
+            scores.append({"kind": "score", "sha256": lock["sha256"], "run": lock["run"],
+                           "actual": {"rate": actual},
+                           "result": {"rate": {"predicted": 18.0, "actual": actual}}})
+        self.write("forecast_ledger.jsonl", locks + scores)
+
+        sc = scorecard.build(self.d)
+        comparisons = {comparison["run"]: comparison for comparison in sc["comparisons"]}
+
+        self.assertTrue(comparisons["custom"]["miss"])
+        self.assertEqual(comparisons["custom"]["miss_points"], 1.0)
+        self.assertFalse(comparisons["legacy"]["miss"])
+        self.assertEqual(comparisons["legacy"]["miss_points"], 5.0)
+        self.assertTrue(comparisons["fractional"]["miss"])
+        self.assertEqual(comparisons["fractional"]["error_points"], 0.12)
+        self.assertIn("locked tolerance", scorecard.markdown(sc))
+
     def test_repeated_abtest_scores_count_once(self):
         row = RealAbtestScoreRows()._row(True)
         self.write("abtest_scores.jsonl", [row, {**row, "scored_at": "2026-12-02T00:00:00+00:00"}, row])
