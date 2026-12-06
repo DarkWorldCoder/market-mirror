@@ -69,6 +69,10 @@ UPDATE SKIP LOCKED`, and only `app/jobs/store.py` changes. That backend is **not
 Jobs that can only run where they started (prepare, graph build, report, workflows, website test) keep their closure
 in the server. After a crash they fail with a clear message instead of re-running.
 
+The browser preview install (`browser_install`, started from the chat's "Enable browser preview" button) is one of
+these. It runs in its own `browser_install` lane, one at a time, makes no model calls (`spends` is off), has a single
+attempt, and kills the running step within a second when cancelled. See `SECURITY.md` for who may start it.
+
 A job failed at admission (spend cap reached) has its task marked failed at once, so pollers stop.
 
 ## The OASIS runner: one process, queued runs
