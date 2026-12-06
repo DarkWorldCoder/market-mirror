@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MM = os.path.join(HERE, "mm.sh")
@@ -60,8 +60,23 @@ def _cli_result(result: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+_SHELL_HOME: Optional[str] = None   # the CLI's answer, kept once it is non-empty
+
+
 def home() -> str:
-    return sh(["home"])["stdout"].strip()
+    """The MarketMirror home. The variables are read on every call and resolved the way mm.sh does it (the first
+    one that is non-empty), so a change takes effect at once. Only when neither is set is the CLI asked, once per
+    process; an empty answer is not kept."""
+    global _SHELL_HOME
+    h = os.environ.get("MARKET_MIRROR_HOME") or os.environ.get("MIROFISH_HOME") or ""
+    if h:
+        return h
+    if _SHELL_HOME is None:
+        answer = sh(["home"])["stdout"].strip()
+        if not answer:
+            return ""
+        _SHELL_HOME = answer
+    return _SHELL_HOME
 
 
 def job(args: List[str], label: str) -> Dict[str, Any]:
@@ -313,16 +328,53 @@ def _run_dir(name: str) -> str:
     return path
 
 
-def list_resources() -> List[Dict[str, Any]]:
-    out = [{"uri": UI_URI, "name": "MarketMirror dashboard", "mimeType": UI_MIME,
-            "description": "The dashboard of the run last opened with `results` (else the newest run), as an MCP App."}]
+RESOURCE_PAGE_RUNS = 20   # run folders per resources/list page
+
+
+def _plain_run_name(name: Any) -> bool:
+    """Whether a directory name can round-trip as a resources/list cursor."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and name == os.path.basename(name)
+        and "\\" not in name
+    )
+
+
+def list_resources(cursor: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """One page of resources and the cursor for the next page (None on the last page). Runs are paged in name
+    order; the cursor is the name of the last run on the page, so a run that is written or modified between
+    pages keeps its place and is neither skipped nor listed twice. The dashboard entry comes on the first page."""
+    after = None
+    if cursor not in (None, ""):
+        if not _plain_run_name(cursor):
+            raise ValueError(f"bad cursor: {cursor!r}")
+        after = cursor
+    out: List[Dict[str, Any]] = []
+    if after is None:
+        out.append({"uri": UI_URI, "name": "MarketMirror dashboard", "mimeType": UI_MIME,
+                    "description": "The dashboard of the run last opened with `results` (else the newest run), as an MCP App."})
     root = _runs_root()
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+    names = _run_names(root)
+    if after is not None:
+        names = [n for n in names if n > after]
+    page = names[:RESOURCE_PAGE_RUNS]
+    for name in page:
         for f, mime in RUN_RESOURCES.items():
             if os.path.isfile(os.path.join(root, name, f)):
                 out.append({"uri": f"marketmirror://runs/{name}/{f}", "name": f"{name}/{f}", "mimeType": mime,
                             "description": f"{f} of run {name} (simulated results)"})
-    return out
+    more = len(names) > len(page)
+    return out, (page[-1] if more and page else None)
+
+
+def _run_names(root: str) -> List[str]:
+    if not os.path.isdir(root):
+        return []
+    return sorted(
+        n for n in os.listdir(root)
+        if _plain_run_name(n) and os.path.isdir(os.path.join(root, n))
+    )
 
 
 def _newest_run() -> Optional[str]:
@@ -2440,7 +2492,8 @@ def _route(method: str, p: Dict[str, Any], ctx: Ctx) -> Dict[str, Any]:
     if method in ("resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"):
         try:
             if method == "resources/list":
-                return {"resources": list_resources()}
+                resources, nxt = list_resources(p.get("cursor"))
+                return {"resources": resources, **({"nextCursor": nxt} if nxt else {})}
             if method == "resources/templates/list":
                 return {"resourceTemplates": [{"uriTemplate": "marketmirror://runs/{run}/{file}", "name": "Run file",
                                                "description": "A file of a MarketMirror run: " + ", ".join(RUN_RESOURCES)}]}
