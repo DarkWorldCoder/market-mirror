@@ -31,7 +31,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MM = os.path.join(HERE, "mm.sh")
@@ -60,8 +60,23 @@ def _cli_result(result: Dict[str, Any]) -> Dict[str, Any]:
     return data
 
 
+_SHELL_HOME: Optional[str] = None   # the CLI's answer, kept once it is non-empty
+
+
 def home() -> str:
-    return sh(["home"])["stdout"].strip()
+    """The MarketMirror home. The variables are read on every call and resolved the way mm.sh does it (the first
+    one that is non-empty), so a change takes effect at once. Only when neither is set is the CLI asked, once per
+    process; an empty answer is not kept."""
+    global _SHELL_HOME
+    h = os.environ.get("MARKET_MIRROR_HOME") or os.environ.get("MIROFISH_HOME") or ""
+    if h:
+        return h
+    if _SHELL_HOME is None:
+        answer = sh(["home"])["stdout"].strip()
+        if not answer:
+            return ""
+        _SHELL_HOME = answer
+    return _SHELL_HOME
 
 
 def job(args: List[str], label: str) -> Dict[str, Any]:
@@ -313,16 +328,63 @@ def _run_dir(name: str) -> str:
     return path
 
 
-def list_resources() -> List[Dict[str, Any]]:
-    out = [{"uri": UI_URI, "name": "MarketMirror dashboard", "mimeType": UI_MIME,
-            "description": "The dashboard of the run last opened with `results` (else the newest run), as an MCP App."}]
+FORECAST_URI = "marketmirror://forecast/ledger"
+
+
+def _forecast_ledger_path() -> str:
+    return os.path.join(_runs_root(), "forecast_ledger.jsonl")
+
+
+RESOURCE_PAGE_RUNS = 20   # run folders per resources/list page
+
+
+def _plain_run_name(name: Any) -> bool:
+    """Whether a directory name can round-trip as a resources/list cursor."""
+    return (
+        isinstance(name, str)
+        and name not in ("", ".", "..")
+        and name == os.path.basename(name)
+        and "\\" not in name
+    )
+
+
+def list_resources(cursor: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """One page of resources and the cursor for the next page (None on the last page). Runs are paged in name
+    order; the cursor is the name of the last run on the page, so a run that is written or modified between
+    pages keeps its place and is neither skipped nor listed twice. The dashboard entry comes on the first page."""
+    after = None
+    if cursor not in (None, ""):
+        if not _plain_run_name(cursor):
+            raise ValueError(f"bad cursor: {cursor!r}")
+        after = cursor
+    out: List[Dict[str, Any]] = []
+    if after is None:
+        out.append({"uri": UI_URI, "name": "MarketMirror dashboard", "mimeType": UI_MIME,
+                    "description": "The dashboard of the run last opened with `results` (else the newest run), as an MCP App."})
+        if os.path.isfile(_forecast_ledger_path()):
+            out.append({"uri": FORECAST_URI, "name": "forecast_ledger", "mimeType": "text/markdown",
+                        "description": "Pre-registered forecasts: every lock and score, misses included (Markdown table)."})
     root = _runs_root()
-    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+    names = _run_names(root)
+    if after is not None:
+        names = [n for n in names if n > after]
+    page = names[:RESOURCE_PAGE_RUNS]
+    for name in page:
         for f, mime in RUN_RESOURCES.items():
             if os.path.isfile(os.path.join(root, name, f)):
                 out.append({"uri": f"marketmirror://runs/{name}/{f}", "name": f"{name}/{f}", "mimeType": mime,
                             "description": f"{f} of run {name} (simulated results)"})
-    return out
+    more = len(names) > len(page)
+    return out, (page[-1] if more and page else None)
+
+
+def _run_names(root: str) -> List[str]:
+    if not os.path.isdir(root):
+        return []
+    return sorted(
+        n for n in os.listdir(root)
+        if _plain_run_name(n) and os.path.isdir(os.path.join(root, n))
+    )
 
 
 def _newest_run() -> Optional[str]:
@@ -340,6 +402,16 @@ def read_resource(uri: str) -> Dict[str, Any]:
             with open(os.path.join(_run_dir(run), "dashboard.html"), encoding="utf-8") as f:
                 text = f.read()
         return {"contents": [{"uri": uri, "mimeType": UI_MIME, "text": text}]}
+    if uri == FORECAST_URI:
+        fd, tmp = tempfile.mkstemp(suffix=".md", prefix="forecast_table_")
+        os.close(fd)
+        try:
+            _cli_result(sh(["cli", "forecast", "table", "--ledger", _forecast_ledger_path(), "--out", tmp], timeout=60))
+            with open(tmp, encoding="utf-8") as fh:
+                text = fh.read()
+        finally:
+            os.remove(tmp)
+        return {"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}
     prefix = "marketmirror://runs/"
     if not uri.startswith(prefix) or uri.count("/") != 4:
         raise ValueError(f"unknown resource: {uri}")
@@ -1139,6 +1211,27 @@ TOOLS = [
          "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
          "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
          "required": ["run"]}},
+    {"name": "forecast_lock", "description": (
+        "Pre-register a run's predictions before the real result exists: writes forecast_lock.json (decision, overall "
+        "rate, segment / message / creative order) hashed with SHA-256 and appends the hash to the append-only forecast "
+        "ledger. Locking happens once per run: a second lock of the same run is refused. Call it right after the run, "
+        "before any real numbers are seen. Offline, no model. The ledger is published as the marketmirror://forecast/ledger "
+        "resource (Markdown)."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "note": {"type": "string", "description": "what this forecast is for"},
+         "due": {"type": "string", "description": "when the real result is expected, e.g. 2026-12-15"}},
+         "required": ["run"]}},
+    {"name": "forecast_score", "description": (
+        "Score a locked forecast against real results. actual is an object {rate, segment_rates, message_rates, "
+        "creative_rates, decision_held}; only the parts present on both sides are scored. Refuses if forecast_lock.json "
+        "no longer matches its hash. Records hits and misses (kept, not hidden) in the ledger. Offline, no model. Real "
+        "numbers come from the user's own data; the result is shown next to the locked prediction, never instead of it."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs or an absolute path"},
+         "actual": {"type": "object", "description": "{rate, segment_rates, message_rates, creative_rates, decision_held}"},
+         "source": {"type": "string", "description": "where the real numbers come from"}},
+         "required": ["run", "actual"]}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "
@@ -2045,6 +2138,30 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             args += ["--periods", str(max(4, min(520, int(a["periods"]))))]
         args.append("--lock" if a.get("lock") else "--no-lock")
         return _cli_result(sh(args, timeout=300))
+    if name in ("forecast_lock", "forecast_score"):
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        ledger = _forecast_ledger_path()
+        args = ["cli", "forecast", "lock" if name == "forecast_lock" else "score", "--run-dir", run_dir, "--ledger", ledger]
+        if name == "forecast_lock":
+            if a.get("note"):
+                args += ["--note", str(a["note"])]
+            if a.get("due"):
+                args += ["--due", str(a["due"])]
+            return _cli_result(sh(args, timeout=120))
+        if not isinstance(a.get("actual"), dict):
+            return {"error": "actual must be an object: {rate, segment_rates, message_rates, creative_rates, decision_held}"}
+        if a.get("source"):
+            args += ["--source", str(a["source"])]
+        fd, tmp = tempfile.mkstemp(suffix=".json", prefix="forecast_actual_")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(a["actual"], fh)
+            return _cli_result(sh(args + ["--actual", "@" + tmp], timeout=120))
+        finally:
+            os.remove(tmp)
     if name == "norms":
         action = a.get("action")
         if action not in ("build", "show"):
@@ -2479,7 +2596,8 @@ def _route(method: str, p: Dict[str, Any], ctx: Ctx) -> Dict[str, Any]:
     if method in ("resources/list", "resources/read", "resources/templates/list", "prompts/list", "prompts/get"):
         try:
             if method == "resources/list":
-                return {"resources": list_resources()}
+                resources, nxt = list_resources(p.get("cursor"))
+                return {"resources": resources, **({"nextCursor": nxt} if nxt else {})}
             if method == "resources/templates/list":
                 return {"resourceTemplates": [{"uriTemplate": "marketmirror://runs/{run}/{file}", "name": "Run file",
                                                "description": "A file of a MarketMirror run: " + ", ".join(RUN_RESOURCES)}]}
