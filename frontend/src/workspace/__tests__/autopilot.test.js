@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   approvePlan, autopilotOn, capError, changePlan, changeSteps, createPlan, defaultCap, editableSteps, getPlan,
   inputCard, isEnded, listPlans, mergePoll, meter, money, pauseOptions, planIntro, planTotals, pollDelay, resumePlan,
-  setAutopilot, statusLabel, stepCost, stepLabel, stopPlan, submitInputs, pausePlan
+  setAutopilot, statusLabel, stepCost, stepLabel, stepLine, stopPlan, submitInputs, pausePlan
 } from '../autopilot.js'
 
 function recorder(reply = {}) {
@@ -143,4 +143,10 @@ test('the change form edits people and removes steps', () => {
   assert.deepEqual(changeSteps(rows), [{ id: 's2', tool: 'market_test', phase: 'test', args: { config: { name: 'ap', auto_personas: 45 } } }])
   rows[1].people = '9999'
   assert.equal(changeSteps(rows)[0].args.config.auto_personas, 500)
+})
+
+test('a step with an approved fallback says so on its visible line', () => {
+  assert.equal(stepLine({ cost: 'spend', estimate: { calls: 3, usd: 0.03 }, people: 12, fallback: '{"run": "b"}', why: 'Hear the buyers.' }),
+    '~3 model calls, about $0.03 · 12 people · Has a fallback · Hear the buyers.')
+  assert.equal(stepLine({ cost: 'free', why: 'Read the verdict.' }), 'Read the verdict.')
 })

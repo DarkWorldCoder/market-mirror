@@ -95,7 +95,7 @@ import MarkdownText from '../MarkdownText.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
 import {
   MAX_CAP, approvePlan, capError, changePlan, changeSteps, costLabel, editableSteps, getPlan, inputCard, mergePoll,
-  money, pausePlan, planTotals, pollDelay, resumePlan, statusLabel, stepCost, stopPlan, submitInputs
+  money, pausePlan, planTotals, pollDelay, resumePlan, statusLabel, stepLine, stopPlan, submitInputs
 } from '../../../workspace/autopilot.js'
 const RunChatCard = defineAsyncComponent(() => import('../RunChatCard.vue'))
 
@@ -157,10 +157,6 @@ function act({ kind, decision, capUsd }) {
   if (kind === 'change') openEditor()
 }
 const capitalize = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1)
-// what each step costs and why, on one visible line; everything else sits behind the (i)
-function stepLine(s) {
-  return [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} people` : '', s.why].filter(Boolean).join(' · ')
-}
 const planTips = computed(() => {
   const p = plan.value
   if (!p) return []

@@ -68,14 +68,17 @@ def mcp():
         return _MODULE
 
 
-def chat_ctx(answers: Optional[Dict[str, Any]] = None):
-    """A request context for in-process calls: it can always elicit, and an unanswered elicitation raises NeedInput."""
+def chat_ctx(answers: Optional[Dict[str, Any]] = None, owner: Optional[Dict[str, Any]] = None):
+    """A request context for in-process calls: it can always elicit, and an unanswered elicitation raises NeedInput.
+    `owner` (Autopilot: plan, step, workspace, attempt) is written into the metadata of any background job the call
+    starts, so the caller can find exactly its own job again after a restart."""
     m = mcp()
 
     class ChatCtx(m.Ctx):
         def __init__(self):
             super().__init__(m.Session("workspace-chat"))
             self.answers = dict(answers or {})
+            self.job_owner = dict(owner) if owner else None
 
         def can_elicit(self) -> bool:
             return True
@@ -117,7 +120,8 @@ class Executor:
 
     # ---- tools ----------------------------------------------------------------
     def call(self, name: str, args: Dict[str, Any], *, answers: Optional[Dict[str, Any]] = None,
-             allowed_urls: Optional[List[str]] = None, approval: Optional[str] = None) -> Any:
+             allowed_urls: Optional[List[str]] = None, approval: Optional[str] = None,
+             owner: Optional[Dict[str, Any]] = None) -> Any:
         """Run one tool. `approval` is the user's recorded decision for a spend tool (the loop only calls spend tools
         once it is set); market_test's own approval travels in `answers` to the MCP server's elicitation."""
         if name == "open_view":
@@ -133,11 +137,15 @@ class Executor:
             return observe({"url": args["url"]})
         if name not in T.MCP_TOOLS:
             raise ValueError(f"unknown tool {name}")
+        ctx = chat_ctx(answers, owner)
+        token = self.m.JOB_OWNER.set(ctx.job_owner)       # read by the MCP server's job() on this thread
         try:
-            return self.m.call(name, args, chat_ctx(answers))
+            return self.m.call(name, args, ctx)
         except self.m.NeedInput as need:
             key, request = next(iter(need.requests.items()))
             raise ApprovalNeeded(key, (request or {}).get("params") or {}) from None
+        finally:
+            self.m.JOB_OWNER.reset(token)
 
     def open_view(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """A read-only view shown inline. Run views check that the run exists (and is visible to this caller); the
@@ -207,10 +215,37 @@ class Executor:
             started = meta.get("started") if isinstance(meta, dict) else None
             if not isinstance(started, (int, float)) or not since <= started <= until:
                 continue
+            owner = meta.get("owner") if isinstance(meta.get("owner"), dict) else None
+            pid = meta.get("pid") if isinstance(meta.get("pid"), int) else None
             out.append({"id": name[:-5], "label": str(meta.get("label") or ""),
                         "args": [str(a) for a in meta.get("args") or []][:20], "started": float(started),
-                        "status": str(meta.get("status") or "running")})
+                        "status": str(meta.get("status") or "running"), "owner": owner, "pid": pid})
         return out
+
+    def job_alive(self, job_id: str, pid: Optional[int] = None) -> Optional[bool]:
+        """Whether a background job's worker still runs: True, False, or None when it cannot be told (no pid)."""
+        if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{10}", job_id):
+            return False
+        proc = (self.m.JOBS.get(job_id) or {}).get("proc")
+        if proc is not None:
+            return proc.poll() is None
+        if not pid:
+            meta = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
+            try:
+                with open(meta, encoding="utf-8") as f:
+                    pid = json.load(f).get("pid")
+            except (OSError, ValueError, AttributeError):
+                pid = None
+        if not isinstance(pid, int) or pid <= 0:
+            return None
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().decode("utf-8", "replace")
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return None
+        return "job_worker.py" in cmd and job_id in cmd
 
     def cancel_job(self, job_id: str, pid: Optional[int] = None) -> bool:
         """Stop a background job and the engine under it (SIGTERM to its process group) and record it as cancelled.

@@ -74,8 +74,8 @@ BACKOFF_S = _env_float("MM_AUTOPILOT_BACKOFF_S", 5.0)
 TICK_S = _env_float("MM_AUTOPILOT_TICK_S", 3.0)
 JOB_TIMEOUT_S = _env_float("MM_AUTOPILOT_JOB_TIMEOUT_S", 6 * 3600)
 STOP_GRACE_S = _env_float("MM_AUTOPILOT_STOP_GRACE_S", 20.0)
-PENDING_S = 30.0
-FALLBACK_CHARS = 300                # a fallback is shown on the plan card in full, so it is kept this short                    # a stretch being queued counts as active this long
+PENDING_S = 30.0                    # a stretch being queued counts as active this long
+FALLBACK_CHARS = 300                # a fallback is shown on the plan card in full, so it is kept this short
 
 
 class PlanError(ValueError):
@@ -886,7 +886,7 @@ class Autopilot:
             self.event(plan, f"Started: {step['label']}" + (f" (try {step['attempts']})" if step["attempts"] > 1 else ""),
                        step["id"], kind="start")
             return {"step": copy.deepcopy(step), "args": args, "remaining": remaining, "plan_id": plan["id"],
-                    "allowed_urls": plan.get("allowed_urls") or []}
+                    "allowed_urls": plan.get("allowed_urls") or [], "owner": _owner(plan, step)}
 
     def _book(self, plan: Dict[str, Any], step: Dict[str, Any], spent: Optional[float]) -> float:
         """Add a spend step's spend: the measured figure, or its estimate when nothing was measured."""
@@ -954,7 +954,8 @@ class Autopilot:
                 args = {**args, "config": cfg}
                 answers = {"approve_spend": {"action": "accept", "content": {"decision": "run"}}}
         try:
-            result = self.ex.call(name, args, answers=answers, allowed_urls=action["allowed_urls"], approval=approval)
+            result = self.ex.call(name, args, answers=answers, allowed_urls=action["allowed_urls"], approval=approval,
+                                  owner=action.get("owner"))
         except Exception as e:  # noqa: BLE001 - the step's failure, shown in the timeline
             return {"error": (str(e) or type(e).__name__)[:600], "spent": _lift(cap_id)}
         if isinstance(result, dict) and result.get("job_id") and "result_path" in result:
@@ -1098,6 +1099,8 @@ class Autopilot:
         if step and step["status"] == STEP_RUNNING and step.get("job"):
             js = self._job_status(step["job"]["id"])
             state = js.get("status")
+            if state == "running" and self._job_alive(step["job"]) is False:
+                state = "lost (its worker stopped)"
             if state == "running" and self.clock() - float(step["job"].get("started") or 0) < JOB_TIMEOUT_S:
                 tail = [line for line in js.get("log_tail") or [] if str(line).strip()]
                 note = _short(tail[-1], 160) if tail else "Running in the background…"
@@ -1113,6 +1116,15 @@ class Autopilot:
                 return
             if state == "running":
                 self._cancel_job(step)
+                if self._job_alive(step["job"]) is True:
+                    # not stopped yet: no new model call under its caps, and its caps stay until it is gone
+                    from ...utils import spend_cap
+                    for cap in (step.get("cap_id"), step.get("mt_cap_id") or self._find_mt_cap(step)):
+                        if cap:
+                            spend_cap.mark_reached(cap)
+                    self.mutate(plan_id, lambda p: _set_note(p, step["id"], "Past the time limit; stopping its "
+                                                                           "background job…"))
+                    return
                 outcome = {"error": f"the background job ran longer than {JOB_TIMEOUT_S / 3600:.0f} h and was stopped",
                            "spent": self._job_spent(step)}
             elif state in ("done", "succeeded"):
@@ -1188,8 +1200,8 @@ class Autopilot:
 
     def _reattach(self, plan: Dict[str, Any], step: Dict[str, Any]) -> bool:
         """A step whose process stopped between starting a background job and saving its id: find that job among
-        the MCP server's job files (started after the step's "starting" marker, same tool, a market test by its
-        exact config) and watch it again instead of starting a second one."""
+        the MCP server's job files by the owner written into its metadata (this plan, this step, this workspace,
+        this attempt; never a label or a path) and watch it again instead of starting a second one."""
         starting = step.get("starting") or {}
         since = float(starting.get("at") or step.get("started_at") or 0)
         if not since:
@@ -1199,7 +1211,8 @@ class Autopilot:
         except Exception:  # noqa: BLE001 - no job files: nothing to reattach
             return False
         taken = {s["job"]["id"] for s in plan["steps"] if isinstance(s.get("job"), dict)}
-        found = [m for m in metas if m.get("id") not in taken and _job_matches(step, m)]
+        mine = _owner(plan, step)
+        found = [m for m in metas if m.get("id") not in taken and m.get("owner") == mine]
         if len(found) != 1:
             return False
         meta = found[0]
@@ -1287,10 +1300,20 @@ class Autopilot:
             def lift(p):
                 keep = []
                 for item in p.get("caps_to_lift") or []:
-                    if self.clock() - float(item.get("at") or 0) >= STOP_GRACE_S:
-                        spend_cap.disarm(item.get("cap_id"))
-                    else:
+                    if self.clock() - float(item.get("at") or 0) < STOP_GRACE_S:
                         keep.append(item)
+                        continue
+                    if item.get("job") and self._job_alive({"id": item["job"], "pid": item.get("pid")}) is True:
+                        # its worker still runs: the cap stays reached (no new model call) and we try again
+                        self._cancel_job({"job": {"id": item["job"], "pid": item.get("pid")}})
+                        keep.append(item)
+                        continue
+                    spent = _lift(item.get("cap_id"))
+                    step = next((s_ for s_ in p["steps"] if s_["id"] == item.get("step")), None)
+                    if spent is not None and step is not None and step["cost"] == T.SPEND:
+                        delta = float(spent) - float(step.pop("estimate_booked", 0) or 0)   # the ledger replaces it
+                        step["spent_usd"] = round(float(step.get("spent_usd") or 0) + delta, 4)
+                        p["spent_usd"] = round(float(p.get("spent_usd") or 0) + delta, 4)
                 p["caps_to_lift"] = keep
             self.mutate(row["id"], lift)
 
@@ -1422,9 +1445,11 @@ class Autopilot:
                     caps.append(cap)
         if step.get("cap_id"):
             caps.append(step["cap_id"])
+        job = step.get("job") or {}
         for cap_id in caps:
             spend_cap.mark_reached(cap_id)
-            plan.setdefault("caps_to_lift", []).append({"cap_id": cap_id, "at": self.clock()})
+            plan.setdefault("caps_to_lift", []).append({"cap_id": cap_id, "at": self.clock(), "step": step["id"],
+                                                        "job": job.get("id"), "pid": job.get("pid")})
         step.update(status=STEP_FAILED, note="Stopped by you; its background job was cancelled.", job=None,
                     cap_id=None, finished_at=self.clock())
         if step["cost"] == T.SPEND and step.get("spent_usd", 0) == 0:
@@ -1433,6 +1458,16 @@ class Autopilot:
             step["estimate_booked"] = est
             plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + est, 4)
         self.event(plan, f"Cancelled: {step['label']}.", step["id"], kind="stop")
+
+    def _job_alive(self, job: Dict[str, Any]) -> Optional[bool]:
+        """Whether a background job's worker still runs (None: cannot tell, e.g. no pid was recorded)."""
+        job_id = job.get("id") if isinstance(job, dict) else None
+        if not job_id:
+            return False
+        try:
+            return self.ex.job_alive(job_id, job.get("pid"))
+        except Exception:  # noqa: BLE001
+            return None
 
     def _cancel_job(self, step: Dict[str, Any]) -> None:
         try:
@@ -1650,15 +1685,10 @@ def _approver(plan: Dict[str, Any]) -> str:
     return str((plan.get("approval") or {}).get("by") or plan.get("user_id") or "")
 
 
-def _job_matches(step: Dict[str, Any], meta: Dict[str, Any]) -> bool:
-    """A job file that belongs to this step: a market test by its exact config file, other tools by job label."""
-    args = [str(a) for a in meta.get("args") or []]
-    if step["tool"] == "market_test":
-        name = str(((step.get("args") or {}).get("config") or {}).get("name") or "")
-        want = os.path.join("scenarios", name, "market_test.json")
-        return bool(name) and any(a.endswith(os.sep + want) or a == want for a in args)
-    label = str(meta.get("label") or "").replace("-", "_")
-    return bool(label) and (label == step["tool"] or step["tool"].startswith(label) or label.startswith(step["tool"]))
+def _owner(plan: Dict[str, Any], step: Dict[str, Any]) -> Dict[str, str]:
+    """The identity written into a background job's metadata, and matched exactly to find it again."""
+    return {"plan": str(plan["id"]), "step": str(step["id"]), "workspace": str(plan.get("workspace_id") or ""),
+            "attempt": str(int(step.get("attempts") or 0))}
 
 
 def _enter_scope(plan: Dict[str, Any]):
