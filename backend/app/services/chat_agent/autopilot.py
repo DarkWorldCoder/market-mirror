@@ -74,7 +74,8 @@ BACKOFF_S = _env_float("MM_AUTOPILOT_BACKOFF_S", 5.0)
 TICK_S = _env_float("MM_AUTOPILOT_TICK_S", 3.0)
 JOB_TIMEOUT_S = _env_float("MM_AUTOPILOT_JOB_TIMEOUT_S", 6 * 3600)
 STOP_GRACE_S = _env_float("MM_AUTOPILOT_STOP_GRACE_S", 20.0)
-PENDING_S = 30.0                    # a stretch being queued counts as active this long
+PENDING_S = 30.0
+FALLBACK_CHARS = 300                # a fallback is shown on the plan card in full, so it is kept this short                    # a stretch being queued counts as active this long
 
 
 class PlanError(ValueError):
@@ -255,6 +256,10 @@ class QueueScheduler:
         job = jobs.get(job_id)
         return job["status"] if job else None
 
+    def detail(self, job_id: str) -> Optional[Dict[str, Any]]:
+        from ... import jobs
+        return jobs.get(job_id)
+
     def cancel(self, job_id: str) -> None:
         from ... import jobs
         try:
@@ -385,6 +390,10 @@ class Autopilot:
                                 "caps_to_lift": [], "allowed_urls": _urls(goal), "created_at": self.clock()}
         raw_steps, raw_inputs, summary = self._draft(plan)
         plan["plan_summary"] = summary
+        if _team_mode():
+            plan["notes"].append("In team mode Autopilot runs free steps only: this server has one spending cap that "
+                                 "every workspace shares, so each step that spends pauses and can only be skipped "
+                                 "until caps are per workspace.")
         plan["steps"] = self._check_steps(plan, raw_steps, added_by="plan")
         if not plan["steps"]:
             raw_steps, raw_inputs = fallback_steps(goal, plan_id)
@@ -488,8 +497,12 @@ class Autopilot:
         if fallback is None:
             return None
         label = T.LABELS.get(name, name)
-        if not isinstance(fallback, dict) or not fallback or len(json.dumps(fallback, default=str)) > 4000:
+        if not isinstance(fallback, dict) or not fallback:
             plan["notes"].append(f"Left out the fallback of {label}: it was not a set of argument changes.")
+            return None
+        if len(json.dumps(fallback, ensure_ascii=False, default=str)) > FALLBACK_CHARS:
+            plan["notes"].append(f"Left out the fallback of {label}: it is longer than the plan card can show "
+                                 f"({FALLBACK_CHARS} characters).")
             return None
         merged = {**args, **copy.deepcopy(fallback)}
         reason = T.refusal(name, merged)
@@ -850,13 +863,15 @@ class Autopilot:
                                 f"“{step['label']}” needs about {_money(est)}, and {_money(max(remaining, 0))} of "
                                 f"your {_money(cap)} cap is left. Raise the cap, skip this step, or stop?")
                     return None
-                if step["tool"] != "market_test" and _team_mode():
+                if _team_mode():
                     self._pause(plan, "team_cap", step,
                                 f"“{step['label']}” spends, and in team mode Autopilot cannot put a cap on it alone: "
                                 "this server has one spending cap that every workspace shares. Skip it, or stop?")
                     return None
             step.update(status=STEP_RUNNING, attempts=int(step.get("attempts") or 0) + 1, started_at=self.clock(),
-                        error=None, retry_at=None, note="Running…", owner_job=job_id, cap_id=None)
+                        error=None, retry_at=None, note="Running…", owner_job=job_id, cap_id=None,
+                        starting={"at": self.clock(), "tool": step["tool"], "label": step["label"],
+                                  "out_dirs": self._mt_dirs(step) if step["tool"] == "market_test" else []})
             if step["cost"] == T.SPEND and step["tool"] != "market_test":
                 # armed and saved in this transaction, so a restart always knows which cap to read and lift
                 try:
@@ -887,8 +902,10 @@ class Autopilot:
         """A step left running by a stopped process. Its spend is booked from the cap's ledger (or its estimate when
         nothing was measured) and its cap lifted. It runs again only while the approval still covers it; False when
         the plan paused instead."""
+        if self._reattach(plan, step):
+            return True                               # its background job lives on: the ticker watches it again
         if step["cost"] == T.SPEND:
-            spent = _lift(step.get("cap_id")) if step.get("cap_id") else None
+            spent = _lift(step.get("cap_id")) if step.get("cap_id") else self._orphan_cap_spent(step)
             step["cap_id"] = None
             booked = self._book(plan, step, spent)
             est = float((step.get("estimate") or {}).get("usd") or 0)
@@ -896,7 +913,7 @@ class Autopilot:
             if not self.covered(plan, step) or plan["spent_usd"] + est > cap + 1e-9:
                 step["status"] = WAITING
                 self._pause(plan, "restart", step,
-                            f"The server restarted while “{step['label']}” was running, and it spent about "
+                            f"“{step['label']}” stopped partway (a server restart or an error) after spending about "
                             f"{_money(booked)}. Running it again would spend again past what your approval covers. "
                             "Approve running it again, skip it, or stop?")
                 return False
@@ -981,6 +998,7 @@ class Autopilot:
             self._fail(plan, step, outcome["error"])
             return
         result = outcome.get("result")
+        plan["job_failures"] = 0                      # a stretch that finished a step resets the failure count
         step.update(status=STEP_DONE, result=_trim(result), note=_result_note(step["tool"], result), error=None,
                     finished_at=self.clock(), job=None, cap_id=None)
         self.event(plan, f"Done: {step['label']}. {step['note']}", step_id, kind="done")
@@ -1128,7 +1146,12 @@ class Autopilot:
         if step is None or step["status"] in (WAITING, STEP_RUNNING):
             if step is not None and step["status"] == WAITING and (step.get("retry_at") or 0) > self.clock():
                 return
-            if state == "failed":
+            started = True
+            detail = getattr(self.scheduler, "detail", None)
+            if state == "failed" and detail:
+                info = detail(job) or {}
+                started = bool(info.get("started_at")) and info.get("message") != "failed before it started"
+            if state == "failed" and started:
                 def failed(p):
                     p["job_failures"] = int(p.get("job_failures") or 0) + 1
                     if p["job_failures"] >= MAX_TRIES:
@@ -1148,15 +1171,51 @@ class Autopilot:
             return
         step = _current(plan)
         if step is not None and step["status"] == STEP_RUNNING and not step.get("job"):
-            spent = _lift(step.get("cap_id")) if step.get("cap_id") else None
+            if self._reattach(plan, step):
+                # the step's background job lives on: the held stretch is not run again, the ticker watches the job
+                self.scheduler.cancel(job)
+                plan["job"] = None
+                return
+            spent = _lift(step.get("cap_id")) if step.get("cap_id") else self._orphan_cap_spent(step)
             step["cap_id"] = None
             self._book(plan, step, spent)
             step["status"] = WAITING
         plan["held_job"] = job
         self._pause(plan, "restart", step,
-                    "The server restarted in the middle of Autopilot's work, after it had made model calls"
-                    + (f" for “{step['label']}”" if step else "") + ". Autopilot does not run that again on its own. "
-                    "Approve running it again, skip it, or stop?")
+                    "Autopilot's work stopped partway (a server restart or a connection error) after it had made "
+                    "model calls" + (f" for “{step['label']}”" if step else "") + ". Autopilot does not run that "
+                    "again on its own. Approve running it again, skip it, or stop?")
+
+    def _reattach(self, plan: Dict[str, Any], step: Dict[str, Any]) -> bool:
+        """A step whose process stopped between starting a background job and saving its id: find that job among
+        the MCP server's job files (started after the step's "starting" marker, same tool, a market test by its
+        exact config) and watch it again instead of starting a second one."""
+        starting = step.get("starting") or {}
+        since = float(starting.get("at") or step.get("started_at") or 0)
+        if not since:
+            return False
+        try:
+            metas = self.ex.find_jobs(since - 5, since + 600) or []
+        except Exception:  # noqa: BLE001 - no job files: nothing to reattach
+            return False
+        taken = {s["job"]["id"] for s in plan["steps"] if isinstance(s.get("job"), dict)}
+        found = [m for m in metas if m.get("id") not in taken and _job_matches(step, m)]
+        if len(found) != 1:
+            return False
+        meta = found[0]
+        step.update(job={"id": meta["id"], "pid": meta.get("pid"), "started": float(meta.get("started") or since),
+                         "label": meta.get("label")}, note="Reattached to its background job after a restart.")
+        self.event(plan, f"{step['label']}: found its background job after a restart; watching it again.",
+                   step["id"], kind="restart")
+        return True
+
+    def _orphan_cap_spent(self, step: Dict[str, Any]) -> Optional[float]:
+        """A market test whose job is gone but whose own cap is still armed (exact run folder): book the ledger
+        figure and lift the cap, so a re-run is never refused with CapBusy."""
+        if step["tool"] != "market_test":
+            return None
+        cap = step.get("mt_cap_id") or self._find_mt_cap(step)
+        return _lift(cap) if cap else None
 
     def _job_status(self, job_id: str) -> Dict[str, Any]:
         try:
@@ -1347,7 +1406,7 @@ class Autopilot:
             if plan["workspace_id"] == repo.LOCAL_WORKSPACE:
                 return True
             with self.db().transaction() as conn:
-                role = repo.role_in(conn, plan["workspace_id"], plan.get("user_id") or "")
+                role = repo.role_in(conn, plan["workspace_id"], _approver(plan))
             return role in ("editor", "owner")
         except Exception:  # noqa: BLE001 - a busy database: check again on the next tick
             return True
@@ -1587,20 +1646,36 @@ def _lift(cap_id: Optional[str]) -> Optional[float]:
     return spent          # None when the cap was cleared meanwhile: the caller books the estimate instead
 
 
+def _approver(plan: Dict[str, Any]) -> str:
+    """The person a running plan acts for: whoever approved it (the creator only before any approval)."""
+    return str((plan.get("approval") or {}).get("by") or plan.get("user_id") or "")
+
+
+def _job_matches(step: Dict[str, Any], meta: Dict[str, Any]) -> bool:
+    """A job file that belongs to this step: a market test by its exact config file, other tools by job label."""
+    args = [str(a) for a in meta.get("args") or []]
+    if step["tool"] == "market_test":
+        name = str(((step.get("args") or {}).get("config") or {}).get("name") or "")
+        want = os.path.join("scenarios", name, "market_test.json")
+        return bool(name) and any(a.endswith(os.sep + want) or a == want for a in args)
+    label = str(meta.get("label") or "").replace("-", "_")
+    return bool(label) and (label == step["tool"] or step["tool"].startswith(label) or label.startswith(step["tool"]))
+
+
 def _enter_scope(plan: Dict[str, Any]):
     """Run the stretch as the person who approved it, inside their workspace's saved runs."""
     try:
         from ... import auth
         from ...db import get_db, repo
+        who = _approver(plan)
         if plan["workspace_id"] == repo.LOCAL_WORKSPACE:
-            scope = auth.Scope(user_id=plan.get("user_id") or repo.LOCAL_USER, workspace_id=repo.LOCAL_WORKSPACE,
+            scope = auth.Scope(user_id=who or repo.LOCAL_USER, workspace_id=repo.LOCAL_WORKSPACE,
                                role="owner", via="local")
         else:
             with get_db().transaction() as conn:
                 runs = frozenset(repo.run_index(conn, plan["workspace_id"]))
-                role = repo.role_in(conn, plan["workspace_id"], plan.get("user_id") or "") or "viewer"
-            scope = auth.Scope(user_id=plan.get("user_id") or "", workspace_id=plan["workspace_id"], role=role,
-                               via="session", runs=runs)
+                role = repo.role_in(conn, plan["workspace_id"], who) or "viewer"
+            scope = auth.Scope(user_id=who, workspace_id=plan["workspace_id"], role=role, via="session", runs=runs)
         return auth._SCOPE.set(scope)
     except Exception:  # noqa: BLE001 - tests without a workspace database
         return None
@@ -1708,7 +1783,7 @@ def view(plan: Dict[str, Any]) -> Dict[str, Any]:
                       "added_by": s.get("added_by"), "spent_usd": s.get("spent_usd") or 0,
                       "approved": bool(approval and (approval.get("steps") or {}).get(s["id"]) == fingerprint(s)),
                       "background": bool(s.get("job")), "args": s["args"] if s["status"] == WAITING else None,
-                      "fallback": _short(json.dumps(s["fallback"], ensure_ascii=False, default=str), 300)
+                      "fallback": json.dumps(s["fallback"], ensure_ascii=False, default=str)
                       if s.get("fallback") else None, "used_fallback": bool(s.get("used_fallback")),
                       "people": (s.get("estimate") or {}).get("people"),
                       "started_at": s.get("started_at"), "finished_at": s.get("finished_at")})

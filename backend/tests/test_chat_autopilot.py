@@ -48,7 +48,9 @@ class APExecutor(FakeExecutor):
             self.calls.append((name, copy.deepcopy(args), answers or approval))
             jid = secrets.token_hex(5)
             value = self.results.get(name, {"stage": "done", "tool": name})
-            self.bg[jid] = {"status": "running", "result": value}
+            cfg_name = ((args or {}).get("config") or {}).get("name") or "x"
+            self.bg[jid] = {"status": "running", "result": value, "label": name.replace("_", "-"),
+                            "args": ["cli", name.replace("_", "-"), f"/fake/home/scenarios/{cfg_name}/market_test.json"]}
             return {"job_id": jid, "label": name, "status": "running", "result_path": f"/fake/{jid}.out"}
         return super().call(name, args, answers=answers, allowed_urls=allowed_urls, approval=approval)
 
@@ -63,6 +65,11 @@ class APExecutor(FakeExecutor):
 
     def job_pid(self, job_id):
         return None
+
+    def find_jobs(self, since, until):
+        """The job files: every background job this fake started (started inside the window asked for)."""
+        return [{"id": jid, "label": j["label"], "args": j["args"], "started": since, "status": j["status"]}
+                for jid, j in self.bg.items()]
 
     def cancel_job(self, job_id, pid=None):
         self.cancelled.append(job_id)
@@ -80,6 +87,10 @@ class InlineScheduler:
     def __init__(self):
         self.svc = None
         self.jobs, self.queue, self.cancelled, self.workspaces = {}, [], [], []
+        self.details = {}
+
+    def detail(self, job_id):
+        return self.details.get(job_id, {"started_at": 1.0, "message": "failed"})
 
     def submit(self, plan_id, workspace):
         jid = f"job{len(self.jobs) + 1}"
@@ -928,6 +939,7 @@ def test_review_9_a_held_stretch_pauses_instead_of_running_again():
     plan = svc.get(pid)
     assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "restart" and plan["held_job"] == "job1"
     assert ex.calls == [] and sched.cancelled == [] and plan["spent_usd"] == pytest.approx(0.10)
+    assert "server restart or a connection error" in plan["pause"]["message"]
     svc.tick()
     sched.drain()
     assert ex.calls == []                                            # nothing runs until the user says so
@@ -948,3 +960,131 @@ def test_review_10_a_plan_stops_when_its_approver_leaves_the_workspace():
     plan = svc.get(plan["id"])
     assert plan["status"] == A.STOPPED and ex.calls == []
     assert any("no longer an editor" in c for c in plan["summary"]["could_not"])
+
+
+# ---------------------------------------------------------------------------------------------- review round 2 (PR #960)
+
+def test_review2_1_queue_admission_never_refuses_a_stretch_and_only_started_failures_count():
+    from app import jobs
+    cap = spend_cap.arm(0.01, label="another workspace's market test")["cap_id"]
+    spend_cap.mark_reached(cap)                                      # a cap reached elsewhere on the server
+    assert jobs._admit({"kind": "autopilot", "spends": True, "estimate_usd": None}, []) is None
+    assert jobs._admit({"kind": "survey", "spends": True, "estimate_usd": None}, []).startswith("fail:")
+    spend_cap.disarm(cap)
+
+    steps = [{"tool": "doctor", "phase": "setup", "args": {}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps)
+    for _ in range(3):                                               # failed before it started: never counted
+        job = svc.get(pid)["job"]
+        sched.jobs[job] = "failed"
+        sched.details[job] = {"started_at": None, "message": "failed before it started"}
+        sched.queue.clear()
+        svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.RUNNING and int(plan.get("job_failures") or 0) == 0
+    svc.mutate(pid, lambda p: p.update(job_failures=1))
+    sched.drain()                                                    # a stretch that finishes a step resets it
+    assert svc.get(pid)["status"] == A.DONE and svc.get(pid)["job_failures"] == 0
+
+
+def test_review2_2_a_job_started_just_before_a_crash_is_reattached_not_run_twice():
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_crash", "requirement": "Which ad?", "auto_personas": 10}}},
+             {"tool": "results", "phase": "review", "args": {"run": "@s1.run"}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.queue.clear()
+    action = svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    assert svc.get(pid)["steps"][0]["starting"]["out_dirs"]          # the marker is saved before the call
+    ex.call("market_test", action["args"], answers={"approve_spend": {}})   # the job starts, then the process dies
+    sched.jobs["job1"] = "needs_approval"
+    svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.RUNNING and plan["steps"][0]["job"] and sched.cancelled == ["job1"]
+    for job in ex.bg.values():
+        job.update(status="done", result={"stage": "done", "run": "ap_crash"})
+    svc.tick()
+    sched.drain()
+    assert svc.get(pid)["status"] == A.DONE and spend_steps(ex) == ["market_test"]   # one market test, not two
+
+
+def test_review2_2_an_orphaned_market_test_cap_is_read_and_lifted_before_a_rerun():
+    from app.services.chat_agent.bridge import engine_home
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_orphan", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.queue.clear()
+    svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_orphan"))
+    spend_cap.charge_tokens("claude-haiku-4-5", 250_000, 0)          # $0.25 under the market test's own cap
+    sched.jobs["job1"] = "failed"
+    svc.mutate(pid, lambda p: p.update(job="lost"))
+    svc.tick()
+    sched.drain()
+    assert spend_cap.status() is None                                # lifted, so the re-run was not refused
+    plan = svc.get(pid)
+    assert plan["steps"][0]["spent_usd"] >= 0.25 - 1e-9 and plan["status"] == A.DONE
+
+
+def _member(workspace, user, role):
+    from app.db import now_ms
+    with get_db().transaction() as conn:
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+                     (workspace, user, role, now_ms()))
+
+
+def test_review2_3_the_approver_not_the_creator_decides_whether_a_plan_keeps_running():
+    other, creator = _other_workspace()
+    with get_db().transaction() as conn:
+        approver = repo.create_user(conn, f"ap-{secrets.token_hex(3)}@example.test", "Approver", "$argon2id$fake")["id"]
+    _member(other, approver, "editor")
+    svc, ex, sched = make(TEST_STEPS)
+    plan = svc.create({"session_id": SESSION, "goal": "Test"}, workspace=other, user=creator)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=other, user=approver)
+    with get_db().transaction() as conn:
+        conn.execute("DELETE FROM memberships WHERE user_id=?", (creator,))   # the creator leaves
+    sched.drain()
+    assert svc.get(plan["id"])["status"] == A.DONE                   # the approver is still an editor
+
+    svc, ex, sched = make(TEST_STEPS)
+    plan = svc.create({"session_id": SESSION, "goal": "Test"}, workspace=other, user=approver)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=other, user=approver)
+    with get_db().transaction() as conn:
+        conn.execute("UPDATE memberships SET role='viewer' WHERE user_id=?", (approver,))   # demoted
+    sched.drain()
+    assert svc.get(plan["id"])["status"] == A.STOPPED and ex.calls == []
+
+
+def test_review2_4_team_mode_pauses_market_tests_too_and_says_so_on_the_card(monkeypatch):
+    monkeypatch.setattr(A, "_team_mode", lambda: True)
+    svc, ex, sched = make(TEST_STEPS)
+    plan = create(svc)
+    assert any("team mode" in n for n in A.view(plan)["notes"])
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]})
+    sched.drain()
+    plan = svc.get(plan["id"])
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "team_cap" and plan["pause"]["step"] == "s2"
+    assert [n for n, _, _ in ex.calls] == ["doctor"] and spend_cap.status() is None
+
+
+def test_review2_5_a_fallback_is_kept_only_if_the_card_can_show_all_of_it():
+    steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "x" * 400}},
+             {"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "fitloop_v1"}}]
+    svc, ex, sched = make(steps)
+    plan = create(svc)
+    view = A.view(plan)
+    assert plan["steps"][0]["fallback"] is None and any("longer than the plan card" in n for n in plan["notes"])
+    assert view["steps"][1]["fallback"] == '{"run": "fitloop_v1"}'
+
+
+def test_review2_6_a_held_stretch_does_not_claim_a_restart_when_it_was_an_error():
+    steps = [{"tool": "doctor", "phase": "setup", "args": {}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps)
+    sched.queue.clear()
+    sched.jobs[svc.get(pid)["job"]] = "needs_approval"               # e.g. a ConnectionError after model calls
+    svc.tick()
+    message = svc.get(pid)["pause"]["message"]
+    assert "The server restarted" not in message and "server restart or a connection error" in message

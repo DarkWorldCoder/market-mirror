@@ -189,6 +189,29 @@ class Executor:
         proc = (self.m.JOBS.get(job_id) or {}).get("proc")
         return proc.pid if proc is not None else None
 
+    def find_jobs(self, since: float, until: float) -> List[Dict[str, Any]]:
+        """Background jobs the MCP server started between two times, read from its job files (they outlive a
+        restart): [{id, label, args, started, status}]. Used to reattach a job whose id was never saved."""
+        folder = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs")
+        out = []
+        try:
+            names = [n for n in os.listdir(folder) if re.fullmatch(r"[a-f0-9]{10}\.json", n)]
+        except OSError:
+            return []
+        for name in names:
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            started = meta.get("started") if isinstance(meta, dict) else None
+            if not isinstance(started, (int, float)) or not since <= started <= until:
+                continue
+            out.append({"id": name[:-5], "label": str(meta.get("label") or ""),
+                        "args": [str(a) for a in meta.get("args") or []][:20], "started": float(started),
+                        "status": str(meta.get("status") or "running")})
+        return out
+
     def cancel_job(self, job_id: str, pid: Optional[int] = None) -> bool:
         """Stop a background job and the engine under it (SIGTERM to its process group) and record it as cancelled.
         A pid saved before a restart is only signalled while it still runs this job's worker."""
