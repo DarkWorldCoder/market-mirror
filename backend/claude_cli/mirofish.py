@@ -3610,8 +3610,26 @@ def cmd_run(c: Client, a) -> Any:
 # argparse
 # --------------------------------------------------------------------------
 
+def cli_version() -> str:
+    """Backend version from backend/pyproject.toml, then package metadata, then a fallback."""
+    pyproject = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pyproject.toml")
+    try:
+        with open(pyproject, encoding="utf-8") as fh:
+            m = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        from importlib import metadata
+        return metadata.version("mirofish-backend")
+    except Exception:
+        return "unknown"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mirofish", description="MarketMirror: test ads, messages, prices, launches and sales pitches on simulated buyers (MiroFish engine). Start with: quickstart.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {cli_version()}")
     p.add_argument("--base-url", default=DEFAULT_BASE_URL, help="backend URL (default %(default)s, env MIROFISH_URL)")
     p.add_argument("--pretty", action="store_true", help="indent JSON output")
     p.add_argument("--env-file", default=None, metavar="FILE",
