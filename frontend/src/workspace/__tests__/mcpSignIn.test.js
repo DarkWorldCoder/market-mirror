@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  MCP_PRESETS, authLine, authNeed, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction, signInLabel
+  MCP_PRESETS, activePresetFor, authLine, authNeed, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction, signInLabel
 } from '../connections.js'
 
 test('presets: https URLs, a documented sign-in method and the vendor docs for each', () => {
@@ -90,4 +90,29 @@ test('sign-in messages: only our origin and our shape', () => {
   assert.equal(oauthMessage({ data: { ...data, status: 'maybe' } }, 'x'), null)
   assert.equal(oauthMessage({ data }, 'http://localhost:3000').ok, true, 'a BroadcastChannel message has no origin to check')
   assert.equal(oauthMessage({ data: { ...data, status: 'failed' } }).ok, false)
+})
+
+test('review: the provider and its host come from the server check, not the preset or the MCP server', () => {
+  const meta = presetByName('Meta Ads')
+  const checked = { status: 'auth_required', auth: { type: 'oauth', usable: true, provider: 'other.example', issuer_host: 'auth.other.example', registration: 'manual', redirect_uri: 'http://localhost/cb/abc' } }
+  const need = authNeed({ test: checked, preset: meta })
+  assert.equal(need.provider, 'other.example', 'a preset name never covers a different sign-in service')
+  assert.equal(need.issuerHost, 'auth.other.example')
+  assert.equal(need.redirectUri, 'http://localhost/cb/abc', 'the per-issuer redirect address comes from the server')
+  assert.equal(authNeed({ preset: meta }).provider, 'Facebook', 'before any check the preset names its own service')
+  assert.equal(authNeed({ connector: { status: 'connected', auth: { type: 'oauth', signed_in: true, provider: 'Linear', issuer_host: 'mcp.linear.app' } } }).issuerHost, 'mcp.linear.app')
+})
+
+test('review: a chosen preset only describes its own address', () => {
+  assert.equal(activePresetFor('meta', '').id, 'meta')
+  assert.equal(activePresetFor('meta', 'https://mcp.facebook.com/ads').id, 'meta')
+  assert.equal(activePresetFor('meta', 'https://other.example/mcp'), null, 'edited address: no Facebook label')
+  assert.equal(activePresetFor('meta', 'https://mcp.linear.app/mcp').id, 'linear')
+  assert.equal(activePresetFor('ga', 'https://my-ga-bridge.example/mcp').id, 'ga', 'self-hosted presets keep their help for your own address')
+  assert.equal(activePresetFor('', 'https://mcp.stripe.com/').id, 'stripe')
+})
+
+test('review: a refused saved sign-in offers Reconnect and keeps the account line', () => {
+  assert.deepEqual(authLine({ status: 'auth_required', auth: { type: 'oauth', signed_in: true, account: 'ada@example.com' } }), { text: 'Signed in as ada@example.com', action: 'Reconnect' })
+  assert.deepEqual(authLine({ status: 'connected', auth: { type: 'oauth', signed_in: true, account: 'ada@example.com' } }), { text: 'Signed in as ada@example.com', action: '' })
 })
