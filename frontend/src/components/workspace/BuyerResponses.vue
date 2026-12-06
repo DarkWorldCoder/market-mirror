@@ -75,7 +75,7 @@
 import { computed, ref, watch } from 'vue'
 import { MessageCircle, Search, X } from 'lucide-vue-next'
 import WorkspacePager from './WorkspacePager.vue'
-import { SEGMENT_COLORS } from '../../workspace/geoPlace'
+import { segmentPalette } from '../../workspace/geoPlace'
 import { buildResponses, filterResponses, plainLabel, summarizeResponses } from '../../workspace/responses'
 
 const props = defineProps({
@@ -112,7 +112,9 @@ const summary = computed(() => summarizeResponses(rows.value))
 const segments = computed(() => summary.value.segments)
 const segOrder = computed(() => [...new Set(props.index.map((p) => p.segment || 'Unspecified segment'))])
 // the segment colour darkened, so white initials stay readable (4.5:1) on every segment colour
-const colorOf = (seg) => `color-mix(in srgb, ${SEGMENT_COLORS[Math.max(0, segOrder.value.indexOf(seg || 'Unspecified segment')) % SEGMENT_COLORS.length]} 72%, #000)`
+// the shared palette, so a segment has the same colour here as on the map and the globe
+const segPalette = computed(() => segmentPalette(segOrder.value))
+const colorOf = (seg) => `color-mix(in srgb, ${segPalette.value.colorOf(seg || 'Unspecified segment')} 72%, #000)`
 const shown = computed(() => filterResponses(rows.value, { verdict: verdict.value, source: source.value, segment: segment.value, objection: objection.value, q: q.value }))
 const paged = computed(() => shown.value.slice(page.value * size, (page.value + 1) * size))
 const filtered = computed(() => !!(q.value || verdict.value || source.value || segment.value || objection.value))

@@ -178,7 +178,7 @@ import LoadingSkeleton from './LoadingSkeleton.vue'
 import WorkspacePager from './WorkspacePager.vue'
 import AudiencePersonCard from './AudiencePersonCard.vue'
 import { api } from '../../workspace/api.js'
-import { SEGMENT_COLORS } from '../../workspace/geoPlace.js'
+import { segmentPalette } from '../../workspace/geoPlace.js'
 import { feedEdges } from '../../workspace/runActivity.js'
 import {
   FACETS, MAX_COMPARE, SORTS, VERDICT_LABEL, activeFilterCount, buildPeople, compareRows, csvFileName, decisionCard, emptyFilters,
@@ -238,7 +238,13 @@ const stale = computed(() => props.preloaded && !!props.dataFor && props.dataFor
 const src = computed(() => (props.preloaded ? (stale.value ? { config: null, survey: null, stats: null, story: null } : { config: props.config, survey: props.survey, stats: props.stats, story: props.story }) : own.value))
 const busy = computed(() => (props.preloaded ? props.loading && (stale.value || !props.config) : fetching.value))
 const index = computed(() => src.value.config?.persona_index || [])
-const rows = computed(() => buildPeople({ index: index.value, survey: src.value.survey, stats: src.value.stats, thoughts: thoughts.value, colors: SEGMENT_COLORS }))
+// one colour per segment from the shared palette (grey "Other segments" past the seventh), in the order buildPeople uses
+const segColors = computed(() => {
+  const segs = [...new Set(index.value.filter((p) => p && (p.kind || 'persona') === 'persona').map((p) => String(p.segment ?? '').trim() || 'Unspecified segment'))]
+  const palette = segmentPalette(segs)
+  return segs.map(palette.colorOf)
+})
+const rows = computed(() => buildPeople({ index: index.value, survey: src.value.survey, stats: src.value.stats, thoughts: thoughts.value, colors: segColors.value }))
 const byId = computed(() => new Map(rows.value.map((r) => [r.id, r])))
 const names = computed(() => Object.fromEntries(index.value.map((p) => [String(p.agent_id), p.name])))
 const edges = computed(() => feedEdges(src.value.story))
