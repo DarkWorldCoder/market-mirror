@@ -73,3 +73,12 @@ test('the chat provides the navigator and in-chat components use it', () => {
     assert.match(src, /<ChatRunLink /, file)
   }
 })
+
+test('a chat page has exactly one h1: the welcome heading, or the chat title once it has messages', () => {
+  const chat = readFileSync(new URL('../../components/workspace/ChatWorkspace.vue', import.meta.url), 'utf8')
+  const tpl = chat.slice(0, chat.indexOf('<script'))
+  assert.equal((tpl.match(/<h1[ >]/g) || []).length, 2)
+  // one sits in the empty state (v-if), the other inside the v-else message list, so only one renders at a time
+  assert.match(tpl, /<div v-if="!messages.length" class="direct-welcome">[\s\S]*?<h1>/)
+  assert.match(tpl, /<div v-else class="direct-messages">\s*<!--[^>]*-->\s*<h1 class="sr-only">\{\{ chatHeading \}\}<\/h1>/)
+})

@@ -18,6 +18,8 @@
 
       </div>
       <div v-else class="direct-messages">
+        <!-- [chat-inline] the page's one heading once the chat has started: its title, for screen readers -->
+        <h1 class="sr-only">{{ chatHeading }}</h1>
         <article v-for="m in messages" :key="m.id" class="direct-message" :class="[m.role,{'other-member':m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id}]">
           <div v-if="m.role === 'assistant'" class="direct-message-label"><MarketMirrorLogo class="direct-mini-mark" :size="23" />MarketMirror</div>
           <MarkdownText v-if="m.role === 'assistant'" :text="m.content" /><div v-else class="direct-message-text">{{ m.content }}</div>
@@ -211,6 +213,12 @@ const { copiedMessage, copyMessage } = useChatCopyFeedback(() => {
 const retainedContext = computed(() => buildConversationContext(messages.value, context.value, undefined, selectedPage.value))
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
+// [chat-inline] the chat's title (as the sidebar shows it), else its first message
+const chatHeading = computed(() => {
+  const first = messages.value.find((m) => m.role === 'user')?.content
+  const saved = conversationId.value ? stored().find((c) => c.id === conversationId.value) : null
+  return String(saved?.customTitle || saved?.title || first || 'Chat').slice(0, 120)
+})
 // [chat-inline] the agent's reply message is on screen and shows its own pending line
 const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
