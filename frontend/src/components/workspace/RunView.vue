@@ -143,6 +143,7 @@
                 <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
               </div>
               <p class="ws-note">{{ modeNote }}</p>
+              <span class="ws-sr-only" aria-live="polite">{{ modeAnnounce }}</span>
             </div>
           </div>
           </details>
@@ -184,6 +185,7 @@ import BrainResponseSection from './BrainResponseSection.vue'
 import LandingAnalysis from './LandingAnalysis.vue'
 import { announcementFor } from '../../workspace/chatAnnounce.js'
 import { brainRows } from '../../workspace/brainResponse.js'
+import { modeIndexFromShortcut } from '../../workspace/runModeShortcut.js'
 import { funnelRows, pricingText, reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { hasFeed, loadProblem, queryForTab, reportDownloadFile, runCardStats, runHeading, savedStatus } from '../../workspace/runCard.js'
 // each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
@@ -246,7 +248,7 @@ const modes = [
   { id: 'report', label: 'Report agent', title: 'One or more model calls to your provider' },
   { id: 'focus', label: 'Focus group', title: 'About 4 model calls per person per question' }
 ]
-const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false)
+const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false), modeAnnounce = ref('')
 const downloading = ref(false), opening = ref(false)
 
 const storeKey = computed(() => `mm-chat-${props.name}`)
@@ -319,9 +321,14 @@ function refreshVisibleRun() {
 }
 function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
 function onModeKey(e) {
-  if (!e.altKey || !/^[1-4]$/.test(e.key)) return
+  const index = modeIndexFromShortcut(e, tab.value)
+  if (index < 0) return
   e.preventDefault()
-  mode.value = modes[Number(e.key) - 1].id
+  mode.value = modes[index].id
+  askOpen.value = true
+  // clear first, then set on the next tick, so pressing the same shortcut again still changes the live region
+  modeAnnounce.value = ''
+  nextTick(() => { modeAnnounce.value = `Chat mode: ${modes[index].label}` })
 }
 onMounted(() => {
   refreshTimer = setInterval(refreshVisibleRun, 8000)
