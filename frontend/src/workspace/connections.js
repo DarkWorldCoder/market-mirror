@@ -5,7 +5,10 @@
 export function connectorStatus(connector) {
   const status = connector?.status
   if (status === 'connected') return { tone: 'ok', label: 'Connected' }
-  if (status === 'auth_required') return { tone: 'error', label: 'Sign-in failed' }
+  if (status === 'expired') return { tone: 'error', label: 'Sign-in expired' }
+  if (status === 'auth_required') {
+    return connector?.auth?.type === 'oauth' && !connector?.auth?.signed_in ? { tone: 'info', label: 'Needs sign-in' } : { tone: 'error', label: 'Not accepted' }
+  }
   if (status === 'error') return { tone: 'error', label: 'Error' }
   return { tone: 'idle', label: 'Not checked' }
 }
@@ -174,4 +177,149 @@ export const SAVED_TOKEN_MESSAGE = 'Enter the token again, or remove it, to save
 export function tokenMoveError({ editing = false, savedToken = false, savedUrl = '', url = '', token = '', clearToken = false } = {}) {
   if (!editing || !savedToken || token || clearToken) return ''
   return String(url).trim() === String(savedUrl).trim() ? '' : SAVED_TOKEN_MESSAGE
+}
+
+// ---- MCP sign-in, presets and custom headers ----------------------------------------------------------------
+
+/**
+ * Quick-start servers. Each URL and sign-in method comes from the vendor's own documentation (`docs`), checked
+ * 2026-12-04. `auth`: 'oauth' (a sign-in page; the client is registered automatically), 'oauth_client' (a sign-in
+ * page with a client ID you register with the vendor), 'self_hosted' (no hosted server; run the vendor's server).
+ */
+export const MCP_PRESETS = [
+  // https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started
+  // Facebook Login with your Meta app ID as the client ID, or a user / system-user access token
+  // (ads_mcp_management plus ads_read or ads_management).
+  { id: 'meta', name: 'Meta Ads', brand: 'meta', provider: 'Facebook', url: 'https://mcp.facebook.com/ads', auth: 'oauth_client', tokenOk: true,
+    docs: 'https://developers.facebook.com/documentation/ads-commerce/ads-ai-connectors/ads-mcp-server/ads-mcp-server-get-started',
+    tip: 'Sign in with Facebook using your Meta app ID as the client ID, or paste an access token with ads_read.' },
+  // https://developers.google.com/analytics/devguides/MCP : a server you run (pipx run analytics-mcp); Google hosts no remote endpoint.
+  { id: 'ga', name: 'Google Analytics', brand: 'googleanalytics', provider: 'Google', url: '', auth: 'self_hosted',
+    docs: 'https://developers.google.com/analytics/devguides/MCP',
+    tip: 'Google publishes this server as a program you run yourself. Put it behind your own https address and paste that address.' },
+  // https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector : OAuth with PKCE, your app's client
+  { id: 'hubspot', name: 'HubSpot', brand: 'hubspot', provider: 'HubSpot', url: 'https://mcp.hubspot.com', auth: 'oauth_client',
+    docs: 'https://developers.hubspot.com/docs/apps/developer-platform/build-apps/create-a-custom-mcp-connector',
+    tip: 'HubSpot signs you in through an app you create in HubSpot. Paste its client ID and secret.' },
+  // https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server : OAuth with dynamic client registration
+  { id: 'klaviyo', name: 'Klaviyo', brand: 'klaviyo', provider: 'Klaviyo', url: 'https://mcp.klaviyo.com/mcp', auth: 'oauth',
+    docs: 'https://developers.klaviyo.com/en/docs/connect_to_the_klaviyo_mcp_server', tip: 'Sign in with an Owner, Admin or Manager account.' },
+  // https://posthog.com/docs/model-context-protocol/faq : OAuth, or a personal API key made with the MCP Server preset
+  { id: 'posthog', name: 'PostHog', brand: 'posthog', provider: 'PostHog', url: 'https://mcp.posthog.com/mcp', auth: 'oauth', tokenOk: true,
+    docs: 'https://posthog.com/docs/model-context-protocol/faq', tip: 'Sign in with PostHog, or paste a personal API key made with the MCP Server preset.' },
+  // https://docs.stripe.com/mcp : OAuth, or an agent API key as a bearer token
+  { id: 'stripe', name: 'Stripe', brand: 'stripe', provider: 'Stripe', url: 'https://mcp.stripe.com', auth: 'oauth', tokenOk: true,
+    docs: 'https://docs.stripe.com/mcp', tip: 'Sign in with Stripe, or paste an agent API key.' },
+  // https://developers.notion.com/guides/mcp/get-started-with-mcp : OAuth
+  { id: 'notion', name: 'Notion', brand: 'notion', provider: 'Notion', url: 'https://mcp.notion.com/mcp', auth: 'oauth',
+    docs: 'https://developers.notion.com/guides/mcp/get-started-with-mcp', tip: 'Sign in with Notion and choose the pages to share.' },
+  // https://linear.app/docs/mcp : OAuth 2.1 with dynamic client registration, or an API key as a bearer token
+  { id: 'linear', name: 'Linear', brand: 'linear', provider: 'Linear', url: 'https://mcp.linear.app/mcp', auth: 'oauth', tokenOk: true,
+    docs: 'https://linear.app/docs/mcp', tip: 'Sign in with Linear, or paste an API key.' }
+]
+
+export function presetByName(name) { return MCP_PRESETS.find(p => p.name === name || p.id === name) || null }
+export function presetForUrl(url) {
+  const value = String(url || '').trim().replace(/\/+$/, '')
+  return value ? MCP_PRESETS.find(p => p.url && p.url === value) || null : null
+}
+
+/**
+ * How the server wants you to sign in: from the last check, else the saved connector, else the preset.
+ * Returns { type: 'oauth' | 'bearer' | 'none' | 'unknown', provider, usable, needsClientId, redirectUri, signedIn, account, error }.
+ */
+export function authNeed({ test = null, connector = null, preset = null } = {}) {
+  const detected = test?.auth || connector?.auth?.detected || null
+  const provider = (name) => preset?.provider || name || preset?.name || 'the provider'
+  if (detected?.type === 'oauth' && test?.status !== 'connected') {
+    return { type: 'oauth', provider: provider(detected.provider), usable: detected.usable !== false, error: detected.error || '',
+      needsClientId: detected.registration === 'manual', redirectUri: detected.redirect_uri || '', signedIn: false, account: '' }
+  }
+  if (test?.status === 'connected') {
+    return { type: test.auth?.type || 'none', provider: provider(test.auth?.provider), signedIn: !!test.auth?.signed_in, account: test.auth?.account || '' }
+  }
+  if (detected?.type === 'bearer') return { type: 'bearer' }
+  if (connector?.auth?.type === 'oauth') {
+    return { type: 'oauth', provider: provider(connector.auth.provider), usable: true, needsClientId: !!connector.auth.client_id_configured,
+      signedIn: !!connector.auth.signed_in && connector.status !== 'expired', account: connector.auth.account || '', redirectUri: '' }
+  }
+  if (connector?.token_configured) return { type: 'bearer' }
+  if (preset?.auth === 'oauth' || preset?.auth === 'oauth_client') {
+    return { type: 'oauth', provider: provider(), usable: true, needsClientId: preset.auth === 'oauth_client', expected: true, signedIn: false, redirectUri: '' }
+  }
+  return { type: 'unknown' }
+}
+
+export function signInLabel(provider = '') {
+  const name = String(provider || '').trim()
+  return name && name !== 'the provider' ? `Sign in with ${name}` : 'Sign in'
+}
+
+/**
+ * The dialog's one primary action. `state`: { test, need, busy, clientId, token, useToken, valid }.
+ * Returns { action: 'signin' | 'save', label, disabled }.
+ */
+export function primaryAction(state = {}) {
+  const { test = null, need = { type: 'unknown' }, busy = '', clientId = '', token = '', useToken = false, valid = true } = state
+  const blocked = !!busy || !valid
+  if (need.type === 'oauth' && need.signedIn) return { action: 'save', label: 'Save', disabled: blocked }
+  if (need.type === 'oauth' && !useToken && !token) {
+    const missing = need.needsClientId && !String(clientId).trim()
+    return { action: 'signin', label: signInLabel(need.provider), disabled: blocked || need.usable === false || missing }
+  }
+  if (!test) return { action: 'save', label: 'Save', disabled: true }
+  return { action: 'save', label: test.status === 'connected' ? 'Save' : 'Save anyway', disabled: blocked }
+}
+
+/** One line under a saved server: who is signed in, or what to do next (`action` is a button label). */
+export function authLine(connector = {}) {
+  const auth = connector.auth || {}
+  if (auth.type === 'oauth') {
+    if (connector.status === 'expired') return { text: '', action: 'Reconnect' }   // the badge already says it
+    if (auth.signed_in) return { text: auth.account ? `Signed in as ${auth.account}` : `Signed in${auth.provider ? ` with ${auth.provider}` : ''}`, action: '' }
+    return { text: `Not signed in${auth.provider ? ` to ${auth.provider}` : ''}`, action: 'Sign in' }
+  }
+  if (connector.token_configured) return { text: 'Access token saved', action: '' }
+  const headers = connector.header_names || []
+  if (headers.length) return { text: `${headers.length} custom ${headers.length === 1 ? 'header' : 'headers'}`, action: '' }
+  return { text: '', action: '' }
+}
+
+const REFUSED_HEADERS = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection', 'te', 'trailer', 'trailers',
+  'transfer-encoding', 'upgrade', 'host', 'content-length', 'content-type', 'accept', 'mcp-session-id', 'mcp-protocol-version', 'cookie', 'expect', 'forwarded'])
+const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f]/
+
+/** Errors per custom header row (index -> message), the same rules as the server. `saved` names keep their saved value when left blank. */
+export function headerErrors(rows = [], saved = []) {
+  const errors = {}
+  const seen = new Set()
+  const keep = new Set(saved.map(n => String(n).toLowerCase()))
+  rows.forEach((row, i) => {
+    const name = String(row?.name || '').trim()
+    const value = String(row?.value || '')
+    if (!name && !value) return
+    const lower = name.toLowerCase()
+    if (!HEADER_NAME.test(name)) errors[i] = 'Use letters, digits and - in the name.'
+    else if (REFUSED_HEADERS.has(lower) || lower.startsWith('sec-') || lower.startsWith('proxy-')) errors[i] = `${name} cannot be set here.`
+    else if (seen.has(lower)) errors[i] = `${name} is listed twice.`
+    else if (CONTROL.test(value)) errors[i] = 'Use a single line.'
+    else if (!value && !keep.has(lower)) errors[i] = 'Enter a value.'
+    seen.add(lower)
+  })
+  return errors
+}
+
+/** The header rows to send, empty rows dropped. */
+export function headersBody(rows = []) {
+  return rows.filter(r => String(r?.name || '').trim() || String(r?.value || '')).map(r => ({ name: String(r.name || '').trim(), value: String(r.value || '') }))
+}
+
+/** A sign-in result from the callback window. Only our own origin and our message shape count. */
+export function oauthMessage(event, origin) {
+  const data = event?.data
+  if (event && 'origin' in event && event.origin !== origin) return null
+  if (!data || data.type !== 'mm-oauth' || typeof data.connector !== 'string' || !['connected', 'failed'].includes(data.status)) return null
+  return { connector: data.connector, ok: data.status === 'connected', message: String(data.message || '').slice(0, 300) }
 }
