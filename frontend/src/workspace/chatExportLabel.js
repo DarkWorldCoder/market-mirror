@@ -5,3 +5,7 @@ export function chatExportLabel(m, accountId) {
   const speaker = m.role === 'user' && !isOwn ? m.author?.email || 'Teammate' : m.role === 'user' ? 'You' : 'MarketMirror'
   return m.kind === 'comment' ? `${speaker} · Team note` : speaker
 }
+
+export function escapeMarkdownLabel(label) {
+  return String(label).replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, '\\$1')
+}

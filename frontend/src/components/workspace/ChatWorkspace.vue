@@ -181,9 +181,9 @@ import { cloudAccount, cloudSyncError, retryCloudSync, postTeamNote } from '../.
 import { streamChat } from '../../workspace/chatStream'
 import { api, authHeaders, token } from '../../workspace/api.js'
 import { chatFilename } from '../../workspace/chatFilename.js'
-import { chatExportLabel } from '../../workspace/chatExportLabel.js'
+import { chatExportLabel, escapeMarkdownLabel } from '../../workspace/chatExportLabel.js'
 import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
-import { canEdit, signedIn } from '../../workspace/account.js'
+import { account, canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
 import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
@@ -269,7 +269,7 @@ function retryAnswer(m) {
 function exportChat() {
   const title = stored().find((c) => c.id === conversationId.value)?.title || messages.value.find((m) => m.role === 'user')?.content?.slice(0, 80) || 'MarketMirror chat'
   const lines = [`# ${title}`, '', '_Answers about simulated buyers are simulated. Check decisions with real people before you spend._', '']
-  for (const m of messages.value) if (m.content) lines.push(`**${chatExportLabel(m, cloudAccount.value?.account?.id)}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
+  for (const m of messages.value) if (m.content) lines.push(`**${escapeMarkdownLabel(chatExportLabel(m, account.value.account?.id || cloudAccount.value?.account?.id))}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
   const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' }))
   const a = Object.assign(document.createElement('a'), { href: url, download: chatFilename(String(title)) })
   a.click()
