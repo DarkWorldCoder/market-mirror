@@ -107,6 +107,7 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.cards.push({ type: 'artifact', ...data })
   } else if (name === 'approval_request') {
     state.pending = data
+    arrivedApprovals.add(data.id)
     state.cards.push({ type: 'approval', card: data, answered: null })
   } else if (name === 'error') {
     state.status = 'error'
@@ -118,6 +119,24 @@ export function reduceAgentEvent(state, name, data = {}) {
     if (data.status !== 'waiting') state.pending = null
   }
   return state
+}
+
+// ids of approval requests that arrived live and have not been mounted yet
+const arrivedApprovals = new Set()
+
+/**
+ * Text to announce for an approval card, once: only for a request that arrived live and is still open.
+ * A card that mounts again later (thread switch, list re-render, scrolling back) returns null.
+ */
+export function consumeApprovalAnnouncement(card, answered = null) {
+  if (!card || !arrivedApprovals.delete(card.id) || answered) return null
+  return `Approval needed: ${card.title || 'Before I go on'}`
+}
+
+/** Focus the new card unless the person is typing in a field, so their input is not interrupted. */
+export function approvalFocusWanted(el) {
+  if (!el) return true
+  return !(el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
 }
 
 /** Mark the card a user answered, so it shows what they chose and cannot be answered twice. */
