@@ -27,23 +27,39 @@ def _ensure_utf8_stdout():
 LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), 'logs')
 
 
+def _file_log_level() -> int:
+    """
+    文件日志级别: MM_LOG_LEVEL 优先; 否则生产环境(MM_ENV=production)为 INFO, 其余为 DEBUG
+    """
+    configured = os.environ.get('MM_LOG_LEVEL', '').strip().upper()
+    if configured:
+        level = logging.getLevelName(configured)
+        if isinstance(level, int):
+            return level
+    if os.environ.get('MM_ENV', '').strip().lower() == 'production':
+        return logging.INFO
+    return logging.DEBUG
+
+
 def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.Logger:
     """
     设置日志器
-    
+
     Args:
         name: 日志器名称
         level: 日志级别
-        
+
     Returns:
         配置好的日志器
     """
     # 确保日志目录存在
     os.makedirs(LOG_DIR, exist_ok=True)
-    
+
+    file_level = _file_log_level()
+
     # 创建日志器
     logger = logging.getLogger(name)
-    logger.setLevel(level)
+    logger.setLevel(min(level, file_level))
     
     # 阻止日志向上传播到根 logger，避免重复输出
     logger.propagate = False
@@ -71,7 +87,7 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
         backupCount=5,
         encoding='utf-8'
     )
-    file_handler.setLevel(logging.DEBUG)
+    file_handler.setLevel(file_level)
     file_handler.setFormatter(detailed_formatter)
     
     # 2. 控制台处理器 - 简洁日志（INFO及以上）

@@ -301,7 +301,6 @@ def generate_ontology():
         additional_context = request.form.get('additional_context', '')
         
         logger.debug(f"项目名称: {project_name}")
-        logger.debug(f"模拟需求: {simulation_requirement[:100]}...")
         
         if not simulation_requirement:
             return jsonify({
