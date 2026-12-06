@@ -5,7 +5,7 @@
     <template v-else>
       <ol class="ovi-bars" :aria-label="`${rows.length} audience groups, most frequent first`">
         <li v-for="(row, i) in rows" :key="row.segment">
-          <div class="ovi-bar-top"><strong>{{ row.segment }}</strong><span>{{ row.rate == null ? 'No survey rate' : `${pct(row.rate)} said yes` }}</span></div>
+          <div class="ovi-bar-top"><strong :title="row.segment">{{ row.segment }}</strong><span>{{ row.rate == null ? 'No survey rate' : `${pct(row.rate)} said yes` }}</span></div>
           <div class="ovi-bar" aria-hidden="true"><span :style="{ width: widths[i] + '%' }"></span></div>
           <small class="ovi-bar-meta">In {{ row.runs }} {{ plural(row.runs, { one: 'run', other: 'runs' }) }} · {{ number(row.people) }} simulated {{ plural(row.people, { one: 'person', other: 'people' }) }}</small>
         </li>

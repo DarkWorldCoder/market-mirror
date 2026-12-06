@@ -1,7 +1,7 @@
 <template>
   <article class="pp" :class="[layout, { brand: post.isBrand }]" :aria-label="`${styleLabel} post by ${post.who}, simulated`">
     <!-- Reddit-style: vote column on the left -->
-    <div v-if="layout === 'forum'" class="pp-votes" aria-label="Score">
+    <div v-if="layout === 'forum'" class="pp-votes"><span class="sr-only">Score</span>
       <ArrowBigUp :size="18" aria-hidden="true" /><b>{{ fmt(score) }}</b><ArrowBigDown :size="18" aria-hidden="true" />
     </div>
 
@@ -36,10 +36,10 @@
       </div>
 
       <footer class="pp-actions">
-        <span :aria-label="`${post.comments.length} replies`"><MessageCircle :size="15" aria-hidden="true" />{{ fmt(post.comments.length) }}</span>
+        <span role="img" :aria-label="`${post.comments.length} replies`"><MessageCircle :size="15" aria-hidden="true" />{{ fmt(post.comments.length) }}</span>
         <span v-if="layout === 'feed'" role="img" :aria-label="`${fmt(shares)} ${shares === 1 ? 'share' : 'shares'}`"><Repeat2 :size="15" aria-hidden="true" />{{ fmt(shares) }}</span>
-        <span v-if="layout === 'feed'" :aria-label="`${post.likes ?? 0} likes`"><Heart :size="15" aria-hidden="true" />{{ fmt(post.likes || 0) }}</span>
-        <span v-if="Number.isFinite(post.dislikes) && post.dislikes > 0" :aria-label="`${post.dislikes} dislikes`"><ThumbsDown :size="15" aria-hidden="true" />{{ fmt(post.dislikes) }}</span>
+        <span v-if="layout === 'feed'" role="img" :aria-label="`${post.likes ?? 0} likes`"><Heart :size="15" aria-hidden="true" />{{ fmt(post.likes || 0) }}</span>
+        <span v-if="Number.isFinite(post.dislikes) && post.dislikes > 0" role="img" :aria-label="`${post.dislikes} dislikes`"><ThumbsDown :size="15" aria-hidden="true" />{{ fmt(post.dislikes) }}</span>
         <span v-if="sentimentText" class="pp-sentiment">{{ sentimentText }}</span>
       </footer>
 
@@ -68,7 +68,8 @@ import { plural } from '../../workspace/plural.js'
 
 const props = defineProps({ post: { type: Object, required: true }, sentimentMethod: { type: String, default: '' } })
 const limit = ref(2)
-const PALETTE = ['#25785d', '#507cba', '#a76a40', '#9568aa', '#ab8834', '#278d99', '#b0606b', '#5e7f40']
+// darker than the chart colours so white initials pass 4.5:1
+const PALETTE = ['#1f6a51', '#41689e', '#8a5733', '#7c5590', '#7a6020', '#1f6f7a', '#944f59', '#4d6934']
 const hash = (v) => [...String(v || '')].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7)
 const colorFor = (seg) => PALETTE[hash(seg) % PALETTE.length]
 const initialsFor = (name) => String(name || '?').split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join('').toUpperCase()
@@ -116,7 +117,7 @@ const sentimentText = computed(() => {
 .pp-community { font-weight: 650; font-size: 12.5px; }
 .pp-meta::before { content: '· '; }
 .pp-tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; flex: none; max-width: 45%; }
-.pp-tag { font-size: 10.5px; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; color: var(--muted); white-space: nowrap; }
+.pp-tag { font-size: 11px; border: 1px solid var(--line); border-radius: 999px; padding: 0 7px; color: var(--muted); white-space: nowrap; }
 .pp-tag.sim { color: var(--warm); border-color: color-mix(in srgb, var(--warm) 45%, var(--line)); }
 .pp-tag.brand { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
 .pp-reposted { display: flex; align-items: center; gap: 5px; margin: 8px 0 0; font-size: 12px; color: var(--muted); }
@@ -140,7 +141,8 @@ const sentimentText = computed(() => {
 .pp-reply-head span { color: var(--muted); font-size: 11.5px; }
 .pp-reply-text { margin: 2px 0 0; font-size: 13px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .pp-reply-likes { display: inline-flex; align-items: center; gap: 3px; margin: 3px 0 0; font-size: 11.5px; color: var(--muted); }
-.pp-more { margin-top: 8px; border: 0; background: none; padding: 4px 0; color: var(--accent); font-size: 12.5px; cursor: pointer; }
+.pp-more { display: inline-flex; align-items: center; min-height: 32px; margin-top: 6px; border: 0; background: none; padding: 0; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 550; cursor: pointer; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .pp-more:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 @media (max-width: 600px) {
   .pp { padding: 12px; }

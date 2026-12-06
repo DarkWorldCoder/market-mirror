@@ -7,13 +7,20 @@
       </div>
       <Button size="sm" @click="openAdd()"><Plus />Add MCP server</Button>
     </div>
-    <p v-if="error" class="mm-conn-error" role="alert">{{ error }}</p>
     <p class="ws-sr-only" role="status" aria-live="polite">{{ announce }}</p>
-    <LoadingSkeleton v-if="loading && !connectors.length" :lines="3" label="Loading your MCP servers" />
-    <div v-else-if="!connectors.length" class="mm-empty">
+    <LoadingSkeleton v-if="loading && !loaded" :lines="3" label="Loading your MCP servers" />
+    <div v-else-if="error && !loaded" class="ms-alert" role="alert">
+      <CircleAlert :size="16" aria-hidden="true" />
+      <span>{{ error }}</span>
+      <Button variant="outline" size="sm" :disabled="loading" @click="load">Try again</Button>
+    </div>
+    <template v-else>
+    <div v-if="error" class="ms-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><Button variant="ghost" size="sm" @click="error = ''">Dismiss</Button></div>
+    <div v-if="!connectors.length" class="mm-empty ms-empty">
       <Plug aria-hidden="true" />
       <b>No MCP servers yet</b>
-      Add one by pasting its https address. Meta Ads and Google Analytics have quick presets.
+      <span>Add one by pasting its https address, or start from a preset.</span>
+      <span class="ms-empty-actions"><Button variant="outline" size="sm" @click="openAdd('Meta Ads')"><BrandIcon brand="meta" :size="15" />Meta Ads</Button><Button variant="outline" size="sm" @click="openAdd('Google Analytics')"><BrandIcon brand="googleanalytics" :size="15" />Google Analytics</Button></span>
     </div>
     <div v-else class="mm-conn-list">
       <article v-for="c in connectors" :key="c.id" class="mm-conn-card" :aria-labelledby="`mcp-${c.id}-name`">
@@ -27,7 +34,7 @@
           </div>
         </div>
         <div class="mm-conn-actions">
-          <button type="button" class="mm-switch" role="switch" :aria-checked="c.enabled" :disabled="busy === c.id" @click="patch(c, { enabled: !c.enabled })"><span aria-hidden="true"></span>Use in chat</button>
+          <span class="ms-switch-row"><SwitchRoot :id="`mcp-${c.id}-chat`" class="ms-switch" :model-value="c.enabled" :disabled="busy === c.id" @update:model-value="value => patch(c, { enabled: value })"><SwitchThumb class="ms-thumb" /></SwitchRoot><label :for="`mcp-${c.id}-chat`">Use in chat</label></span>
           <span class="spacer"></span>
           <Button variant="outline" size="sm" :disabled="!!busy" @click="discover(c)"><LoaderCircle v-if="busy === `check:${c.id}`" class="mm-spin" />{{ busy === `check:${c.id}` ? 'Testing…' : 'Test' }}</Button>
           <Button variant="ghost" size="sm" @click="openEdit(c)"><Pencil />Edit</Button>
@@ -38,7 +45,7 @@
         <div v-if="open.includes(c.id) && c.tools.length" :id="`mcp-${c.id}-tools`" class="mm-tools">
           <input v-if="c.tools.length > 6" v-model="toolSearch[c.id]" type="search" :aria-label="`Search tools in ${c.name}`" placeholder="Search tools" />
           <div v-for="tool in visibleTools(c)" :key="tool.name" class="mm-tool">
-            <button type="button" class="mm-switch" role="switch" :aria-checked="c.allowed_tools.includes(tool.name)" :aria-label="`Allow ${tool.name} in chat`" :disabled="!toolHint(tool).usable || busy === c.id" @click="toggleTool(c, tool.name)"><span aria-hidden="true"></span></button>
+            <SwitchRoot class="ms-switch ms-tool-switch" :model-value="c.allowed_tools.includes(tool.name)" :aria-label="`Allow ${tool.name} in chat`" :disabled="!toolHint(tool).usable || busy === c.id" @update:model-value="toggleTool(c, tool.name)"><SwitchThumb class="ms-thumb" /></SwitchRoot>
             <div><b>{{ tool.name }}</b><small v-if="tool.description">{{ tool.description }}</small><span class="mm-badge" :class="toolHint(tool).usable ? 'ok' : 'idle'">{{ toolHint(tool).label }}</span><small v-if="!toolHint(tool).usable">Chat can only use tools the server marks read-only.</small></div>
           </div>
           <p v-if="!visibleTools(c).length" class="mm-conn-help">No tools match.</p>
@@ -46,6 +53,7 @@
         </div>
       </article>
     </div>
+    </template>
 
     <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
       <DialogContent class="ws-overlay mm-mcp-dialog" :data-theme="theme">
@@ -53,15 +61,15 @@
         <form class="mm-form" novalidate @submit.prevent="save">
           <div v-if="!editing" class="mm-presets" role="group" aria-label="Quick presets"><span>Quick start:</span><Button type="button" variant="outline" size="sm" @click="preset('Meta Ads')"><BrandIcon brand="meta" :size="15" />Meta Ads</Button><Button type="button" variant="outline" size="sm" @click="preset('Google Analytics')"><BrandIcon brand="googleanalytics" :size="15" />Google Analytics</Button></div>
           <p v-if="presetNote" class="mm-note" style="margin:0">{{ presetNote }} <a v-if="presetDocs" :href="presetDocs" target="_blank" rel="noopener noreferrer">Setup guide<span class="ws-sr-only"> (opens in a new tab)</span> ↗</a></p>
-          <label class="mm-field">Name<input v-model="draft.name" class="mm-input" maxlength="100" autocomplete="off" placeholder="For example: Ads account" :aria-invalid="!!shownErrors.name" aria-describedby="mcp-name-err" @blur="touched.name = true" /><small v-if="shownErrors.name" id="mcp-name-err" class="err">{{ shownErrors.name }}</small></label>
+          <label class="mm-field">Name<input v-model="draft.name" class="mm-input" maxlength="100" autocomplete="off" placeholder="For example: Ads account" :aria-invalid="!!shownErrors.name" :aria-describedby="shownErrors.name ? 'mcp-name-err' : undefined" @blur="touched.name = true" /><small v-if="shownErrors.name" id="mcp-name-err" class="err">{{ shownErrors.name }}</small></label>
           <label class="mm-field">Server address<input v-model="draft.url" class="mm-input" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-server.example/mcp" :aria-invalid="!!shownErrors.url" aria-describedby="mcp-url-help" @blur="touched.url = true" /><small v-if="shownErrors.url" id="mcp-url-help" class="err">{{ shownErrors.url }}</small><small v-else id="mcp-url-help">A public https address that speaks Streamable HTTP. Servers that only run on your computer (stdio) cannot be added here.</small></label>
-          <div class="mm-field"><label for="mcp-token">Access token <small>(optional)</small></label><div class="mm-secret"><input id="mcp-token" v-model="draft.token" class="mm-input" :type="showToken ? 'text' : 'password'" autocomplete="new-password" spellcheck="false" :placeholder="editing && savedToken ? 'Saved. Leave blank to keep it' : 'Only if the server asks for one'" aria-describedby="mcp-token-help" /><Button type="button" variant="outline" size="sm" :aria-pressed="showToken" :aria-label="showToken ? 'Hide token' : 'Show token'" @click="showToken = !showToken"><EyeOff v-if="showToken" /><Eye v-else /></Button></div><small id="mcp-token-help">Sent as a bearer token. It stays on this computer and is never shown again. Custom headers and sign-in pages (OAuth) are not supported.</small><label v-if="editing && savedToken" class="mm-check"><input v-model="clearToken" type="checkbox" />Remove the saved token</label></div>
+          <div class="mm-field"><label for="mcp-token">Access token <small>(optional)</small></label><div class="mm-secret"><input id="mcp-token" v-model="draft.token" class="mm-input" :type="showToken ? 'text' : 'password'" autocomplete="new-password" spellcheck="false" :placeholder="editing && savedToken ? 'Saved. Leave blank to keep it' : 'Only if the server asks for one'" aria-describedby="mcp-token-help" /><Button type="button" variant="outline" size="sm" :aria-pressed="showToken" :aria-label="showToken ? 'Hide token' : 'Show token'" @click="showToken = !showToken"><EyeOff v-if="showToken" /><Eye v-else /></Button></div><small id="mcp-token-help">Sent as a bearer token. It stays on this computer and is never shown again. Custom headers and sign-in pages (OAuth) are not supported.</small><span v-if="editing && savedToken" class="ms-switch-row ms-check"><SwitchRoot id="mcp-clear-token" v-model="clearToken" class="ms-switch"><SwitchThumb class="ms-thumb" /></SwitchRoot><label for="mcp-clear-token">Remove the saved token</label></span></div>
           <details class="mm-advanced"><summary><ChevronRight aria-hidden="true" />Advanced</summary><div><label class="mm-field">Protocol version<select v-model="draft.protocol_version" class="mm-input"><option value="2025-11-25">2025-11-25 (newest)</option><option value="2025-06-18">2025-06-18</option></select><small>Change this only if the server says it needs the older version.</small></label></div></details>
           <div class="mm-test" aria-live="polite">
             <p v-if="test?.status === 'connected'" class="mm-conn-ok"><CheckCircle2 :size="14" /> Connected. {{ test.tools.length }} {{ test.tools.length === 1 ? 'tool' : 'tools' }} found, {{ test.tools.filter(t => t.read_only).length }} read-only.</p>
             <p v-else-if="test" class="mm-conn-error">{{ test.error || 'The server did not answer.' }}</p>
           </div>
-          <p v-if="dialogError" class="mm-conn-error" role="alert">{{ dialogError }}</p>
+          <p v-if="dialogError" class="ms-alert ms-alert-tight" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ dialogError }}</span></p>
           <DialogFooter class="mm-dialog-actions">
             <Button type="button" variant="outline" :disabled="!!busy" @click="runTest"><LoaderCircle v-if="busy === 'test'" class="mm-spin" />{{ busy === 'test' ? 'Checking…' : test ? 'Check again' : 'Test connection' }}</Button>
             <Button type="submit" :disabled="!!busy || !test"><LoaderCircle v-if="busy === 'save'" class="mm-spin" />{{ !test ? 'Save (test first)' : test.status === 'connected' ? 'Save server' : 'Save anyway' }}</Button>
@@ -74,7 +82,8 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { CheckCircle2, ChevronDown, ChevronRight, Eye, EyeOff, LoaderCircle, Pencil, Plug, Plus, Trash2 } from 'lucide-vue-next'
+import { SwitchRoot, SwitchThumb } from 'reka-ui'
+import { CheckCircle2, ChevronDown, ChevronRight, CircleAlert, Eye, EyeOff, LoaderCircle, Pencil, Plug, Plus, Trash2 } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import BrandIcon from '../BrandIcon.vue'
@@ -84,7 +93,7 @@ import { connectorStatus, relativeTime, tokenMoveError, toolHint, transportLabel
 
 defineProps({ theme: { type: String, default: 'light' }, heading: { type: String, default: 'Your MCP servers' } })
 const emit = defineEmits(['changed'])
-const connectors = ref([]), loading = ref(false), error = ref(''), announce = ref(''), busy = ref(''), confirming = ref('')
+const connectors = ref([]), loading = ref(false), loaded = ref(false), error = ref(''), announce = ref(''), busy = ref(''), confirming = ref('')
 const open = ref([]), toolSearch = reactive({})
 const dialogOpen = ref(false), editing = ref(''), savedToken = ref(false), clearToken = ref(false), showToken = ref(false)
 const draft = ref(blank()), touched = reactive({ name: false, url: false }), submitted = ref(false)
@@ -92,6 +101,13 @@ const test = ref(null), dialogError = ref(''), presetNote = ref(''), presetDocs 
 // Bumped whenever the tested fields change or the dialog opens or closes, so a late test answer is dropped.
 let testRun = 0
 
+// A failed fetch says "Failed to fetch"; say what happened in plain words instead.
+function plainError(e) {
+  const message = String(e?.message || '')
+  return !message || /failed to fetch|networkerror|load failed|network request failed/i.test(message)
+    ? 'Could not reach MarketMirror to load your MCP servers. Check that it is running, then try again.'
+    : message
+}
 function blank() { return { name: '', url: '', token: '', protocol_version: '2025-11-25' } }
 const errors = computed(() => validateServerDraft(draft.value))
 const shownErrors = computed(() => ({ name: (touched.name || submitted.value) ? errors.value.name : '', url: (touched.url || submitted.value) ? errors.value.url : '' }))
@@ -105,14 +121,14 @@ function toggleOpen(id) { open.value = open.value.includes(id) ? open.value.filt
 
 async function load() {
   loading.value = true
-  try { connectors.value = await api('/api/workspace/connectors'); error.value = '' }
-  catch (e) { error.value = e.message }
+  try { connectors.value = await api('/api/workspace/connectors'); error.value = ''; loaded.value = true }
+  catch (e) { error.value = plainError(e) }
   finally { loading.value = false }
 }
 async function patch(c, body) {
   busy.value = c.id; error.value = ''
   try { await api(`/api/workspace/connectors/${c.id}`, { method: 'PATCH', body }); await load(); announce.value = 'enabled' in body ? `${c.name} ${body.enabled ? 'is on' : 'is off'} in chat.` : 'Tool choice saved.'; emit('changed') }
-  catch (e) { const message = e.message; await load().catch(() => {}); error.value = message }
+  catch (e) { const message = plainError(e); await load().catch(() => {}); error.value = message }
   finally { busy.value = '' }
 }
 function toggleTool(c, name) { const on = !c.allowed_tools.includes(name); patch(c, { allowed_tools: on ? [...c.allowed_tools, name] : c.allowed_tools.filter(t => t !== name) }) }
@@ -124,13 +140,13 @@ async function discover(c) {
     announce.value = result.status === 'connected' ? `${c.name} connected. ${result.tools.length} tools found.` : `${c.name} could not connect.`
     if (result.status === 'connected' && !open.value.includes(c.id)) open.value = [...open.value, c.id]
     emit('changed')
-  } catch (e) { error.value = e.message }
+  } catch (e) { error.value = plainError(e) }
   finally { busy.value = '' }
 }
 async function remove(c) {
   confirming.value = ''; error.value = ''
   try { await api(`/api/workspace/connectors/${c.id}`, { method: 'DELETE' }); await load(); announce.value = `${c.name} removed.`; emit('changed') }
-  catch (e) { error.value = e.message }
+  catch (e) { error.value = plainError(e) }
 }
 
 function reset() { Object.assign(touched, { name: false, url: false }); submitted.value = false; test.value = null; dialogError.value = ''; showToken.value = false; clearToken.value = false; presetNote.value = ''; presetDocs.value = '' }
@@ -197,4 +213,40 @@ defineExpose({ openAdd, load, connectors })
 .mm-test p { display: flex; align-items: center; gap: 6px; margin: 0; }
 .mm-dialog-actions { gap: 8px; padding-top: 4px; }
 @media (max-width: 480px) { .mm-dialog-actions { flex-direction: column-reverse; } .mm-dialog-actions > * { width: 100%; } }
+
+/* Switch (reka-ui SwitchRoot): one look for "Use in chat", each tool and the token option. */
+.ms-switch-row { display: inline-flex; align-items: center; gap: 10px; min-height: 32px; font-size: 13px; color: var(--text); }
+.ms-switch-row label { cursor: pointer; }
+.ms-switch { position: relative; display: inline-flex; flex-shrink: 0; align-items: center; width: 36px; height: 20px; min-height: 0 !important; padding: 2px; border: 0; border-radius: 999px; background: color-mix(in srgb, var(--muted) 42%, var(--line)); cursor: pointer; transition: background-color .15s; }
+.ms-switch[data-state='checked'] { background: var(--accent); }
+.ms-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ms-switch[data-disabled] { opacity: .5; cursor: not-allowed; }
+.ms-thumb { display: block; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / 25%); transition: transform .15s; }
+.ms-thumb[data-state='checked'] { transform: translateX(16px); }
+:global([data-theme='dark'] .ms-thumb[data-state='checked']) { background: var(--primary-foreground, #2c2940); }
+.ms-tool-switch { margin-top: 1px; }
+.ms-check { font-size: 12.5px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .ms-switch, .ms-thumb { transition: none; } }
+@media (pointer: coarse) { .ms-switch-row { min-height: 44px; } }
+
+/* Alerts: a plain message with an icon, and the way out next to it. */
+.ms-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--no) 35%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); color: var(--text); font-size: 13px; line-height: 1.55; }
+.ms-alert > svg { color: var(--no); flex-shrink: 0; }
+.ms-alert > span { flex: 1; min-width: 180px; overflow-wrap: anywhere; }
+.ms-alert-tight { margin: 0; }
+.ms-empty { display: grid; justify-items: center; gap: 4px; }
+.ms-empty svg { margin-bottom: 4px; }
+.ms-empty b { margin-bottom: 0; }
+.ms-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 10px; }
+
+/* Card actions on a phone: the switch gets its own row, the buttons share the next one. */
+@media (max-width: 560px) {
+  .mm-conn-actions .ms-switch-row { flex-basis: 100%; }
+  .mm-conn-actions .spacer { display: none; }
+}
+/* The dialog on a phone: nearly full height, the form scrolls and the footer stays reachable. */
+@media (max-width: 560px) {
+  .mm-presets > span { flex-basis: 100%; }
+  :global(.mm-mcp-dialog) { width: calc(100vw - 16px) !important; max-height: calc(100dvh - 16px) !important; padding: 20px 16px !important; border-radius: 16px !important; }
+}
 </style>

@@ -2,17 +2,42 @@
   <!-- Pattern from shadcn.io's onboarding blocks: progress, numbered steps that tick off, one action each. -->
   <Dialog :open="open" @update:open="(v) => { if (!v) emit('update:open', false) }">
     <DialogContent class="ws-overlay mm-onboard gap-5 sm:max-w-xl" :data-theme="theme" @escape-key-down="onEscape">
+      <template v-if="touring">
+        <DialogHeader>
+          <DialogTitle>Tour: {{ tourStep.title }}</DialogTitle>
+          <DialogDescription>Step {{ tourIndex + 1 }} of {{ TOUR.length }}. Each part sits in the sidebar on the left.</DialogDescription>
+        </DialogHeader>
+        <div class="bg-card flex gap-4 rounded-xl border p-5" aria-live="polite">
+          <span class="bg-muted flex size-10 shrink-0 items-center justify-center rounded-lg"><component :is="tourStep.icon" class="size-5" aria-hidden="true" /></span>
+          <div class="grid min-w-0 gap-1.5"><p class="text-sm leading-6 font-medium">{{ tourStep.where }}</p><p class="text-muted-foreground text-sm leading-6">{{ tourStep.text }}</p></div>
+        </div>
+        <div class="flex justify-center gap-1.5" aria-hidden="true"><span v-for="(item, i) in TOUR" :key="item.title" class="h-1.5 w-6 rounded-full" :class="i <= tourIndex ? 'bg-primary' : 'bg-muted'"></span></div>
+        <DialogFooter class="gap-2 sm:justify-between">
+          <Button variant="ghost" @click="touring = false">Skip tour</Button>
+          <div class="flex gap-2">
+            <Button v-if="tourIndex > 0" variant="outline" @click="tourIndex--">Back</Button>
+            <Button v-if="tourIndex < TOUR.length - 1" @click="tourIndex++">Next</Button>
+            <Button v-else @click="touring = false">Done</Button>
+          </div>
+        </DialogFooter>
+      </template>
+      <template v-else>
       <DialogHeader>
         <DialogTitle>Set up {{ state?.workspace.name || 'your workspace' }}</DialogTitle>
-        <DialogDescription>A few short steps. Skip any of them; open Setup checklist at the bottom of the sidebar to return.</DialogDescription>
+        <DialogDescription>A few short steps. Skip any of them. To come back, open the workspace menu at the bottom of the sidebar and choose Setup checklist.</DialogDescription>
       </DialogHeader>
       <div class="grid gap-2">
         <div class="text-muted-foreground flex justify-between text-xs"><span>{{ doneCount }} of {{ stepList.length }} done</span><span v-if="allDone">All set</span></div>
         <div class="bg-muted h-1.5 overflow-hidden rounded-full" role="progressbar" aria-label="Setup progress" :aria-valuenow="doneCount" :aria-valuetext="`${doneCount} of ${stepList.length} steps done`" aria-valuemin="0" :aria-valuemax="stepList.length"><div class="bg-primary h-full rounded-full transition-all motion-reduce:transition-none" :style="{ width: `${stepList.length ? (doneCount * 100) / stepList.length : 0}%` }"></div></div>
       </div>
 
+      <div v-if="!latestRun" class="bg-muted/60 flex flex-wrap items-center justify-between gap-3 rounded-xl p-4">
+        <p class="text-sm leading-6">New here? See where chats, skills, reports and projects live.</p>
+        <Button size="sm" variant="outline" @click="startTour"><Compass aria-hidden="true" />Take the tour</Button>
+      </div>
+
       <ol class="grid gap-3">
-        <li v-for="(step, index) in stepList" :key="step.id" class="bg-card flex gap-3 rounded-xl border p-4" :class="{ 'opacity-80': isDone(step.id) }">
+        <li v-for="(step, index) in stepList" :key="step.id" class="bg-card flex gap-3 rounded-xl border p-4">
           <span class="flex size-6 shrink-0 items-center justify-center rounded-full border text-xs font-medium" :class="isDone(step.id) ? 'bg-primary text-primary-foreground border-primary' : 'text-muted-foreground'">
             <Check v-if="isDone(step.id)" class="size-3.5" aria-hidden="true" /><template v-else>{{ index + 1 }}</template>
           </span>
@@ -29,6 +54,15 @@
               <div class="flex flex-wrap gap-2">
                 <Button v-if="state?.can_connect_model && !state?.model_connected" size="sm" @click="emit('settings')"><Cpu aria-hidden="true" />Open model settings</Button>
                 <Button variant="ghost" size="sm" @click="mark('model')">{{ state?.model_connected ? 'Done' : 'Skip for now' }}</Button>
+              </div>
+            </template>
+
+            <template v-else-if="step.id === 'first-test'">
+              <p class="text-muted-foreground text-sm">{{ latestRun ? 'You have a saved run. Open it to see the simulated buyers, the report and the decision.' : 'Tell the chat what you want to decide. It drafts the audience and the test, and nothing that costs money runs until you approve it.' }}</p>
+              <div class="flex flex-wrap gap-2">
+                <Button v-if="latestRun" size="sm" variant="outline" @click="openLatest"><ArrowUpRight aria-hidden="true" />Open your latest run</Button>
+                <Button v-else-if="canEdit" size="sm" @click="planFirstTest"><FlaskConical aria-hidden="true" />Plan a test in chat</Button>
+                <p v-else class="text-muted-foreground text-sm">Ask an editor to run the first test.</p>
               </div>
             </template>
 
@@ -52,14 +86,17 @@
               <p class="text-muted-foreground text-sm">A finished test with its simulated buyers, report and decision. It needs no model and spends nothing. Every number in it is simulated.</p>
               <div class="flex flex-wrap gap-2">
                 <Button as="a" size="sm" variant="outline" :href="state?.demo_url" target="_blank" rel="noopener noreferrer" @click="mark('demo')"><ArrowUpRight aria-hidden="true" />Open the demo</Button>
-                <Button v-if="latestRun" variant="ghost" size="sm" @click="openLatest">Open your latest run</Button>
               </div>
             </template>
           </div>
         </li>
       </ol>
       <p v-if="error" class="text-destructive text-sm" role="alert">{{ error }}</p>
-      <DialogFooter><Button @click="finish">{{ allDone ? 'Finish' : 'Close setup' }}</Button></DialogFooter>
+      <DialogFooter class="gap-2 sm:justify-between">
+        <Button variant="ghost" @click="startTour"><Compass aria-hidden="true" />{{ latestRun ? 'Take the tour' : 'Tour the workspace' }}</Button>
+        <Button @click="finish">{{ allDone ? 'Finish' : 'Close setup' }}</Button>
+      </DialogFooter>
+      </template>
     </DialogContent>
   </Dialog>
 </template>
@@ -67,7 +104,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowUpRight, Check, Copy, Cpu, Link2 } from 'lucide-vue-next'
+import { ArrowUpRight, ChartNoAxesCombined, Check, Compass, Copy, Cpu, FlaskConical, FolderOpen, Link2, MessageSquare, Shapes } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Input } from '../ui/input'
@@ -75,6 +112,7 @@ import { NativeSelect } from '../ui/native-select'
 import { roleHint, roleLabel } from '../../workspace/roles.js'
 import { api } from '../../workspace/api.js'
 import { canEdit, isOwner } from '../../workspace/account.js'
+import { runLink } from '../../router/index.js'
 
 const props = defineProps({ open: Boolean, theme: { type: String, default: 'light' }, latestRun: { type: String, default: '' } })
 const emit = defineEmits(['update:open', 'settings'])
@@ -86,11 +124,13 @@ const name = ref(''), email = ref(''), inviteRole = ref('editor'), link = ref(''
 const stepList = computed(() => [
   ...(isOwner.value ? [{ id: 'workspace', title: 'Name your workspace' }] : []),
   { id: 'model', title: 'Connect a model' },
+  { id: 'first-test', title: 'Plan your first test' },
   ...(state.value?.can_invite ? [{ id: 'invite', title: 'Invite teammates' }] : []),
   { id: 'demo', title: 'Try the saved demo' }
 ])
 const steps = computed(() => state.value?.steps || {})
-const isDone = (id) => !!steps.value[id] || (id === 'model' && !!state.value?.model_connected)
+// The first test is done once a run is saved; the server keeps no flag for it.
+const isDone = (id) => id === 'first-test' ? !!props.latestRun : !!steps.value[id] || (id === 'model' && !!state.value?.model_connected)
 const doneCount = computed(() => stepList.value.filter(s => isDone(s.id)).length)
 const allDone = computed(() => doneCount.value === stepList.value.length)
 const canRename = computed(() => isOwner.value)
@@ -119,15 +159,29 @@ async function invite() {
   catch (err) { error.value = err.message } finally { busy.value = false }
 }
 async function copy() { try { await navigator.clipboard.writeText(link.value); copied.value = true } catch { error.value = 'Select the link and copy it by hand.' } }
-async function openLatest() { await mark('demo'); finish(); router.push({ path: '/', query: { run: props.latestRun, show: 'reports' } }) }
+async function openLatest() { finish(); router.push(runLink(props.latestRun)) }
+async function planFirstTest() { await finish(); router.push({ path: '/', query: { action: 'experiment' } }) }
 function onEscape(event) { event.preventDefault(); emit('update:open', false) }
 async function finish() { if (state.value && !steps.value.dismissed) await mark('dismissed'); emit('update:open', false) }
 
-watch(() => props.open, (value) => { if (value) load() }, { immediate: true })
+watch(() => props.open, (value) => { if (value) { touring.value = false; load() } }, { immediate: true })
+
+// A short, skippable tour of the sidebar, offered on an empty workspace and replayable here (#737).
+const TOUR = [
+  { title: 'Chat', icon: MessageSquare, where: 'New chat, at the top of the sidebar', text: 'Ask a question, plan a test or open a saved run. Results, people and reports show up inside the conversation. Nothing that costs money runs until you approve it.' },
+  { title: 'Skills', icon: Shapes, where: 'Skills, or type / in the chat box', text: 'Ready-made tests and views: ad tests, pricing, surveys, focus groups and checks against real data. Anything that makes no model call says Free.' },
+  { title: 'Reports', icon: ChartNoAxesCombined, where: 'Overview and Reports', text: 'Every saved run with its simulated verdict. Overview sums up all of them; Compare puts two side by side.' },
+  { title: 'Projects', icon: FolderOpen, where: 'Projects, under the main links', text: 'Keep the chats, research and instructions for one product or campaign together.' }
+]
+const touring = ref(false), tourIndex = ref(0)
+const tourStep = computed(() => TOUR[tourIndex.value])
+function startTour() { tourIndex.value = 0; touring.value = true }
 </script>
 
 <style>
 .ws-overlay.mm-onboard p, .ws-overlay.mm-onboard ol { margin: 0; padding: 0; list-style: none; }
 .ws-overlay.mm-onboard code { font-size: 12px; }
+/* `.ws-overlay button { font: inherit }` makes buttons 16 px here; keep them at the button size. */
+.ws-overlay.mm-onboard [data-slot='button'] { font-size: 13px; line-height: 20px; }
 @layer base { .mm-onboard *, .mm-onboard *::before, .mm-onboard *::after { border-color: var(--line); } }
 </style>
