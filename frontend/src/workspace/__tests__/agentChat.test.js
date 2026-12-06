@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { agentChatEnabled, agentHistory, answerLabel, compareFromCards, consumeAgentStream, costLabel, durationText, formErrors, isSimulated, lastLines, markAnswered, newTurnState, parseList, reduceAgentEvent, segmentFlags, segmentTotals, stepRows, usd } from '../agentChat.js'
+import { agentChatEnabled, agentHistory, answerLabel, compareFromCards, consumeAgentStream, costLabel, durationText, formErrors, isSimulated, lastLines, markAnswered, newTurnState, parseList, reduceAgentEvent, segmentFlags, segmentTotals, settingsTabForAction, stepRows, usd } from '../agentChat.js'
 
 const encoder = new TextEncoder()
 const response = (text) => new Response(new ReadableStream({ start(c) { for (const b of encoder.encode(text)) c.enqueue(Uint8Array.of(b)); c.close() } }), { headers: { 'Content-Type': 'text/event-stream' } })
@@ -95,4 +95,10 @@ test('opt-out flag and answer labels', () => {
   assert.equal(agentChatEnabled({ getItem: () => { throw new Error('blocked') } }), true)
   assert.equal(answerLabel({ kind: 'spend', options: [{ value: 'people_first', label: 'Create people first' }] }, { decision: 'people_first' }), 'Create people first')
   assert.equal(answerLabel({ kind: 'form' }, { cancel: true }), 'Cancelled')
+})
+
+test('agent actions open the matching settings tab', () => {
+  assert.equal(settingsTabForAction('open_spending'), 'spending')
+  assert.equal(settingsTabForAction('open_model_settings'), 'models')
+  assert.equal(settingsTabForAction('anything_else'), 'models')
 })

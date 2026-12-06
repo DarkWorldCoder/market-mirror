@@ -1,207 +1,246 @@
 <template>
-  <div class="ws-run" :class="{ 'wide-visual': tab !== 'results' }">
-      <div class="ws-tabs workspace-modal-tabs" role="tablist" aria-label="Run visualizations" @keydown="onTabKey">
-        <button v-for="t in tabs" :id="`${tabId}-${t.id}`" :key="t.id" role="tab" :tabindex="tab === t.id ? 0 : -1" :aria-controls="`${tabId}-panel`" :aria-selected="tab === t.id" @click="tab = t.id">
+  <div class="run-page">
+    <div v-if="loading && !detail" class="run-state">
+      <LoadingSkeleton variant="cards" :lines="6" label="Loading the run" />
+    </div>
+
+    <section v-else-if="!detail" class="run-state run-empty" :aria-labelledby="`${tabId}-missing`">
+      <component :is="problem === 'missing' ? FileQuestion : CloudOff" :size="28" aria-hidden="true" />
+      <h1 :id="`${tabId}-missing`">{{ problem === 'missing' ? 'This run does not exist' : 'Could not open this run' }}</h1>
+      <p v-if="problem === 'missing'">No saved run is called <code>{{ name }}</code>. It may have been moved, renamed or deleted.</p>
+      <p v-else>The local MarketMirror service did not answer. {{ error }}</p>
+      <div class="run-empty-actions">
+        <!-- outline buttons: the default (filled) variant's text colour is not settled across the themes yet (WP1) -->
+        <Button v-if="problem !== 'missing'" variant="outline" size="sm" @click="load()"><RotateCw aria-hidden="true" />Try again</Button>
+        <Button as-child variant="outline" size="sm"><RouterLink to="/workspace/reports" class="run-empty-link">Go to Reports</RouterLink></Button>
+      </div>
+    </section>
+
+    <template v-else>
+      <header class="run-head">
+        <div class="run-head-text">
+          <h1 :title="heading.title">{{ heading.title }}</h1>
+          <p class="run-meta">
+            <span v-if="decision" class="dw-decision" :class="decisionTone(decision)">Simulated verdict: <b>{{ decisionText(decision) }}</b></span>
+            <span v-else class="dw-decision">No verdict saved</span>
+            <span class="run-meta-item">Run <code :title="`Run folder: ${name}`">{{ name }}</code></span>
+            <span v-if="savedText" class="run-meta-item">{{ savedText }}</span>
+            <span v-if="status.label" class="run-meta-item" :class="status.live ? 'run-live' : 'run-stale'" :title="status.stale ? 'The run saved a running status and has not changed since. It is not running now and may not have finished.' : ''"><i aria-hidden="true"></i>{{ status.label }}</span>
+          </p>
+        </div>
+        <div class="run-actions" aria-label="Run actions" role="group">
+          <Button v-if="detail.has_dashboard || (detail.files || []).includes('dashboard.html')" variant="outline" size="sm" :disabled="opening" @click="openDashboard"><LayoutDashboard aria-hidden="true" />Open dashboard</Button>
+          <Button v-if="downloadFile" variant="outline" size="sm" :disabled="downloading" @click="fetchFile(downloadFile)"><Download aria-hidden="true" />{{ downloading ? 'Downloading…' : 'Download report' }}</Button>
+        </div>
+      </header>
+
+      <p v-if="error" class="run-alert" role="alert">
+        <TriangleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span>
+        <Button variant="outline" size="sm" @click="load(true, true)">Try again</Button>
+      </p>
+
+      <div class="run-tabs" role="tablist" aria-label="Run views" @keydown="onTabKey">
+        <button v-for="t in tabs" :id="`${tabId}-${t.id}`" :key="t.id" type="button" role="tab" :tabindex="tab === t.id ? 0 : -1" :aria-controls="`${tabId}-panel-${t.id}`" :aria-selected="tab === t.id" @click="selectTab(t.id)">
           {{ t.label }}
         </button>
       </div>
-    <div v-show="tab === 'results'" :id="tab === 'results' ? `${tabId}-panel` : undefined" role="tabpanel" :aria-labelledby="`${tabId}-results`" tabindex="0" class="ws-run-main" ref="scroller">
-      <LoadingSkeleton v-if="loading" class="ws-run-skeleton" variant="cards" :lines="5" label="Loading the run" />
-      <template v-else-if="detail">
-        <p v-if="error" class="ws-error" role="alert">{{ error }}</p>
-        <div class="ws-title">
-          <h2>{{ detail.title }}</h2>
-          <p class="ws-run-verdict">
-            <span v-if="decision" class="dw-decision" :class="decisionTone(decision)">Simulated verdict: <b>{{ decisionText(decision) }}</b></span>
-            <span v-else class="dw-decision">Saved research from simulated participants</span>
-          </p>
-          <p v-if="detail.summary?.decision?.summary" class="ws-run-summary">{{ detail.summary.decision.summary }}</p>
-        </div>
-        <ul v-if="kpis.length" class="ws-run-kpis" aria-label="Key numbers, simulated">
-          <li v-for="k in kpis" :key="k.label"><b>{{ k.value }}</b><span>{{ k.label }}<small v-if="k.note" class="ws-run-kpi-note">{{ k.note }}</small></span></li>
-        </ul>
 
-        <div class="ws-steps">
-          <details v-for="step in steps" :key="step.id" class="ws-step" :open="step.open">
-            <summary>
-              {{ step.title }} <time v-if="step.time">{{ step.time }}</time>
-            </summary>
-            <div class="ws-step-body">
-              <div v-if="step.chart" class="ws-box">
-                <h3>{{ step.chartTitle }}</h3>
-                <EChart :option="step.chart" :height="step.height || 260" :label="step.chartTitle" :theme="theme" />
+      <div ref="scroller" class="run-body">
+        <div v-show="tab === 'results'" :id="`${tabId}-panel-results`" role="tabpanel" :aria-labelledby="`${tabId}-results`" tabindex="0" class="run-panel">
+          <p v-if="detail.summary?.decision?.summary" class="run-summary">{{ detail.summary.decision.summary }}</p>
+          <ul v-if="kpis.length" class="run-kpis" aria-label="Key numbers, simulated">
+            <li v-for="k in kpis" :key="k.key"><b>{{ k.value }}</b><span>{{ k.label }}</span><small>{{ k.note ? `${k.note} · ` : '' }}simulated</small></li>
+          </ul>
+
+          <div class="run-steps">
+            <details v-for="step in steps" :key="step.id" class="run-step" :open="step.open">
+              <summary>
+                <ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" /><span>{{ step.title }}</span>
+              </summary>
+              <div class="run-step-body">
+                <template v-if="step.chart">
+                  <h3>{{ step.chartTitle }}</h3>
+                  <EChart :option="step.chart" :height="step.height || 260" :label="step.chartTitle" :theme="theme" />
+                </template>
+                <p v-if="step.text" class="run-step-text">{{ step.text }}</p>
+                <blockquote v-for="q in step.quotes || []" :key="q.text" class="run-quote">
+                  “{{ q.text }}”<small>{{ q.who }}</small>
+                </blockquote>
               </div>
-              <p v-if="step.text" class="ws-note" style="font-size: 13px">{{ step.text }}</p>
-              <div v-for="q in step.quotes || []" :key="q.text" class="ws-quote">
-                “{{ q.text }}”<small>{{ q.who }}</small>
+            </details>
+          </div>
+
+          <BrainResponseSection v-if="hasBrain" :brain="extra['brain_response.json'] || null" :feed="feed" :theme="theme" />
+
+          <LandingAnalysis :name="name" :files="detail.files || []" :feed="feed" :title="heading.title" />
+
+          <ArtifactExplorer :name="name" :files="detail.files || []" :theme="theme" />
+
+          <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary><ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" />Ask about this experiment</summary>
+          <div class="ws-chat">
+            <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
+              <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
+              <ol v-if="m.transcript" class="ws-run-transcript">
+                <li v-for="(t, j) in m.transcript" :key="j" :class="{ mod: t.speaker === 'Moderator' }"><b>{{ t.speaker }}</b><small v-if="t.segment"> · {{ t.segment }}</small>: {{ t.text }}</li>
+              </ol>
+              <div v-if="m.chartKey && chartFor(m)" class="ws-box" style="margin-top: 10px">
+                <EChart :option="chartFor(m)" :height="answerChartHeight(m.chartKey, mk)" :label="m.caption" :caption="m.caption" :theme="theme" />
               </div>
+              <ChatArtifact v-if="m.artifact" :name="name" :file="m.artifact.file" :path="m.artifact.path || []" :title="m.artifact.title" :files="detail.files || []" :theme="theme" />
+              <div v-if="m.reportFiles" class="ws-chat-report-links"><button v-for="file in m.reportFiles" :key="file" class="ws-chip" @click="openReport(file)">{{ reportTitle(file) }}</button></div>
             </div>
+            <p v-if="busy" class="ws-note">Thinking…</p>
+          </div>
+          <p class="sr-only" role="status" aria-live="polite">{{ lastAnnouncement }}</p>
+
+          <div class="ws-dock">
+            <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
+              <p>↑ ↓ to move · Enter to ask · Esc to close</p>
+              <button
+                v-for="(s, i) in suggestions"
+                :key="s"
+                role="option"
+                :aria-selected="i === active"
+                @mousedown.prevent="ask(s)"
+              >
+                {{ s }}
+              </button>
+            </div>
+            <div class="ws-composer">
+              <label class="sr-only" for="ws-ask">Ask about this run</label>
+              <textarea
+                id="ws-ask"
+                v-model="draft"
+                rows="2"
+                :placeholder="placeholder"
+                @focus="focused = true"
+                @blur="focused = false"
+                @keydown="onKey"
+              ></textarea>
+              <div class="ws-composer-row">
+                <button
+                  v-for="m in modes"
+                  :key="m.id"
+                  class="ws-chip"
+                  :aria-pressed="mode === m.id"
+                  :title="m.title"
+                  @click="mode = m.id"
+                >
+                  {{ m.label }}
+                </button>
+                <template v-if="mode === 'focus'">
+                  <select v-model.number="groupSize" class="ws-chip" aria-label="People in the focus group"><option v-for="n in [3, 4, 5, 6, 8]" :key="n" :value="n">{{ n }} people</option></select>
+                  <select v-model="groupSegment" class="ws-chip" aria-label="Segment for the focus group"><option value="">Mixed segments</option><option v-for="sg in personSegments" :key="sg" :value="sg">{{ sg }}</option></select>
+                </template>
+                <select v-if="mode === 'person'" v-model.number="personId" class="ws-chip" aria-label="Simulated person">
+                  <option v-for="p in people" :key="p.agent_id" :value="p.agent_id">
+                    {{ p.name }} · {{ p.segment || p.country }}
+                  </option>
+                </select>
+                <label class="ws-chat-report-select">Visualize report
+                  <select :value="''" aria-label="Visualize a saved report in chat" @change="openReport($event.target.value)"><option value="" disabled>Choose a saved file</option><option v-for="file in detail.files || []" :key="file" :value="file">{{ reportTitle(file) }}</option></select>
+                </label>
+                <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
+              </div>
+              <p class="ws-note">{{ modeNote }}</p>
+              <span class="ws-sr-only" aria-live="polite">{{ modeAnnounce }}</span>
+            </div>
+          </div>
           </details>
         </div>
 
-        <BrainResponseSection v-if="hasBrain" :brain="extra['brain_response.json'] || null" :feed="feed" :theme="theme" />
-
-        <LandingAnalysis :name="name" :files="detail.files || []" :feed="feed" :title="detail.title || name" />
-
-        <ArtifactExplorer :name="name" :files="detail.files || []" :theme="theme" />
-
-        <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary>Ask about this experiment</summary>
-        <div class="ws-chat" aria-live="polite">
-          <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
-            <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
-            <ol v-if="m.transcript" class="ws-run-transcript">
-              <li v-for="(t, j) in m.transcript" :key="j" :class="{ mod: t.speaker === 'Moderator' }"><b>{{ t.speaker }}</b><small v-if="t.segment"> · {{ t.segment }}</small>: {{ t.text }}</li>
-            </ol>
-            <div v-if="m.chartKey && chartFor(m)" class="ws-box" style="margin-top: 10px">
-              <EChart :option="chartFor(m)" :height="240" :label="m.caption" :caption="m.caption" :theme="theme" />
+        <div v-if="tab !== 'results'" :id="`${tabId}-panel-${tab}`" class="run-panel" role="tabpanel" :aria-labelledby="`${tabId}-${tab}`" tabindex="0">
+          <BuyerResponses v-if="tab === 'thinking'" :survey="survey" :feed="feed" :stream="stream" :index="index" @ask="askPerson" />
+          <template v-else-if="tab === 'market'">
+            <div class="run-toggle" role="group" aria-label="How to show the audience">
+              <button type="button" :aria-pressed="audienceMode === 'map'" @click="audienceMode = 'map'"><MapIcon :size="14" aria-hidden="true" />Real world map</button>
+              <button type="button" :aria-pressed="audienceMode === 'globe'" @click="audienceMode = 'globe'"><Globe2 :size="14" aria-hidden="true" />3D audience</button>
             </div>
-            <ChatArtifact v-if="m.artifact" :name="name" :file="m.artifact.file" :path="m.artifact.path || []" :title="m.artifact.title" :files="detail.files || []" :theme="theme" />
-            <div v-if="m.reportFiles" class="ws-chat-report-links"><button v-for="file in m.reportFiles" :key="file" class="ws-chip" @click="openReport(file)">{{ reportTitle(file) }}</button></div>
-          </div>
-          <p v-if="busy" class="ws-note">Thinking…</p>
-        </div>
-
-        <div class="ws-dock">
-          <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
-            <p>↑ ↓ to move · Enter to ask · Esc to close</p>
-            <button
-              v-for="(s, i) in suggestions"
-              :key="s"
-              role="option"
-              :aria-selected="i === active"
-              @mousedown.prevent="ask(s)"
-            >
-              {{ s }}
-            </button>
-          </div>
-          <div class="ws-composer">
-            <label class="sr-only" for="ws-ask">Ask about this run</label>
-            <textarea
-              id="ws-ask"
-              v-model="draft"
-              rows="2"
-              :placeholder="placeholder"
-              @focus="focused = true"
-              @blur="focused = false"
-              @keydown="onKey"
-            ></textarea>
-            <div class="ws-composer-row">
-              <button
-                v-for="m in modes"
-                :key="m.id"
-                class="ws-chip"
-                :aria-pressed="mode === m.id"
-                :title="m.title"
-                @click="mode = m.id"
-              >
-                {{ m.label }}
-              </button>
-              <template v-if="mode === 'focus'">
-                <select v-model.number="groupSize" class="ws-chip" aria-label="People in the focus group"><option v-for="n in [3, 4, 5, 6, 8]" :key="n" :value="n">{{ n }} people</option></select>
-                <select v-model="groupSegment" class="ws-chip" aria-label="Segment for the focus group"><option value="">Mixed segments</option><option v-for="sg in personSegments" :key="sg" :value="sg">{{ sg }}</option></select>
-              </template>
-              <select v-if="mode === 'person'" v-model.number="personId" class="ws-chip" aria-label="Simulated person">
-                <option v-for="p in people" :key="p.agent_id" :value="p.agent_id">
-                  {{ p.name }} · {{ p.segment || p.country }}
-                </option>
-              </select>
-              <label class="ws-chat-report-select">Visualize report
-                <select :value="''" aria-label="Visualize a saved report in chat" @change="openReport($event.target.value)"><option value="" disabled>Choose a saved file</option><option v-for="file in detail.files || []" :key="file" :value="file">{{ reportTitle(file) }}</option></select>
-              </label>
-              <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
-            </div>
-            <p class="ws-note">{{ modeNote }}</p>
-          </div>
-        </div>
-        </details>
-      </template>
-      <p v-else class="ws-empty">{{ error || 'Run not found.' }}</p>
-    </div>
-
-    <aside v-show="tab !== 'results'" class="ws-run-side" aria-label="Run visuals">
-      <div v-if="tab === 'market'" class="ws-audience-toolbar"><span>Explore the simulated audience</span><button class="ws-btn" @click="tab = 'results'">Back to results</button></div>
-
-      <div :id="tab !== 'results' ? `${tabId}-panel` : undefined" class="ws-tabpanel" role="tabpanel" :aria-labelledby="`${tabId}-${tab}`" tabindex="0">
-        <template v-if="tab === 'thinking'">
-          <BuyerResponses :survey="survey" :feed="feed" :stream="stream" :index="index" @ask="askPerson" />
-        </template>
-        <template v-else-if="tab === 'market'">
-          <div class="ws-audience-mode" role="group" aria-label="How to show the audience">
-            <button type="button" :aria-pressed="audienceMode === 'map'" @click="audienceMode = 'map'"><MapIcon :size="14" aria-hidden="true" />Real world map</button>
-            <button type="button" :aria-pressed="audienceMode === 'globe'" @click="audienceMode = 'globe'"><Globe2 :size="14" aria-hidden="true" />3D audience</button>
-          </div>
-          <template v-if="audienceMode === 'map'">
-            <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="/^(running|preparing|processing|in_progress)$/i.test(runStatus)" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
-            <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
+            <template v-if="audienceMode === 'map'">
+              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.live" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
+              <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
+            </template>
+            <PersonaScene v-else :people="people" :activity="agentRows" :timeline="activityTimeline" :responses="survey?.responses || []" :theme="theme" :status="status.live ? status.status : ''" :checked-at="lastChecked" />
           </template>
-          <PersonaScene v-else :people="people" :activity="agentRows" :timeline="activityTimeline" :responses="survey?.responses || []" :theme="theme" :status="runStatus" :checked-at="lastChecked" />
-        </template>
-        <PeopleExplorer v-else-if="tab === 'people'" :name="name" :theme="theme" preloaded :loading="loading" :data-for="loadedName" :config="config" :survey="survey" :stats="extra['agent_stats.json'] || null" :story="story" @ask="askPerson" />
-        <template v-else-if="tab === 'activity'">
-          <RunActivity :timeline="activityTimeline" :panel="extra['analyst_panel.json'] || null" :agents="agentRows" :theme="theme" />
-        </template>
-        <template v-else>
-          <WorkspacePager v-model:page="postPage" :total="posts.length" label="social posts" />
-          <div v-for="post in pagedPosts" :key="post.key" class="ws-thought">
-            <header>{{ post.who }} · {{ post.platform }}<template v-if="post.score != null"> · Score {{ post.score }}</template></header>
-            <p v-if="post.quote" class="ws-post-quote">{{ post.quote }}</p>
-            <p v-if="post.originalPostId != null" class="ws-note">Original post #{{ post.originalPostId }}</p>
-            <p v-if="post.text">{{ post.text }}</p>
-            <details v-if="post.comments.length" class="ws-post-replies"><summary>{{ post.comments.length }} saved replies</summary><ResultTree :value="post.comments" :theme="theme" /></details>
-          </div>
-          <WorkspacePager v-if="posts.length > 30" v-model:page="postPage" :total="posts.length" label="social posts" />
-          <p v-if="!posts.length" class="ws-empty">No social posts saved in this run.</p>
-        </template>
+          <PeopleExplorer v-else-if="tab === 'people'" :name="name" :theme="theme" preloaded :loading="loading" :data-for="loadedName" :config="config" :survey="survey" :stats="extra['agent_stats.json'] || null" :story="story" @ask="askPerson" />
+          <RunActivity v-else-if="tab === 'activity'" :timeline="activityTimeline" :panel="extra['analyst_panel.json'] || null" :agents="agentRows" :index="savedIndex ?? null" :theme="theme" />
+          <SocialFeedPlatform v-else-if="tab === 'feed' && feedReady" :name="name" :files="detail.files || []" :refresh-key="status.poll ? lastChecked : ''" />
+          <p v-else-if="tab === 'feed'" class="run-none">No social posts were saved in this run.</p>
+        </div>
       </div>
-    </aside>
+    </template>
   </div>
 </template>
 
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { useRoute } from 'vue-router'
-import { Globe2, Map as MapIcon } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, h, nextTick, onMounted, onBeforeUnmount, ref, useId, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { ChevronRight, CloudOff, Download, FileQuestion, Globe2, LayoutDashboard, Map as MapIcon, RotateCw, TriangleAlert } from 'lucide-vue-next'
+import { Button } from '../ui/button'
 import EChart from './EChart.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import ArtifactExplorer from './ArtifactExplorer.vue'
 import ChatArtifact from './ChatArtifact.vue'
-import WorkspacePager from './WorkspacePager.vue'
-import ResultTree from './ResultTree.vue'
 import BrainResponseSection from './BrainResponseSection.vue'
 import LandingAnalysis from './LandingAnalysis.vue'
+import { announcementFor } from '../../workspace/chatAnnounce.js'
 import { brainRows } from '../../workspace/brainResponse.js'
-import { neededRawPosts, socialPosts } from '../../workspace/socialPosts.js'
+import { modeIndexFromShortcut } from '../../workspace/runModeShortcut.js'
 import { funnelRows, pricingText, reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
-const PersonaScene = defineAsyncComponent(() => import('./PersonaScene.vue'))
-const WorldFlowMap = defineAsyncComponent(() => import('./WorldFlowMap.vue'))
-const BuyerResponses = defineAsyncComponent(() => import('./BuyerResponses.vue'))
-const RunActivity = defineAsyncComponent(() => import('./RunActivity.vue'))
-const AudiencePersonCard = defineAsyncComponent(() => import('./AudiencePersonCard.vue'))
-const PeopleExplorer = defineAsyncComponent(() => import('./PeopleExplorer.vue'))
+import { hasFeed, loadProblem, queryForTab, reportDownloadFile, runCardStats, runHeading, savedStatus } from '../../workspace/runCard.js'
+// each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
+const lazy = (loader, label) => defineAsyncComponent({
+  loader, delay: 120,
+  loadingComponent: { render: () => h(LoadingSkeleton, { lines: 5, label }) },
+  errorComponent: { render: () => h('p', { class: 'ws-empty', role: 'alert' }, 'This view could not load. Reload the page to try again.') }
+})
+const PersonaScene = lazy(() => import('./PersonaScene.vue'), 'Loading the 3D audience')
+const WorldFlowMap = lazy(() => import('./WorldFlowMap.vue'), 'Loading the world map')
+const BuyerResponses = lazy(() => import('./BuyerResponses.vue'), 'Loading what the buyers said')
+const RunActivity = lazy(() => import('./RunActivity.vue'), 'Loading the recorded activity')
+const AudiencePersonCard = lazy(() => import('./AudiencePersonCard.vue'), 'Loading the person')
+const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the simulated people')
+const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
 import {
-  creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, sampleCount, segmentsOption, verdictColor
+  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })
 
-const detail = ref(null), loading = ref(true), error = ref('')
+const detail = ref(null), loading = ref(true), error = ref(''), problem = ref('')
 // the run the loaded files below belong to; it lags `name` while a new run loads
 const loadedName = ref('')
-const survey = ref(null), feed = ref(null), graph = ref(null), config = ref(null), story = ref(null), stream = ref(null)
-const extra = ref({}), rawPosts = ref({})
-const thoughtPage = ref(0), postPage = ref(0), analystPage = ref(0), agentPage = ref(0)
-const tab = ref('results'), tabId = useId(), expandedAudience = ref(false)
-watch(tab, value => { if (value !== 'market') expandedAudience.value = false })
+const survey = ref(null), feed = ref(null), config = ref(null), story = ref(null), stream = ref(null)
+const extra = ref({})
+const tab = ref('results'), tabId = useId()
 const tabs = [{ id: 'results', label: 'Results' }, { id: 'market', label: 'Audience & world' }, { id: 'people', label: 'People' }, { id: 'thinking', label: 'Buyer responses' }, { id: 'activity', label: 'Activity' }, { id: 'feed', label: 'Social feed' }]
-const route = useRoute()
+const route = useRoute(), router = useRouter()
+// the selected tab lives in the URL (?view=), so a link or a reload opens the same tab
 watch(() => route.query.view, value => {
-  if (tabs.some(item => item.id === value)) {
-    tab.value = value
-    expandedAudience.value = value === 'market'
-  }
+  tab.value = tabs.some(item => item.id === value) ? value : 'results'
 }, { immediate: true })
+function selectTab(id) {
+  if (tab.value === id) return
+  tab.value = id
+  router.replace({ query: queryForTab(route.query, id) }).catch(() => {})
+}
+// on a phone the tab row scrolls sideways: keep the selected tab fully in view without moving the page
+watch(() => [tab.value, !!detail.value], ([id]) => nextTick(() => {
+  const el = document.getElementById(`${tabId}-${id}`), row = el?.parentElement
+  if (!el || !row || row.scrollWidth <= row.clientWidth) return
+  const left = el.getBoundingClientRect().left - row.getBoundingClientRect().left + row.scrollLeft, right = left + el.offsetWidth, pad = 16
+  if (left - pad < row.scrollLeft) row.scrollLeft = Math.max(0, left - pad)
+  else if (right + pad > row.scrollLeft + row.clientWidth) row.scrollLeft = right + pad - row.clientWidth
+}), { immediate: true })
 const messages = ref([]), draft = ref(''), busy = ref(false), focused = ref(false), active = ref(0)
+// the only text in the chat's live region: one short line per new message, never a transcript.
+// A role=status region speaks only when its text changes, so every other message ends in a
+// no-break space: two identical replies in a row still differ and are both spoken.
+const lastAnnouncement = computed(() => {
+  const said = announcementFor(messages.value[messages.value.length - 1])
+  return said && messages.value.length % 2 === 0 ? `${said} ` : said
+})
 const mode = ref('run'), personId = ref(null), scroller = ref(null)
 const modes = [
   { id: 'run', label: 'From the results', title: 'Answers from the saved files; no model call' },
@@ -209,45 +248,34 @@ const modes = [
   { id: 'report', label: 'Report agent', title: 'One or more model calls to your provider' },
   { id: 'focus', label: 'Focus group', title: 'About 4 model calls per person per question' }
 ]
-const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false)
+const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false), modeAnnounce = ref('')
+const downloading = ref(false), opening = ref(false)
 
-const fmtTime = (iso) => {
-  try {
-    return new Date(iso).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  } catch {
-    return ''
-  }
-}
 const storeKey = computed(() => `mm-chat-${props.name}`)
 
-let loadTicket = 0, refreshTimer, refreshInFlight = false
+let loadTicket = 0, refreshTimer, refreshInFlight = false, ticks = 0
 const lastChecked = ref('')
-async function load(quiet = false) {
-  if (quiet && refreshInFlight) return
+const FILES = ['survey.json', 'feed_test.json', 'config.json', 'feed_story.json', 'thought_stream.json', 'pitch.json', 'analyst_panel.json', 'timeline.json', 'agent_stats.json', 'brain_response.json']
+// quiet: a background refresh that keeps the page as it is. force: run even while a refresh is in flight (Try again);
+// the newer load wins because each load takes a ticket
+async function load(quiet = false, force = false) {
+  if (quiet && refreshInFlight && !force) return
   const ticket = ++loadTicket, runName = props.name
   refreshInFlight = true
   if (!quiet) loading.value = true
   try {
     const nextDetail = await api(`/api/runs/${encodeURIComponent(runName)}`)
     const has = new Set(nextDetail.files || [])
-    const files = ['survey.json', 'feed_test.json', 'graph.json', 'config.json', 'feed_story.json', 'thought_stream.json', 'pitch.json', 'analyst_panel.json', 'timeline.json', 'agent_stats.json', 'brain_response.json']
     const nextFiles = {}, failures = []
-    await Promise.all(files.map(async f => {
+    await Promise.all(FILES.map(async f => {
       if (!has.has(f)) return
       try { nextFiles[f] = await api(`/api/runs/${encodeURIComponent(runName)}/files/${f}`) }
       catch (e) { failures.push(`${f}: ${e.message}`) }
     }))
-    const requiredRaw = neededRawPosts(nextFiles['feed_story.json'] ?? (quiet ? story.value : null), nextDetail.files)
-    const nextRaw = {}
-    await Promise.all(requiredRaw.map(async platform => {
-      const file = `posts_${platform}.json`
-      try { nextRaw[platform] = await api(`/api/runs/${encodeURIComponent(runName)}/files/${file}`) }
-      catch (e) { failures.push(`${file}: ${e.message}`); if (quiet && rawPosts.value[platform]) nextRaw[platform] = rawPosts.value[platform] }
-    }))
     if (ticket !== loadTicket) return
-    rawPosts.value = nextRaw
     detail.value = nextDetail
-    for (const [file, target] of [['survey.json', survey], ['feed_test.json', feed], ['graph.json', graph], ['config.json', config], ['feed_story.json', story], ['thought_stream.json', stream]]) {
+    problem.value = ''
+    for (const [file, target] of [['survey.json', survey], ['feed_test.json', feed], ['config.json', config], ['feed_story.json', story], ['thought_stream.json', stream]]) {
       if (Object.hasOwn(nextFiles, file)) target.value = nextFiles[file]
       else if (!quiet || !has.has(file)) target.value = null
     }
@@ -258,10 +286,9 @@ async function load(quiet = false) {
     }
     extra.value = extras
     loadedName.value = runName
-    error.value = failures.length ? `Some saved results could not refresh: ${failures.join('; ')}` : ''
+    error.value = failures.length ? `Some saved results could not load: ${failures.join('; ')}` : ''
     lastChecked.value = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
     if (!quiet) {
-      thoughtPage.value = postPage.value = analystPage.value = agentPage.value = 0
       try { const saved = JSON.parse(localStorage.getItem(storeKey.value) || '[]'); messages.value = Array.isArray(saved) ? saved : [] } catch { messages.value = [] }
       personId.value = people.value[0]?.agent_id ?? null
       // arriving from a person card's "Ask" link: open the Person chat with them selected; nothing is sent
@@ -276,22 +303,36 @@ async function load(quiet = false) {
     }
   } catch (e) {
     if (ticket !== loadTicket) return
-    error.value = e.message
+    // a refresh that fails keeps the saved run on screen and says so above the tabs
+    error.value = detail.value ? `Could not refresh this run: ${e.message}` : e.message
+    problem.value = loadProblem(e.message)
     if (!quiet) detail.value = null
   } finally {
     if (ticket === loadTicket) { loading.value = false; refreshInFlight = false }
   }
 }
 watch(() => props.name, () => load(), { immediate: true })
-function refreshVisibleRun() { if (!document.hidden && detail.value) load(true) }
+// a run that is running or has not recorded its finish refreshes every 8 seconds; a finished one checks about once a
+// minute in case it restarts
+function refreshVisibleRun() {
+  if (document.hidden || !detail.value) return
+  ticks++
+  if (status.value.poll || ticks % 8 === 0) load(true)
+}
+function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
 function onModeKey(e) {
-  if (!e.altKey || !/^[1-4]$/.test(e.key)) return
+  const index = modeIndexFromShortcut(e, tab.value)
+  if (index < 0) return
   e.preventDefault()
-  mode.value = modes[Number(e.key) - 1].id
+  mode.value = modes[index].id
+  askOpen.value = true
+  // clear first, then set on the next tick, so pressing the same shortcut again still changes the live region
+  modeAnnounce.value = ''
+  nextTick(() => { modeAnnounce.value = `Chat mode: ${modes[index].label}` })
 }
 onMounted(() => {
   refreshTimer = setInterval(refreshVisibleRun, 8000)
-  document.addEventListener('visibilitychange', refreshVisibleRun)
+  document.addEventListener('visibilitychange', onVisible)
   document.addEventListener('keydown', onModeKey)
 })
 onBeforeUnmount(() => {
@@ -299,7 +340,7 @@ onBeforeUnmount(() => {
   alive = false
   loadTicket++
   clearInterval(refreshTimer)
-  document.removeEventListener('visibilitychange', refreshVisibleRun)
+  document.removeEventListener('visibilitychange', onVisible)
 })
 watch(messages, (v) => {
   try {
@@ -310,8 +351,19 @@ watch(messages, (v) => {
 }, { deep: true })
 
 const mk = computed(() => detail.value?.summary?.marketing || null)
-const index = computed(() => config.value?.persona_index || [])
+// config.json's persona_index when the run saved config.json; undefined when it did not (then the summary counts)
+const savedIndex = computed(() => (config.value ? (Array.isArray(config.value.persona_index) ? config.value.persona_index : []) : undefined))
+const index = computed(() => savedIndex.value || [])
 const people = computed(() => index.value.filter((r) => (r.kind || 'persona') === 'persona'))
+const heading = computed(() => runHeading(detail.value))
+const status = computed(() => savedStatus(detail.value))
+const savedText = computed(() => {
+  const at = status.value.savedAt
+  if (!at) return ''
+  return `Saved ${at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}`
+})
+const downloadFile = computed(() => reportDownloadFile(detail.value?.files))
+const feedReady = computed(() => hasFeed(detail.value?.files))
 const audienceMode = ref('map'), mapPerson = ref(''), mapHarvest = ref(null)
 // what people thought and wrote at each step, harvested from the saved files by the backend (no model call)
 let harvestFor = ''
@@ -329,10 +381,12 @@ function askPerson(arg) {
   mode.value = 'person'
   personId.value = target.agent_id
   askOpen.value = true
-  tab.value = 'results'
-  // scroll only the results panel (scrollIntoView would also move the page), then focus the composer
+  selectTab('results')
+  // scroll only the run body (scrollIntoView would also move the page), then focus the composer
   nextTick(() => {
-    const box = document.getElementById('ws-ask'), panel = scroller.value
+    const box = document.getElementById('ws-ask')
+    // the run body scrolls on wide screens; on a phone the page itself scrolls
+    const panel = [scroller.value, scroller.value?.parentElement].find((el) => el && el.scrollHeight > el.clientHeight + 1)
     if (box && panel) panel.scrollTop += box.getBoundingClientRect().top - panel.getBoundingClientRect().top - panel.clientHeight / 2
     box?.focus({ preventScroll: true })
   })
@@ -358,71 +412,50 @@ function pricingChart(pricing) {
 }
 const agentRows = computed(() => { const data = extra.value['agent_stats.json']; return Array.isArray(data) ? data : Array.isArray(data?.agents) ? data.agents : [] })
 const hasBrain = computed(() => brainRows(extra.value['brain_response.json'], feed.value).length > 0)
-const analystRows = computed(() => Array.isArray(extra.value['analyst_panel.json']?.analysts) ? extra.value['analyst_panel.json'].analysts : [])
-const timelineChart = computed(() => { props.theme; return barChart(extra.value['timeline.json'] || [], 'round', 'total_actions', 'Recorded actions') })
+
+// the same numbers as the run card in the chat: people (or accounts), segments, would buy, maybe, would not
+const stats = computed(() => runCardStats(detail.value, { index: savedIndex.value }))
+const kpis = computed(() => stats.value.numbers)
 
 const steps = computed(() => {
   if (!detail.value) return []
-  const m = detail.value.manifest || {}
   const t = props.theme // eslint-disable-line no-unused-vars -- options read theme colours
-  const out = [{
-    id: 'people', title: `${people.value.length || detail.value.people || 0} simulated people created`,
-    time: fmtTime(m.started_at), chart: peopleOption(index.value), chartTitle: 'People by country', height: 260, open: true
-  }]
+  const a = stats.value.audience
+  const fmt = (n) => Number(n).toLocaleString()
+  const places = peopleRows(index.value).length
+  const first = a.people
+    ? { id: 'people', title: `${fmt(a.people)} simulated people created`, chart: peopleOption(index.value), chartTitle: 'People by country', height: barsHeight(places, { min: 220 }), open: true,
+        text: a.accounts ? `The social rounds also had ${fmt(a.accounts)} accounts (brand, communities and other entities). They post and reply but are not buyers.` : '' }
+    : a.people === 0
+      ? { id: 'people', title: a.accounts ? `${fmt(a.accounts)} accounts, no simulated buyers` : 'No simulated people saved', open: true,
+          text: 'This run was made from a seed document alone, so its social rounds have accounts (brand, communities and other entities) and no invented buyers. People, Buyer responses and the purchase numbers stay empty.' }
+      : { id: 'people', title: a.agents ? `${fmt(a.agents)} agents in the social run` : 'Who took part was not saved', open: true, text: 'People and accounts are counted together: this run saved no people list.' }
+  const out = [first]
   if (feed.value) out.push({ id: 'feed', title: 'Ads scrolled in realistic feeds', chart: creativesOption(feed.value), chartTitle: 'Expected click-through per ad', open: true })
   if (mk.value) {
-    out.push({ id: 'intent', title: 'Buyer survey answered', chart: intentOption(mk.value), chartTitle: 'Purchase intent', open: true })
+    const intent = intentOption(mk.value)
+    if (showsIntentStep(mk.value, intent)) out.push({ id: 'intent', title: 'Buyer survey answered', chart: intent, chartTitle: 'Purchase intent', open: true })
     const seg = segmentsOption(mk.value)
-    if (seg) out.push({ id: 'segments', title: 'Which audience to target', chart: seg, chartTitle: 'Would convert by segment', height: Math.max(260, 60 + 28 * Math.min(12, mk.value.by_segment.length)), text: mk.value.segment_shrink?.note, open: true })
+    if (seg) out.push({ id: 'segments', title: 'Which audience to target', chart: seg, chartTitle: 'Would convert by segment', height: barsHeight(mk.value.by_segment.length), text: mk.value.segment_shrink?.note, open: true })
     const obj = objectionsOption(mk.value)
-    if (obj) out.push({ id: 'objections', title: 'Why people said no', chart: obj, chartTitle: 'Objections', quotes: (mk.value.objections || []).slice(0, 2).flatMap((o) => (o.examples || []).slice(0, 1).map((ex) => ({ text: ex.text, who: `${ex.name} · ${ex.segment}` }))), open: false })
+    if (obj) out.push({ id: 'objections', title: 'Why people said no', chart: obj, chartTitle: 'Objections', height: barsHeight((mk.value.objections || []).length, { min: 220 }), quotes: (mk.value.objections || []).slice(0, 2).flatMap((o) => (o.examples || []).slice(0, 1).map((ex) => ({ text: ex.text, who: `${ex.name} · ${ex.segment}` }))), open: false })
   }
   for (const [key, title, field] of [['by_country', 'Purchase intent by country', 'key'], ['by_community', 'Purchase intent by community', 'key'], ['by_age', 'Purchase intent by age', 'key']]) {
     const rows = mk.value?.[key] || []
     const chart = barChart(rows, field, 'convert_yes', 'Would convert (%)')
-    if (chart) out.push({ id: key, title, chart, chartTitle: title, open: false })
+    if (chart) out.push({ id: key, title, chart, chartTitle: title, height: barsHeight(rows.length), open: false })
   }
-  const funnel = barChart(funnelRows(mk.value?.funnel), 'label', 'n', 'Simulated people (count)')
-  if (funnel) out.push({ id: 'funnel', title: 'Simulated buyer funnel', chart: funnel, chartTitle: 'Simulated buyer funnel', open: false })
+  const funnelData = funnelRows(mk.value?.funnel)
+  const funnel = barChart(funnelData, 'label', 'n', 'Simulated people (count)')
+  if (funnel) out.push({ id: 'funnel', title: 'Simulated buyer funnel', chart: funnel, chartTitle: 'Simulated buyer funnel', height: barsHeight((funnelData || []).length), open: false })
   const pricing = mk.value?.pricing
-  if (pricing) out.push({ id: 'pricing', title: 'What buyers would pay', text: pricingText(pricing, survey.value?.currency), chart: pricingChart(pricing), chartTitle: 'Median price thresholds by segment', open: false })
+  if (pricing) out.push({ id: 'pricing', title: 'What buyers would pay', text: pricingText(pricing, survey.value?.currency), chart: pricingChart(pricing), chartTitle: 'Median price thresholds by segment', height: barsHeight((pricing.by_segment || []).length * 2), open: false })
   const pitch = extra.value['pitch.json']
-  if (pitch) out.push({ id: 'pitch', title: 'Sales pitch rehearsal', chart: barChart(pitch.by_segment || [], 'segment', 'yes', 'Yes (%)'), chartTitle: 'Pitch acceptance by audience', text: `${pitch.answered ?? 'Not recorded'} simulated answers. Open the pitch report below for objections, replies and fixes.`, open: false })
+  if (pitch) out.push({ id: 'pitch', title: 'Sales pitch rehearsal', chart: barChart(pitch.by_segment || [], 'segment', 'yes', 'Yes (%)'), chartTitle: 'Pitch acceptance by audience', height: barsHeight((pitch.by_segment || []).length), text: `${pitch.answered ?? 'Not recorded'} simulated answers. Open the pitch report below for objections, replies and fixes.`, open: false })
   return out
 })
 
 const activityTimeline = computed(() => Array.isArray(extra.value['timeline.json']) ? extra.value['timeline.json'] : [])
-const runStatus = computed(() => String(detail.value?.status || detail.value?.summary?.runner_status || detail.value?.manifest?.status || ''))
-
-const thoughts = computed(() => {
-  const p = palette()
-  const byId = Object.fromEntries(index.value.map((r) => [r.agent_id, r]))
-  const out = []
-  for (const t of (Array.isArray(stream.value) ? stream.value : stream.value?.thoughts || stream.value?.items || [])) {
-    const who = byId[t.agent_id] || {}
-    out.push({ who: who.name || t.name || `Person ${t.agent_id}`, where: t.source || 'thought', text: t.text || t.thought, color: p.data })
-  }
-  for (const r of survey.value?.responses || []) {
-    const a = r.answer || {}
-    const text = a.quote || a.main_objection
-    if (!text) continue
-    out.push({ who: r.name || byId[r.agent_id]?.name, where: `survey · ${a.would_convert || '–'}`, text, color: verdictColor(a.would_convert, p) })
-  }
-  for (const s of feed.value?.sessions || []) {
-    if (s.ad?.thought) out.push({ who: s.name, where: `scrolling ${s.platform} · ${s.creative_id}`, text: s.ad.thought, color: p.data })
-  }
-  return out.filter(item => item.text)
-})
-
-const posts = computed(() => socialPosts(story.value, rawPosts.value, index.value))
-const pageSize = 30
-const pagedThoughts = computed(() => thoughts.value.slice(thoughtPage.value * pageSize, (thoughtPage.value + 1) * pageSize))
-const pagedPosts = computed(() => posts.value.slice(postPage.value * pageSize, (postPage.value + 1) * pageSize))
-const pagedAnalysts = computed(() => analystRows.value.slice(analystPage.value * pageSize, (analystPage.value + 1) * pageSize))
-const pagedAgents = computed(() => agentRows.value.slice(agentPage.value * pageSize, (agentPage.value + 1) * pageSize))
-watch(() => [thoughts.value.length, posts.value.length, analystRows.value.length, agentRows.value.length], lengths => {
-  for (const [i, page] of [thoughtPage, postPage, analystPage, agentPage].entries()) page.value = Math.min(page.value, Math.max(0, Math.ceil(lengths[i] / pageSize) - 1))
-})
 
 const suggestions = computed(() => {
   const base = ['Which audience should we target?', 'Why did people say no?', 'Show pricing', 'Show analyst panel', 'Show all reports']
@@ -432,21 +465,6 @@ const suggestions = computed(() => {
 const showSuggest = computed(() => focused.value && mode.value === 'run' && suggestions.value.length > 0 && !busy.value)
 const placeholder = computed(() => ({ run: 'Ask about results, or show pricing, analyst panel, action plan…', person: 'Ask this simulated person anything…', report: 'Ask the report agent about this run…', focus: 'One discussion question per line (Shift Enter for a new line)…' })[mode.value])
 const personSegments = computed(() => [...new Set(people.value.map((p) => p.segment).filter(Boolean))])
-const kpis = computed(() => {
-  const out = []
-  const n = people.value.length || detail.value?.people
-  if (n) out.push({ value: Number(n).toLocaleString(), label: 'simulated people' })
-  if (personSegments.value.length) out.push({ value: personSegments.value.length, label: 'segments' })
-  const o = detail.value?.summary?.marketing?.overall
-  // answers come from the survey respondents, which can be fewer than the people created
-  const answered = Number.isInteger(o?.n) ? o.n : Number(n)
-  for (const [key, label] of [['convert_yes', 'say they would buy'], ['convert_maybe', 'say maybe']]) {
-    if (typeof o?.[key] !== 'number') continue
-    const small = sampleCount(o[key], answered)
-    out.push(small ? { value: small.text, label, note: `${small.pct} · simulated` } : { value: `${o[key]}%`, label, note: 'simulated' })
-  }
-  return out
-})
 const modeNote = computed(() => ({
   run: 'Explore saved results and visualize any report here. No model call.',
   person: 'Sends one model call to your configured provider. The reply is written by a model playing this invented person.',
@@ -467,10 +485,10 @@ function chartFor(m) {
 function onTabKey(event) {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()
-  const index = tabs.findIndex(t => t.id === tab.value)
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length
-  tab.value = tabs[next].id
-  nextTick(() => document.getElementById(`${tabId}-${tab.value}`)?.focus())
+  const i = tabs.findIndex(t => t.id === tab.value)
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (i + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length
+  selectTab(tabs[next].id)
+  nextTick(() => document.getElementById(`${tabId}-${tabs[next].id}`)?.focus({ preventScroll: true }))
 }
 function openReport(file) {
   if (!file || busy.value || !(detail.value?.files || []).includes(file)) return
@@ -571,22 +589,123 @@ async function runFocusGroup(text) {
 }
 
 async function fetchFile(f) {
+  downloading.value = true
   try {
     await download(props.name, f)
   } catch (e) {
-    error.value = e.message
+    error.value = `Could not download ${f}: ${e.message}`
+  } finally {
+    downloading.value = false
   }
 }
 async function openDashboard() {
+  opening.value = true
   try {
     await openHtml(props.name, 'dashboard.html')
   } catch (e) {
-    error.value = e.message
+    error.value = `Could not open the dashboard: ${e.message}`
+  } finally {
+    opening.value = false
   }
 }
 </script>
 
 <style scoped>
-.ws-run{display:flex!important;flex-direction:column;height:100%;min-height:0;overflow:hidden}.ws-run>.ws-tabs{flex-shrink:0;flex-wrap:nowrap;justify-content:flex-start;gap:6px;padding:11px 22px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}.ws-run>.ws-tabs::-webkit-scrollbar{display:none}.ws-run>.ws-tabs button{flex:0 0 auto;font-size:12px;white-space:nowrap;padding:9px 13px}.ws-run>.ws-tabs button[aria-selected=true]{border-color:transparent!important;background:transparent!important;box-shadow:none!important;color:var(--text)!important}.ws-run>.ws-run-main{display:block;flex:1;min-height:0;max-height:none;overflow-y:auto;padding:26px 30px 35px;scroll-padding-bottom:30px}.ws-run>.ws-run-side{display:flex;flex:1;min-height:0;max-height:none;border:0;overflow:hidden}.ws-run .ws-tabpanel{padding:22px 26px;min-height:0;overflow:auto}.ws-run .ws-title{display:block;margin-bottom:12px}.ws-run .ws-title h2{font-size:21px;line-height:1.5;font-weight:550;letter-spacing:-.3px;max-width:1000px}.ws-run-verdict{margin-top:10px}.ws-run-verdict .dw-decision{display:inline-block;font-size:12.5px;font-weight:550;line-height:1.6;padding:3px 11px}.ws-run-verdict b{font-weight:700}.ws-run-summary{font-size:15px;line-height:1.6;color:var(--text);margin-top:10px;max-width:760px}.ws-run-kpi-note{margin-left:6px;font-size:11px;color:var(--muted)}.ws-run .ws-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:24px;align-items:start}.ws-run .ws-step{margin:0;border:1px solid var(--line);border-radius:13px;background:var(--panel);min-width:0;overflow:hidden}.ws-run .ws-step>summary{font-size:13px;font-weight:550;line-height:1.6;padding:16px}.ws-run .ws-step-body{margin:0;border-left:0;padding:0 16px 16px}.ws-run .ws-step .ws-box{border:0;box-shadow:none;margin:0;padding:0;background:transparent}.ws-run .ws-step h3{font-size:11px;font-weight:500;color:var(--muted);margin-bottom:10px}.ws-run .ws-step time{display:none}.ws-run-questions{margin-top:28px;padding-top:20px;border-top:1px solid var(--line)}.ws-run-questions>summary{font-size:14px;font-weight:550;cursor:pointer}.ws-run-questions .ws-dock{position:static;padding-bottom:0;background:none;margin-top:15px}.ws-run-questions .ws-composer{margin-top:12px}.ws-run-questions .ws-note{font-size:10px;line-height:1.7}.ws-run.wide-visual :deep(.persona-viewport){height:clamp(330px,50vh,620px)}@media(max-width:760px){.ws-run>.ws-run-main{padding:21px 16px 30px}.ws-run .ws-steps{grid-template-columns:1fr;gap:11px}.ws-run>.ws-tabs{padding:9px}.ws-run>.ws-tabs button{padding:8px 10px;font-size:11px}.ws-run .ws-tabpanel{padding:18px 15px}.ws-run .ws-title h2{font-size:18px}}
-.ws-post-quote{padding-left:10px;border-left:2px solid var(--accent);margin-bottom:10px}.ws-post-replies{margin-top:12px}.ws-post-replies summary{cursor:pointer;font-size:12px;color:var(--muted)}.ws-audience-mode{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden;margin:0 0 12px}.ws-audience-mode button{display:inline-flex;align-items:center;gap:6px;border:0;background:var(--panel);color:var(--text);font:inherit;font-size:12px;padding:6px 12px;cursor:pointer}.ws-audience-mode button+button{border-left:1px solid var(--line)}.ws-audience-mode button[aria-pressed=true]{background:var(--panel-2);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}.ws-audience-toolbar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}.ws-run.wide-visual{grid-template-columns:minmax(0,1fr)}.ws-run.wide-visual>.ws-run-main{display:none}.ws-run.wide-visual>.ws-run-side{border-left:0}.ws-run.wide-visual :deep(.persona-viewport){height:min(60vh,580px)}.ws-chat-report-links{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}.ws-chat-report-select{display:flex;gap:6px;align-items:center;font-size:11px;color:var(--muted);max-width:100%}.ws-chat-report-select select{max-width:180px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--text);padding:5px;font-size:12px}
+.run-page { --run-pad: 28px; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; overflow: hidden; }
+.run-state { padding: 28px var(--run-pad); overflow-y: auto; }
+.run-empty { display: grid; justify-items: start; gap: 10px; max-width: 560px; margin: 8vh auto 0; padding: 32px var(--run-pad); color: var(--muted); }
+.run-empty h1 { margin: 4px 0 0; font-size: 22px; font-weight: 600; color: var(--text); letter-spacing: -.2px; }
+.run-empty p { margin: 0; font-size: 14px; line-height: 1.6; }
+.run-empty code { font-size: 13px; color: var(--text); overflow-wrap: anywhere; }
+.run-empty-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.run-empty-actions > * { color: var(--text); text-decoration: none; }
+.run-empty-actions :deep(svg) { color: var(--muted); }
+
+.run-head { flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 20px; padding: 20px var(--run-pad) 0; min-width: 0; }
+.run-head-text { min-width: 0; flex: 1 1 auto; }
+.run-head h1 { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.35; letter-spacing: -.3px; color: var(--text); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; max-width: 72ch; }
+.run-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 8px 0 0; font-size: 12.5px; color: var(--muted); }
+.run-meta .dw-decision { font-size: 12px; line-height: 1.6; padding: 1px 10px; }
+.run-meta .dw-decision b { font-weight: 700; }
+.run-meta-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.run-meta code { font-size: 12px; color: var(--text); background: var(--panel-2); border-radius: 6px; padding: 1px 6px; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-meta i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.run-live { color: var(--text); }
+.run-live i { background: var(--yes); }
+.run-stale i { background: transparent; border: 1.5px solid var(--muted); }
+.run-actions { display: flex; flex-wrap: wrap; gap: 8px; flex-shrink: 0; }
+.run-actions > *, .run-empty-actions > * { font-size: 13px; }
+.run-actions :deep(svg) { color: var(--muted); }
+
+.run-alert { flex-shrink: 0; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; margin: 14px var(--run-pad) 0; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 12px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); color: var(--text); font-size: 13px; line-height: 1.5; }
+.run-alert > svg { color: var(--no); flex-shrink: 0; }
+.run-alert > span { flex: 1 1 240px; min-width: 0; overflow-wrap: anywhere; }
+
+/* line tabs, the same look as the run card in the chat; the text lines up with the heading above */
+.run-tabs { flex-shrink: 0; display: flex; flex-wrap: nowrap; gap: 22px; margin-top: 16px; padding: 0 var(--run-pad); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+.run-tabs::-webkit-scrollbar { display: none; }
+.run-tabs [role='tab'] { position: relative; flex: 0 0 auto; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.run-tabs [role='tab']:hover { color: var(--text); }
+.run-tabs [role='tab'][aria-selected='true'] { color: var(--text); font-weight: 600; }
+.run-tabs [role='tab'][aria-selected='true']::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.run-tabs [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
+
+.run-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.run-panel { padding: 22px var(--run-pad) 36px; min-width: 0; }
+.run-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.run-none { margin: 0; padding: 24px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 13px; text-align: center; }
+.run-summary { margin: 0 0 14px; max-width: 760px; font-size: 15px; line-height: 1.6; color: var(--text); }
+.run-kpis { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; max-width: 920px; }
+.run-kpis li { display: grid; gap: 1px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; }
+.run-kpis b { font-size: 18px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.run-kpis span { font-size: 12.5px; color: var(--text); }
+.run-kpis small { font-size: 11.5px; color: var(--muted); }
+
+/* one column of sections; open ones show their chart, closed ones are a single row */
+.run-steps { display: grid; gap: 10px; margin-top: 20px; }
+.run-step { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); min-width: 0; overflow: hidden; }
+.run-step > summary, .ws-run-questions > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 16px; font-size: 14px; font-weight: 600; list-style: none; cursor: pointer; }
+.run-step > summary::-webkit-details-marker, .ws-run-questions > summary::-webkit-details-marker { display: none; }
+.run-step > summary:focus-visible, .ws-run-questions > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 12px; }
+.run-step-chevron { flex-shrink: 0; color: var(--muted); transition: transform .15s; }
+details[open] > summary > .run-step-chevron { transform: rotate(90deg); }
+.run-step-body { padding: 0 16px 16px; }
+.run-step-body h3 { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.run-step-text { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); max-width: 80ch; }
+.run-quote { margin: 10px 0 0; padding: 4px 0 4px 12px; border-left: 2px solid var(--line); font-size: 13px; line-height: 1.6; }
+.run-quote small { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; }
+.run-panel > :deep(.ws-brain), .run-panel > :deep(.la), .run-panel > :deep(.artifact-explorer) { margin-top: 24px; }
+
+.ws-run-questions { margin-top: 24px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+.ws-run-questions > .ws-chat, .ws-run-questions > .ws-dock { padding: 0 16px; }
+.ws-run-questions .ws-dock { position: static; padding-bottom: 16px; background: none; margin-top: 8px; }
+.ws-run-questions .ws-composer { margin-top: 12px; }
+.ws-run-questions .ws-note { font-size: 12px; line-height: 1.6; }
+.ws-chat-report-links { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 12px; }
+.ws-chat-report-select { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); max-width: 100%; }
+.ws-chat-report-select select { max-width: 180px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); padding: 5px; font-size: 12px; }
+
+/* a two-option switch inside a tab (map or 3D), the same segmented look as the feed's posts / ads switch */
+.run-toggle { display: inline-flex; gap: 2px; padding: 3px; margin: 0 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+.run-toggle button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 7px; background: none; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+.run-toggle button[aria-pressed='true'] { background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 8%); }
+.run-toggle button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.run-panel :deep(.persona-viewport) { height: clamp(330px, 55vh, 600px); }
+
+@media (max-width: 760px) {
+  /* on a phone the whole page scrolls, so the title and actions move away and the tabs stay at the top */
+  .run-page { --run-pad: 16px; overflow-y: auto; overscroll-behavior: contain; }
+  .run-body { flex: none; overflow: visible; }
+  .run-tabs { position: sticky; top: 0; z-index: 3; background: var(--panel); }
+  .run-head { flex-direction: column; padding-top: 16px; }
+  .run-head h1 { font-size: 18px; }
+  .run-actions { width: 100%; }
+  .run-actions > * { flex: 1 1 0; min-height: 44px; }
+  .run-tabs { gap: 18px; margin-top: 12px; }
+  .run-panel { padding-top: 18px; }
+  .run-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .run-toggle button { min-height: 40px; }
+}
+@media (pointer: coarse) { .run-step > summary, .ws-run-questions > summary { min-height: 52px; } }
+@media (prefers-reduced-motion: reduce) { .run-step-chevron { transition: none; } }
 </style>

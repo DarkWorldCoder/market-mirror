@@ -1,6 +1,6 @@
 <template>
   <div class="direct-chat" :class="{ started: messages.length }">
-    <div v-if="messages.length" class="direct-project-toolbar"><button @click="openProjectPicker"><FolderOpen :size="14" />{{ activeProject?.name || 'Add chat to a project' }}<ChevronRight :size="13" /></button><button v-if="activeProject" @click="knowledgeOpen = true">Project context</button><button v-if="browserCaptures.length || browserProgress" type="button" class="direct-browser-toggle" @click="browserActivityOpen = true"><Globe :size="14" />Browser activity</button></div>
+    <div v-if="messages.length" class="direct-project-toolbar"><button :title="activeProject?.name || 'Add chat to a project'" @click="openProjectPicker"><FolderOpen :size="14" aria-hidden="true" /><span>{{ activeProject?.name || 'Add chat to a project' }}</span><ChevronRight :size="13" aria-hidden="true" /></button><button v-if="activeProject" @click="knowledgeOpen = true">Project context</button><button v-if="browserCaptures.length || browserProgress" type="button" class="direct-browser-toggle" @click="browserActivityOpen = true"><Globe :size="14" />Browser activity</button></div>
     <TeamPresence v-if="cloudAccount && conversationId" :chat-id="conversationId" :busy="busy && answerMode !== 'note'" />
     <div ref="scrollArea" class="direct-scroll" tabindex="0" role="region" aria-label="Conversation">
       <div v-if="!messages.length" class="direct-welcome">
@@ -9,7 +9,7 @@
         <p class="dw-sub">{{ activeProject?.description || 'Ask a question, test an idea, or explore your results.' }}</p>
         <p v-if="!activeProject && latestRun" class="dw-context">
           {{ runs.length }} saved {{ plural(runs.length, { one: 'experiment', other: 'experiments' }) }} · latest:
-          <RouterLink :to="{ path: '/', query: { run: latestRun.name, show: 'reports' } }" :title="latestRun.title || latestRun.name">{{ shortTitle(latestRun.title || latestRun.name, 48) }}</RouterLink>
+          <RouterLink :to="runLink(latestRun.name)" :title="latestRun.title || latestRun.name">{{ shortTitle(latestRun.title || latestRun.name, 48) }}</RouterLink>
           <span v-if="latestRun.decision" class="dw-decision" :class="decisionTone(latestRun.decision)">Simulated verdict: {{ decisionText(latestRun.decision) }}</span>
         </p>
         <button v-if="activeProject" class="direct-project-edit" @click="knowledgeOpen = true">Project context</button><button v-if="activeProject" class="direct-project-edit" @click="editProject">Edit project</button>
@@ -21,19 +21,19 @@
         <article v-for="m in messages" :key="m.id" class="direct-message" :class="[m.role,{'other-member':m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id}]">
           <div v-if="m.role === 'assistant'" class="direct-message-label"><MarketMirrorLogo class="direct-mini-mark" :size="23" />MarketMirror</div>
           <MarkdownText v-if="m.role === 'assistant'" :text="m.content" /><div v-else class="direct-message-text">{{ m.content }}</div>
-          <p v-if="m.kind === 'comment' || (m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id)" class="direct-author">{{ m.author?.email || 'You' }}{{ m.kind === 'comment' ? ' · Team note' : '' }}</p>
+          <p v-if="m.kind === 'comment' || (m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id)" class="direct-author">{{ m.author?.email || 'You' }}{{ m.kind === 'comment' ? ' · Team note' : '' }}<template v-if="m.created"> · <time :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time></template></p>
           <UploadedContext v-if="m.attachedFiles?.length" :files="m.attachedFiles" :theme="theme" />
           <RunChatCard v-if="m.run_card" :name="m.run_card.run" :initial-tab="m.run_card.tab" :initial-verdict="m.run_card.verdict || ''" :filters="m.run_card.filters || null" :runs="runs" :theme="theme" @action="runCardAction" @loaded="rememberRun" @update:tab="(t) => { m.run_card.tab = t; persist() }" />
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
-          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
           <div v-if="m.runs?.length" class="direct-run-list"><button v-for="r in m.runs" :key="r.name" @click="openEvidenceInChat(r.name, m.runIntent || 'reports')"><FileChartColumn /><span><b>{{ r.title || r.name }}</b><small>{{ r.people == null ? 'Saved experiment' : `${r.people} simulated participants` }}{{ r.decision ? ` · ${r.decision}` : '' }}</small></span><ChevronRight /></button></div>
           <RunAudienceCard v-if="m.audience_run" :name="m.audience_run" :theme="theme" />
-          <div v-if="m.experiment_setup" class="direct-experiment"><ExperimentSetup embedded :initial-workflow="m.experiment_setup.workflow || ''" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" /></div>
+          <div v-if="m.experiment_setup" class="direct-experiment"><ExperimentSetup embedded :initial-workflow="m.experiment_setup.workflow || ''" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" @settings="settingsOpen = true" /></div>
           <BrowserObservation
             v-for="observation in m.browser_observations || []"
             :key="observation.session_id"
@@ -45,22 +45,24 @@
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
           <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
-          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
+          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
           </div>
-          <div v-if="m.role === 'assistant' && (m.content || m.run_card || m.agent?.status !== 'working')" class="direct-message-actions" role="group" aria-label="Message actions"><button type="button" :aria-label="copiedMessage === m.id ? 'Response copied' : 'Copy response'" :title="copiedMessage === m.id ? 'Copied' : 'Copy response'" :disabled="!m.content" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /><span>{{ copiedMessage === m.id ? 'Copied' : 'Copy' }}</span></button><button v-if="m.id === lastMessageId && previousUser(m)" type="button" aria-label="Ask again" title="Ask again: sends your last message again" :disabled="busy" @click="retryAnswer(m)"><RotateCcw :size="14" /><span>Retry</span></button><button v-if="m.id === lastAssistantId" type="button" aria-label="Download this chat as Markdown" title="Download this chat as Markdown" @click="exportChat"><Download :size="14" /><span>Download chat</span></button></div>
-          <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
+          <div v-if="m.role === 'assistant' && (m.content || m.run_card || m.agent?.status !== 'working')" class="direct-message-actions" role="group" aria-label="Message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Response copied' : 'Copy response'" :title="copiedMessage === m.id ? 'Copied' : 'Copy response'" :disabled="!m.content" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /><span>{{ copiedMessage === m.id ? 'Copied' : 'Copy' }}</span></button><button v-if="m.id === lastMessageId && previousUser(m)" type="button" aria-label="Ask again" title="Ask again: sends your last message again" :disabled="busy" @click="retryAnswer(m)"><RotateCcw :size="14" /><span>Retry</span></button><button v-if="m.id === lastAssistantId" type="button" aria-label="Download this chat as Markdown" title="Download this chat as Markdown" @click="exportChat"><Download :size="14" /><span>Download chat</span></button></div>
+          <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
           <div v-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
         </article>
-        <section v-if="busy" class="direct-live" aria-label="Live request activity">
-          <RequestActivity :events="liveEvents" :busy="busy" :mode="answerMode" />
+        <section v-if="busy && !agentAnswering" class="direct-live" aria-label="Live request activity">
+          <!-- [chat-inline] one pending state: the header and a status line (an agent turn shows its own, in its message) -->
+          <PendingAnswer header :status="pendingStatus({ mode: answerMode, events: liveEvents, run: selectedRun })" :steps="activitySteps(liveEvents)" />
           <BrowserObservation :theme="theme" v-for="observation in liveBrowsers" :key="observation.session_id" :observation="observation" />
           <ConnectedResult v-for="(result,i) in liveTools" :key="i" :result="result" :theme="theme" />
         </section>
       </div>
     </div>
+    <p class="direct-announce" role="status" aria-live="polite">{{ announcement }}</p>
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
@@ -151,7 +153,8 @@ import RunContextPicker from './RunContextPicker.vue'
 import ChatToolPicker from './ChatToolPicker.vue'
 import ChatModePicker from './ChatModePicker.vue'
 import ConnectedResult from './ConnectedResult.vue'
-import RequestActivity from './RequestActivity.vue'
+import PendingAnswer from './chat/PendingAnswer.vue' // [chat-inline]
+import { activitySteps, pendingStatus } from '../../workspace/pendingStatus.js' // [chat-inline]
 import BrowserObservation from './BrowserObservation.vue'
 import BrowserActivity from './BrowserActivity.vue'
 const RunAudienceCard = defineAsyncComponent(() => import('./RunAudienceCard.vue'))
@@ -176,21 +179,37 @@ import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
 import { buildConversationContext } from '../../workspace/conversationContext'
+import { spokenAnswer } from '../../workspace/spokenAnswer'
 import TeamPresence from './TeamPresence.vue'
 import { cloudAccount, cloudSyncError, retryCloudSync, postTeamNote } from '../../workspace/cloud'
 import { streamChat } from '../../workspace/chatStream'
 import { api, authHeaders, token } from '../../workspace/api.js'
 import { chatFilename } from '../../workspace/chatFilename.js'
+import { chatExportLabel, escapeMarkdownLabel } from '../../workspace/chatExportLabel.js'
 import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
-import { canEdit, signedIn } from '../../workspace/account.js'
+import { account, canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
 import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
+import { settingsTabForAction } from '../../workspace/agentChat.js'
+import { runLink } from '../../router/index.js'
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
+// Announce a finished answer once (on the busy true-to-false change), never each streamed update.
+const announcement = ref('')
+watch(busy, async (now, was) => {
+  if (now || !was) return
+  const last = messages.value.at(-1)
+  if (last?.role !== 'assistant' || last.failed || last.stopped || last.agent?.status === 'error' || !last.content) return
+  const line = `MarketMirror answered: ${spokenAnswer(last.content)}`
+  // Clear first so an identical answer still changes the region and is announced again.
+  announcement.value = ''
+  await nextTick()
+  announcement.value = line
+})
 const connected = computed(() => !!token() || (signedIn.value && canEdit.value)), settingsLink = computed(() => `/setup#t=${encodeURIComponent(token())}`)
 const connectionsTab = ref('data')
 const composer = ref(null), runPicker = ref(null), connectionsOpen = ref(false), modelOptions = ref([]), selectedModel = ref(''), modelsLoading = ref(false)
@@ -202,6 +221,8 @@ const { copiedMessage, copyMessage } = useChatCopyFeedback(() => {
 const retainedContext = computed(() => buildConversationContext(messages.value, context.value, undefined, selectedPage.value))
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
+// [chat-inline] the agent's reply message is on screen and shows its own pending line
+const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
 const runDetails = ref({})
 function rememberRun(detail) { if (detail?.name) runDetails.value[detail.name] = detail }
@@ -267,7 +288,7 @@ function retryAnswer(m) {
 function exportChat() {
   const title = stored().find((c) => c.id === conversationId.value)?.title || messages.value.find((m) => m.role === 'user')?.content?.slice(0, 80) || 'MarketMirror chat'
   const lines = [`# ${title}`, '', '_Answers about simulated buyers are simulated. Check decisions with real people before you spend._', '']
-  for (const m of messages.value) if (m.content) lines.push(`**${m.role === 'user' ? 'You' : 'MarketMirror'}**`, '', String(m.content), '')
+  for (const m of messages.value) if (m.content) lines.push(`**${escapeMarkdownLabel(chatExportLabel(m, account.value.account?.id || cloudAccount.value?.account?.id))}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
   const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' }))
   const a = Object.assign(document.createElement('a'), { href: url, download: chatFilename(String(title)) })
   a.click()
@@ -519,7 +540,7 @@ async function loadModels() {
 function changeModel(id) { const model = modelOptions.value.find(m => m.id === id); if (busy.value || !model) return; if (model.available === false) { connectionsTab.value = 'models'; connectionsOpen.value = true; return } selectedModel.value = id; persist() }
 onMounted(() => { loadRecent(); window.addEventListener('mm-chats-updated', loadRecent); loadModels(); loadProject(); handleRouteAction(); if (route.query.connectors === '1') connectionsOpen.value = true; window.addEventListener('mm-create-project', createProject); window.addEventListener('mm-open-settings', openSettings); window.addEventListener('mm-move-chat', moveChatEvent) })
 function openSettings() { settingsOpen.value = true }
-function refreshSharedChat() { if (busy.value || !conversationId.value) return; const chat = stored().find(row => row.id === conversationId.value); if (chat) { messages.value = chat.messages || []; loadArtifacts() } }
+function refreshSharedChat() { if (busy.value || !conversationId.value) return; const chat = stored().find(row => row.id === conversationId.value); if (chat) { markLoaded(chat.messages); messages.value = chat.messages || []; loadArtifacts() } }
 window.addEventListener('mm-chats-loaded', refreshSharedChat)
 watch(() => route.query.connectors, value => { if (value === '1') connectionsOpen.value = true })
 // The Connections page sends "add a file" here: open the file picker once, then drop the flag from the address.
@@ -586,7 +607,7 @@ const continueItems = computed(() => continueEntries(recentChats.value, props.ru
     key: `r-${r.name}`, kind, title: r.title || r.name, when: when ? ago(when) : '', decision: r.decision,
     preview: r.summary ? String(r.summary).slice(0, 110) : 'Open its reports, audience and recorded activity.',
     meta: r.people ? [`${Number(r.people).toLocaleString()} simulated people`] : [],
-    to: { path: '/', query: { run: r.name, show: 'reports' } }
+    to: runLink(r.name)
   }
 }))
 // chats opened from saved evidence are titled "<View> · <short run title>"
@@ -595,6 +616,20 @@ function evidenceChatTitle() {
  if (first?.role !== 'user' || !first.evidenceRun || !first.evidenceView) return ''
  return evidenceTitle(first.evidenceView, props.runs.find(r => r.name === first.evidenceRun)?.title || first.evidenceRun)
 }
+// A chat opened before the run list loaded was named after the run folder; rename it once the title is known.
+// Only the title changes: `updated` stays, so recents keep their order and no sync PUT is sent.
+watch(() => props.runs, () => {
+ if (!canEdit.value || busy.value) return
+ const title = evidenceChatTitle()
+ if (!title) return
+ try {
+  const chats = stored(), saved = chats.find(c => c.id === conversationId.value)
+  if (!saved || saved.customTitle || saved.title === title) return
+  saved.title = title
+  localStorage.setItem(STORE, JSON.stringify(chats))
+  window.dispatchEvent(new Event('mm-chats-updated'))
+ } catch { /* the title can wait for the next save */ }
+})
 const runLabel = (name) => displayTitle(props.runs.find(r => r.name === name)?.title || name)
 function compareContent(a, b) {
  return a && b
@@ -609,12 +644,20 @@ function updateCompare(message, picks) {
 }
 const uid = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`
 function stored() { try { const value = JSON.parse(localStorage.getItem(STORE) || '[]'); return Array.isArray(value) ? value : [] } catch { return [] } }
+// Messages loaded without a time were saved before times existed; only new ones get stamped (#574).
+const untimed = new Set()
+function markLoaded(list) { for (const m of list || []) if (m && !m.created) untimed.add(m.id) }
+function stampNew() { const now = Date.now(); for (const m of messages.value) if (m && !m.created && !untimed.has(m.id)) m.created = now }
+const isoTime = (t) => { try { return new Date(t).toISOString() } catch { return '' } }
+const fullTime = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+function shortTime(t) { const d = new Date(t), today = new Date(); return d.toDateString() === today.toDateString() ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) }
 function persist() {
  if (!conversationId.value || !messages.value.length) return
+ stampNew()
  try {
   const previous = stored().find(c => c.id === conversationId.value)
   const chats = stored().filter(c => c.id !== conversationId.value)
-  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value, run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
+  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value, run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
   localStorage.setItem(STORE, JSON.stringify(chats))
   window.dispatchEvent(new Event('mm-chats-updated'))
  } catch { error.value = 'This browser could not save chat history. You can keep chatting in this session.' }
@@ -634,7 +677,7 @@ function openConversation() {
  teamAgents.value = Array.isArray(chat?.teamAgents) ? chat.teamAgents : ['market-analyst','critical-reviewer']; teamModels.value = chat?.teamModels && typeof chat.teamModels === 'object' ? chat.teamModels : {}
  answerMode.value = ['team', ...(cloudAccount.value ? ['note'] : [])].includes(chat?.answerMode) ? chat.answerMode : 'standard'
  connectorTools.value = Array.isArray(chat?.connectorTools) ? chat.connectorTools : null
- conversationId.value = chat?.id || ''; messages.value = Array.isArray(chat?.messages) ? chat.messages : []; selectedRun.value = chat?.run || ''; selectedModel.value = resolveModel(chat?.model || selectedModel.value)
+ conversationId.value = chat?.id || ''; markLoaded(chat?.messages); messages.value = Array.isArray(chat?.messages) ? chat.messages : []; selectedRun.value = chat?.run || ''; selectedModel.value = resolveModel(chat?.model || selectedModel.value)
  loadArtifacts(); scrollBottom()
 }
 watch(() => [route.query.chat, route.query.new], openConversation, { immediate: true })
@@ -682,7 +725,7 @@ async function send(text, options = {}) {
  if (evidenceRun) selectedRun.value = evidenceRun
  if (teamNote) {
   busy.value = true; error.value = ''; liveEvents.value = []; liveBrowsers.value = []; liveTools.value = []
-  try { const chat = await postTeamNote(conversationId.value,text); messages.value = chat.messages; try { await associateProject() } catch { error.value = 'Note shared. Project association could not be updated.' } persist(); scrollBottom() }
+  try { const chat = await postTeamNote(conversationId.value,text); markLoaded((chat.messages || []).slice(0, -1)); messages.value = chat.messages; try { await associateProject() } catch { error.value = 'Note shared. Project association could not be updated.' } persist(); scrollBottom() }
   catch (err) { error.value = err.message; setDraft(text) }
   finally { busy.value = false }
   return
@@ -821,9 +864,9 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
 }
-function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else settingsOpen.value = true }
+function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
-function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } ticket++; controller?.abort(); busy.value = false; persist() }
+function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return
  if (files.some(file => file.size > 5 * 1024 * 1024)) { error.value = 'Choose documents smaller than 5 MB each.'; event.target.value = ''; return }
@@ -875,6 +918,13 @@ watch(() => [route.query.run, route.query.show], async ([name, show]) => {
 onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecent); window.dispatchEvent(new CustomEvent('mm-chat-status', {detail:{id:conversationId.value,status:'idle'}})); ticket++; controller?.abort(); window.removeEventListener('mm-chats-loaded', refreshSharedChat); window.removeEventListener('mm-create-project', createProject); window.removeEventListener('mm-open-settings', openSettings); window.removeEventListener('mm-move-chat', moveChatEvent) })
 </script>
 <style scoped>
+.direct-chat .direct-project-toolbar{position:relative;z-index:3;padding:10px 0 9px!important;border-bottom:1px solid var(--line);background:transparent}
+.direct-chat .direct-project-toolbar button:first-child>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.direct-chat .direct-project-toolbar button:first-child{min-height:32px}
+.direct-time{font-size:12px;line-height:18px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.direct-message-actions .direct-time{margin-right:2px}
+.direct-message-actions.mine .direct-time{margin-right:auto}
+@media (max-width:600px),(pointer:coarse){.direct-chat .direct-message-actions button,.direct-chat .direct-retry{min-width:40px;min-height:40px;justify-content:center}.direct-chat .direct-project-toolbar button{min-height:40px}.direct-chat .direct-followups button{min-height:40px}}
 .direct-project-toolbar{display:flex;gap:14px;align-items:center;width:min(100%,var(--chat-width));padding:8px 28px 0;margin:0 auto}.direct-project-toolbar button{display:flex;align-items:center;gap:7px;border:0;background:none;color:var(--muted);font-size:11px;padding:5px 0;cursor:pointer}.direct-project-toolbar button:first-child{min-width:0;max-width:75%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.direct-project-toolbar button+button{margin-left:auto}.direct-project-search{padding:11px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel-2);color:var(--text);font-size:13px;outline-offset:3px}.direct-project-search:focus-visible{outline:2px solid var(--accent)}.direct-project-choices{display:grid;gap:7px;max-height:340px;overflow:auto}.direct-project-choices button{display:flex;align-items:center;gap:11px;width:100%;padding:13px;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);text-align:left;cursor:pointer}.direct-project-choices button:hover,.direct-project-choices button[aria-pressed=true]{background:var(--panel-2);border-color:var(--accent)}.direct-project-choices button>span{flex:1;min-width:0}.direct-project-choices b{display:block;font-size:12px;font-weight:550}.direct-project-choices small{display:block;margin-top:4px;color:var(--muted);font-size:11px;line-height:1.6;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}.direct-project-choices button:disabled{opacity:.6;cursor:wait}.direct-project-note{font-size:12px;line-height:1.7;color:var(--muted);padding:12px 0}
 .direct-input-region{position:relative}.direct-skills{position:absolute;bottom:calc(100% + 10px);left:0;right:0;z-index:35}.direct-project-edit{margin-top:12px;padding:7px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:11px;color:var(--muted);cursor:pointer}:global(.direct-project-dialog){width:min(560px,calc(100vw - 32px));max-width:560px!important;max-height:90dvh;overflow:auto;background:var(--panel)!important;color:var(--text);border-color:var(--line)!important;border-radius:22px!important;padding:28px!important}:global(.direct-project-dialog [data-slot=dialog-description]){color:var(--muted);font-size:12px;line-height:1.7}.direct-project-form{display:grid;gap:18px;margin-top:8px}.direct-project-form label{display:flex;flex-direction:column;gap:8px;font-size:12px;font-weight:550}.direct-project-form input,.direct-project-form textarea{padding:11px 12px;background:var(--panel-2);border:1px solid var(--line);border-radius:10px;font:inherit;font-weight:400;color:var(--text);resize:vertical}.direct-project-form input:focus-visible,.direct-project-form textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.direct-project-actions{display:flex;justify-content:flex-end;gap:10px}.direct-project-actions button[type=submit]{background:var(--accent);color:white}
 .direct-chat{height:calc(100dvh - 98px);min-height:540px;display:flex;flex-direction:column;--chat-width:800px}.direct-scroll{overflow:auto;flex:1;min-height:0;padding:25px 28px}.direct-welcome{max-width:740px;margin:clamp(30px,9vh,110px) auto 35px;text-align:center}.direct-symbol{width:56px;height:56px;display:grid;place-items:center;margin:0 auto 22px;border-radius:16px;color:var(--text)}.direct-symbol svg{width:40px;height:40px}.direct-welcome h1{font-size:30px;font-weight:550;letter-spacing:-1px;margin-bottom:14px}.direct-welcome>p{font-size:14px;line-height:1.8;color:var(--muted)}.direct-starters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:35px auto 0;max-width:620px;text-align:left}.direct-starters button{display:flex;align-items:flex-start;gap:12px;padding:17px;background:var(--panel);border:1px solid var(--line);border-radius:10px;text-align:left;cursor:pointer}.direct-starters button:hover{background:var(--panel-2);border-color:var(--accent)}.direct-starters svg{width:18px;height:18px;color:var(--accent);flex-shrink:0;margin-top:2px}.direct-starters b{display:block;font-size:13px;font-weight:550}.direct-starters small{display:block;font-size:12px;color:var(--muted);margin-top:5px;line-height:1.5}.direct-bottom{width:min(100%,var(--chat-width));margin:0 auto;padding:10px 20px 16px}.direct-composer-wrap:focus-within{border-color:var(--accent)}.direct-composer-wrap{border:1px solid var(--line);padding-top:4px;border-radius:18px;background:var(--panel);box-shadow:0 4px 20px rgb(20 30 25 / 4%);overflow:hidden}.direct-composer-options{display:flex;align-items:center;gap:12px;padding:0 12px 10px;flex-wrap:wrap;border-top:1px solid var(--line)}.direct-scope-note{font-size:11px;color:var(--muted);margin-left:auto;padding-right:8px}.direct-composer-options button,.direct-composer-options label{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);background:none;border:0;cursor:pointer}.direct-composer-options select{max-width:180px;font-size:12px;border:0;background:var(--panel);color:var(--muted)}.direct-composer-options svg{width:14px;height:14px}.direct-model{margin-left:auto;font-size:11px;color:var(--muted);display:flex;gap:6px;align-items:center}.direct-model>span{width:5px;height:5px;background:var(--accent);border-radius:50%}.direct-footnote{font-size:11px;color:var(--muted);line-height:1.6;text-align:center;margin-top:10px}.direct-error{display:flex;gap:10px;align-items:center;flex-wrap:wrap;padding:12px;border:1px solid var(--line);background:var(--panel-2);border-radius:8px;margin-bottom:10px;font-size:13px}.direct-error a{text-decoration:underline}.direct-error button,.direct-context button{background:none;border:0;margin-left:auto;cursor:pointer}.direct-error svg,.direct-context svg{width:15px;height:15px}.direct-context{display:flex;gap:8px;align-items:center;font-size:12px;padding:10px 3px}.direct-messages{width:min(100%,var(--chat-width));margin:0 auto}.direct-message{padding:15px 0 25px;font-size:14px;line-height:1.8;min-width:0}.direct-message.user{margin-left:15%;padding:15px 20px;border-radius:14px;background:var(--panel-2);margin-bottom:20px}.direct-message-label{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:550;margin-bottom:10px}.direct-mini-mark{width:25px;height:25px;color:var(--text);flex-shrink:0}.direct-message-text{white-space:pre-wrap;overflow-wrap:anywhere}.direct-run-list{display:flex;flex-direction:column;gap:6px;margin-top:15px}.direct-run-list a,.direct-run-list button,.direct-plan{display:flex;gap:12px;align-items:center;padding:14px;border:1px solid var(--line);border-radius:9px;font-size:13px}.direct-run-list a:hover,.direct-run-list button:hover,.direct-plan:hover{background:var(--panel-2)}.direct-run-list svg,.direct-plan svg{width:18px;height:18px;flex-shrink:0;color:var(--accent)}.direct-run-list a>svg:last-child,.direct-run-list button>svg:last-child,.direct-plan>svg:last-child{margin-left:auto}.direct-run-list b,.direct-plan b{display:block;font-weight:500}.direct-run-list small,.direct-plan small{display:block;color:var(--muted);margin-top:4px;font-size:12px}.direct-plan{margin-top:15px}.direct-trace{margin:12px 0;color:var(--muted);font-size:12px}.direct-trace summary{cursor:pointer;display:flex;gap:7px;align-items:center}.direct-trace svg{width:14px;height:14px}.direct-trace p{display:flex;align-items:center;gap:7px;margin:7px 0}.direct-trace p>span{margin-left:auto}.direct-followups{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}.direct-followups button{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-size:12px;cursor:pointer}.direct-working{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:13px;padding:10px 0 20px}.direct-working svg{width:16px;height:16px;animation:chat-spin 1.5s linear infinite}@keyframes chat-spin{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.direct-working svg{animation:none}}@media(max-width:760px){.direct-chat{height:calc(100dvh - 84px);min-height:470px}.direct-scroll{padding:20px 16px}.direct-welcome{margin-top:30px}.direct-welcome h1{font-size:25px}.direct-starters{gap:8px;margin-top:25px}.direct-starters button{padding:12px;gap:8px}.direct-starters small{font-size:11px}.direct-bottom{padding:8px 12px 12px}.direct-composer-options{gap:9px}.direct-model{display:none}.direct-message.user{margin-left:7%}.direct-footnote{font-size:10px}}
@@ -914,7 +964,7 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 </style>
 
 <style scoped>
-.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}
+.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}.direct-announce{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 </style>
 
 <style scoped>.direct-run-list>button{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer}.direct-run-list>button span{min-width:0}.direct-run-list>button b{overflow-wrap:anywhere}</style>

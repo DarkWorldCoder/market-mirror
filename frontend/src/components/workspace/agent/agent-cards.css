@@ -24,7 +24,7 @@
 .agent-cap small { font-weight: 400; color: var(--muted); font-size: 11px; }
 .agent-options { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .agent-options button, .agent-actions button { padding: 7px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); font-size: 12px; cursor: pointer; }
-.agent-options button.primary, .agent-actions button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.agent-options button.primary, .agent-actions button.primary { background: var(--accent); border-color: var(--accent); color: var(--panel); }
 .agent-options button:disabled, .agent-actions button:disabled { opacity: .55; cursor: not-allowed; }
 .agent-option-details { list-style: none; padding: 0; margin: 8px 0 0; font-size: 11px; color: var(--muted); }
 .agent-tool-error { color: #c2410c; font-size: 12px; margin-top: 6px; }
@@ -33,3 +33,5 @@
 .agent-form small { color: #c2410c; font-weight: 400; }
 .agent-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 @media (max-width: 600px) { .agent-spend { grid-template-columns: 1fr; } .agent-card { padding: 12px; } }
+/* Touch screens: approval, option and form buttons are at least 44 px tall (#564). */
+@media (pointer: coarse), (max-width: 600px) { .agent-options button, .agent-actions button, .agent-card button { min-height: 44px; } }

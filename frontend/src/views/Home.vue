@@ -1,7 +1,7 @@
 <template>
-  <div class="workflow-app" :class="{ embedded }">
-    <a v-if="!embedded" class="skip-link" href="#workspace">Skip to content</a>
-    <header v-if="!embedded" class="app-header">
+  <div class="workflow-app" :class="{ embedded, 'in-shell': inShell }">
+    <a v-if="standalone" class="skip-link" href="#workspace">Skip to content</a>
+    <header v-if="standalone" class="app-header">
       <RouterLink to="/" class="brand" @click="home" aria-label="MarketMirror home">
         <MarketMirrorLogo class="home-brand-mark" :size="28" />
         <span>MarketMirror</span><span class="home-app-tag">Workspace</span>
@@ -24,7 +24,7 @@
         >
       </nav>
     </header>
-    <main :id="embedded ? undefined : 'workspace'" class="app-main">
+    <component :is="standalone ? 'main' : 'div'" :id="standalone ? 'workspace' : undefined" class="app-main">
       <p v-if="error" class="notice error" role="alert">
         {{ error }}
         <button class="text-button" @click="error = ''">Dismiss</button>
@@ -556,14 +556,18 @@
                       : 'Preparing profiles uses model calls too. Review the estimate before generating anyone.'
                   }}
                 </p>
-                <p v-if="activeStage" class="stage-status" role="status">
+                <p v-if="activeStage" class="stage-status">
                   {{ activeStage.status }} · {{ activeStage.calls_used }} /
                   {{ activeStage.call_limit }} calls reserved
                 </p>
                 <p v-if="activeStage?.error" class="notice error" role="alert">
                   {{ activeStage.error }}
                 </p>
-                <div v-if="running" role="status">
+                <p
+                  role="status"
+                  style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap"
+                >{{ progressSpoken }}</p>
+                <div v-if="running">
                   <p>{{ progress }}</p>
                   <p class="small-note">
                     You can close this page. Reopening does not start more model
@@ -824,8 +828,8 @@
           </aside>
         </div>
       </template>
-    </main>
-    <footer v-if="!embedded" class="app-footer">
+    </component>
+    <footer v-if="standalone" class="app-footer">
       <span>MarketMirror · Open source · Local workspace</span>
       <div class="home-footer-links"><a href="https://darkworldcoder.github.io/market-mirror/" target="_blank" rel="noopener noreferrer">About MarketMirror</a><RouterLink to="/legacy">Legacy projects</RouterLink><span>Rehearse. Learn. Test with real people.</span></div>
     </footer>
@@ -839,10 +843,13 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, ChartNoAxesCombined, Check, ChevronRight, Files, FileText, LayoutDashboard, Shapes, Split, UserRound, UsersRound } from 'lucide-vue-next'
 import { AUDIENCE_SIZES, COUNTRIES, CURRENCIES, LANGUAGES, LIMITS, OTHER, PLATFORMS, briefErrors, choiceOf, ideasErrors, isWebUrl } from '../workspace/setupFields'
+import { progressUpdate } from '../workspace/progressAnnounce'
 // Inside the chat the setup runs as one step of the conversation: no page header, landing hero or address changes;
 // the draft id is handed back to the chat message so reopening the chat reopens the draft.
-const props = defineProps({ embedded: { type: Boolean, default: false }, initialWorkflow: { type: String, default: '' } })
-const emit = defineEmits(['workflow'])
+// inShell: /start inside the workspace shell, which brings its own sidebar, top bar and Settings dialog (#746).
+const props = defineProps({ embedded: { type: Boolean, default: false }, inShell: { type: Boolean, default: false }, initialWorkflow: { type: String, default: '' } })
+const standalone = computed(() => !props.embedded && !props.inShell)
+const emit = defineEmits(['workflow', 'settings'])
 const route = useRoute(),
   router = useRouter()
 const demo = 'https://darkworldcoder.github.io/market-mirror/demo/'
@@ -1021,11 +1028,26 @@ const hasHistory = computed(
 const stepIndex = computed(() =>
   screen.value === 'brief' ? 0 : screen.value === 'variants' ? 1 : 2
 )
-const progress = computed(() =>
+const progressCounts = computed(() =>
   prepared.value
-    ? `${Object.keys(record.value?.exposures || {}).length} of ${(record.value?.people.length || 0) * 2} exposures saved`
-    : `${record.value?.people.length || 0} of ${inputs.value.people} fictional buyers prepared`
+    ? {
+        done: Object.keys(record.value?.exposures || {}).length,
+        total: (record.value?.people.length || 0) * 2,
+        unit: 'exposures saved'
+      }
+    : {
+        done: record.value?.people.length || 0,
+        total: inputs.value.people,
+        unit: 'fictional buyers prepared'
+      }
 )
+const progress = computed(
+  () =>
+    `${progressCounts.value.done} of ${progressCounts.value.total} ${progressCounts.value.unit}`
+)
+// Spoken progress: only at 25/50/75/100 percent or every 30 seconds (see progressAnnounce.js).
+const progressSpoken = ref('')
+let progressState = null
 async function api(path = '', options = {}) {
   const response = await fetch(`/api/workflows${path}`, {
     ...options,
@@ -1072,7 +1094,9 @@ function localEvent(name, extra = {}) {
   if (token.value)
     api('/events', json('POST', { name, ...extra })).catch(() => {})
 }
-function openSettings() {
+function openSettings(event) {
+  // Inside the workspace the in-app Settings dialog opens instead of a new tab.
+  if (!standalone.value) { event?.preventDefault(); emit('settings') }
   settingsOpened.value = true
   localEvent('setup_opened')
 }
@@ -1271,7 +1295,17 @@ async function poll() {
   try {
     record.value = await api(`/${record.value.id}`)
     await loadResults()
-    if (!running.value) {
+    if (running.value) {
+      const update = progressUpdate(
+        progressState,
+        progressCounts.value.done,
+        progressCounts.value.total,
+        Date.now()
+      )
+      progressState = update.state
+      if (update.due) progressSpoken.value = progress.value
+    } else {
+      progressState = null
       quote.value = null
       consent.value = false
       message.value =
@@ -1377,3 +1411,10 @@ onUnmounted(() => {
 </script>
 
 <style scoped src="../assets/workflows.css"></style>
+
+<style scoped>
+/* Inside the workspace shell the canvas already gives the page its frame and scroll. */
+.workflow-app.in-shell { min-height: 0; background: transparent; }
+.workflow-app.in-shell .app-main { padding: 28px 32px 64px; }
+@media (max-width: 600px) { .workflow-app.in-shell .app-main { padding: 20px 16px 48px; } }
+</style>

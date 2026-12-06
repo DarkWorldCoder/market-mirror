@@ -117,15 +117,51 @@ export function continueEntries(chats, runs, limit = 3) {
 
 const round1 = (v) => Math.round(v * 10) / 10
 
+const pctText = (pct) => `${round1(pct)}%`
+
 /** A share of people: "x of n (y%)" when n < 100, else "y%". */
 export function shareText(pct, n, count = null) {
   if (num(pct) === null) return null
   const base = num(n)
   if (base !== null && base > 0 && base < 100) {
     const x = num(count) ?? Math.round((pct / 100) * base)
-    return `${x} of ${base} (${Math.round(pct)}%)`
+    return `${x.toLocaleString()} of ${base.toLocaleString()} (${pctText(pct)})`
   }
-  return `${round1(pct)}%`
+  return pctText(pct)
+}
+
+/**
+ * One format for every value in a Compare row, so two runs read alike: when any run in the row has fewer than
+ * 100 people (and every run's base is known) each value is "x of n (y%)", otherwise each is "y%".
+ * `parts` are { pct, n, count? }; a part without a percentage stays null.
+ */
+export function shareRow(parts) {
+  const known = parts.filter((p) => p && num(p.pct) !== null)
+  const bases = known.map((p) => num(p.n))
+  const counts = known.length > 0 && bases.every((b) => b !== null && b > 0) && bases.some((b) => b < 100)
+  return parts.map((p) => {
+    if (!p || num(p.pct) === null) return null
+    if (!counts) return pctText(p.pct)
+    const x = num(p.count) ?? Math.round((p.pct / 100) * p.n)
+    return `${x.toLocaleString()} of ${p.n.toLocaleString()} (${pctText(p.pct)})`
+  })
+}
+
+/**
+ * The Trust row, one source for both runs (#668): the free-text (SSR) mean on 1-5 with its spread, as the
+ * dashboard's At a glance tile shows it, only when every run saved one; otherwise the stated score on 0-10 for
+ * all of them, so a 1-5 value never sits next to a 0-10 one. Each value names its source.
+ */
+export function trustRow(overalls) {
+  const list = overalls.map((o) => o || {})
+  const ssr = list.map((o) => num(o.ssr?.trust?.mean))
+  if (list.length && ssr.every((v) => v !== null)) {
+    return list.map((o, i) => {
+      const sd = num(o.ssr?.trust?.sd)
+      return `${ssr[i].toFixed(1)} / 5${sd !== null ? ` ±${sd.toFixed(1)}` : ''} (from free text)`
+    })
+  }
+  return list.map((o) => (num(o.trust) !== null ? `${o.trust} / 10 (stated)` : null))
 }
 
 const segRate = (s) => num(s?.expected_convert_yes) ?? num(s?.convert_yes)
@@ -134,8 +170,10 @@ function segments(mk) {
   return (mk?.by_segment || []).filter((s) => s && segRate(s) !== null)
 }
 
-function segmentText(s) {
-  return s ? `${s.key}: ${shareText(segRate(s), s.n)} would buy` : null
+/** Strongest or weakest audience per run, formatted together so both read alike. */
+function segmentRow(picks) {
+  const shares = shareRow(picks.map((s) => (s ? { pct: segRate(s), n: num(s.n) } : null)))
+  return picks.map((s, i) => (s && shares[i] ? `${s.key}: ${shares[i]} would buy` : null))
 }
 
 export function rankedAds(feed) {
@@ -179,6 +217,23 @@ export function wouldBuyGap(A, B) {
   return { gap, small, tooClose: gap < 5 || small < 30, lead: gap < 5 || small < 30 ? null : lead(a.convert_yes, b.convert_yes) }
 }
 
+/** "Answered the survey": answered out of the run's people, one format for both runs. */
+function answeredRow(runs) {
+  const parts = runs.map((r) => {
+    const answered = num(r.mk?.answered) ?? num(r.mk?.overall?.n)
+    const people = num(r.count) ?? num(r.mk?.people)
+    if (answered === null) return null
+    if (people === null || people <= 0 || answered > people) return { plain: answered.toLocaleString() }
+    return { pct: (answered / people) * 100, n: people, count: answered }
+  })
+  if (parts.some((p) => p?.plain)) return parts.map((p) => (p ? (p.plain ?? p.count.toLocaleString()) : null))
+  // a count of answers always reads as "x of n", whatever the size, so both runs match
+  return parts.map((p) => (p ? `${p.count.toLocaleString()} of ${p.n.toLocaleString()} (${pctText(p.pct)})` : null))
+}
+
+/** True when A and B name the same saved run, which Compare refuses. */
+export const sameRun = (a, b) => Boolean(a) && a === b
+
 /**
  * Everything Compare shows, grouped in sections. Each run is
  * { name, title, decision, decisionSummary, count, mk, feed, pitch, story }.
@@ -197,38 +252,32 @@ export function compareSections(A, B) {
     { label: 'Decision', values: each((r) => (r.decision ? { pill: decisionText(r.decision), tone: decisionTone(r.decision) } : null)) },
     { label: 'In one line', values: each((r) => r.decisionSummary || null) },
     { label: 'Simulated people', values: each((r) => (num(r.count) !== null ? r.count.toLocaleString() : null)) },
-    { label: 'Answered the survey', values: each((r) => {
-      const answered = num(r.mk?.answered) ?? n(r)
-      const people = num(r.count) ?? num(r.mk?.people)
-      if (answered === null) return null
-      if (people === null || people <= 0 || answered > people) return answered.toLocaleString()
-      const pct = (answered / people) * 100
-      return people < 100 ? `${answered} of ${people} (${Math.round(pct)}%)` : `${answered.toLocaleString()} (${Math.round(pct)}%)`
-    }) }
+    { label: 'Answered the survey', values: answeredRow(runs) }
   ] })
 
   sections.push({ title: 'Buying intent', rows: [
-    { label: 'Would buy', values: each((r) => shareText(o(r).convert_yes, n(r))), lead: gap?.lead ?? null },
-    { label: 'Maybe', values: each((r) => shareText(o(r).convert_maybe, n(r))) },
-    { label: 'Would not buy', values: each((r) => shareText(o(r).convert_no, n(r))) },
-    { label: 'Would click', values: each((r) => shareText(o(r).click_yes, n(r))) },
-    { label: 'Interest', values: each((r) => (num(o(r).interest) !== null ? `${o(r).interest} / 10` : null)) },
-    { label: 'Trust', values: each((r) => (num(o(r).trust) !== null ? `${o(r).trust} / 10` : null)) }
+    { label: 'Would buy', values: shareRow(each((r) => ({ pct: o(r).convert_yes, n: n(r) }))), lead: gap?.lead ?? null },
+    { label: 'Maybe', values: shareRow(each((r) => ({ pct: o(r).convert_maybe, n: n(r) }))) },
+    { label: 'Would not buy', values: shareRow(each((r) => ({ pct: o(r).convert_no, n: n(r) }))) },
+    { label: 'Would click', values: shareRow(each((r) => ({ pct: o(r).click_yes, n: n(r) }))) },
+    { label: 'Interest', values: each((r) => (num(o(r).interest) !== null ? `${o(r).interest} / 10 (stated)` : null)) },
+    { label: 'Trust', values: trustRow(each((r) => o(r))) }
   ] })
 
   sections.push({ title: 'Audiences', rows: [
-    { label: 'Strongest', values: each((r) => segmentText([...segments(r.mk)].sort((x, y) => segRate(y) - segRate(x))[0])) },
-    { label: 'Weakest', values: each((r) => { const s = segments(r.mk); return s.length > 1 ? segmentText([...s].sort((x, y) => segRate(x) - segRate(y))[0]) : null }) },
+    { label: 'Strongest', values: segmentRow(each((r) => [...segments(r.mk)].sort((x, y) => segRate(y) - segRate(x))[0] || null)) },
+    { label: 'Weakest', values: segmentRow(each((r) => { const s = segments(r.mk); return s.length > 1 ? [...s].sort((x, y) => segRate(x) - segRate(y))[0] : null })) },
     { label: 'Audiences tested', values: each((r) => (r.mk?.by_segment?.length ? String(r.mk.by_segment.length) : null)) }
   ] })
 
   if (runs.some((r) => r.mk?.objections?.length)) {
     sections.push({ title: 'Why people said no', rows: ordinal.map((label, i) => ({
       label,
-      values: each((r) => {
-        const ob = r.mk?.objections?.[i]
-        return ob ? `${ob.label}: ${shareText(ob.share, n(r), num(ob.count))}` : null
-      })
+      values: (() => {
+        const obs = each((r) => r.mk?.objections?.[i] || null)
+        const shares = shareRow(obs.map((ob, k) => (ob ? { pct: ob.share, n: n(runs[k]), count: num(ob.count) } : null)))
+        return obs.map((ob, k) => (ob && shares[k] ? `${ob.label}: ${shares[k]}` : null))
+      })()
     })) })
   }
 
@@ -243,7 +292,7 @@ export function compareSections(A, B) {
   if (runs.some((r) => r.pitch)) {
     sections.push({ title: 'Sales pitch', rows: [
       { label: 'Pitch score', values: each((r) => (num(r.pitch?.pitch_score) !== null ? `${r.pitch.pitch_score} / 100` : null)) },
-      { label: 'Said yes after the pitch', values: each((r) => shareText(r.pitch?.verdict_after?.yes, num(r.pitch?.people_pitched) ?? num(r.pitch?.answered))) },
+      { label: 'Said yes after the pitch', values: shareRow(each((r) => ({ pct: r.pitch?.verdict_after?.yes, n: num(r.pitch?.people_pitched) ?? num(r.pitch?.answered) }))) },
       { label: 'Hot leads', values: each((r) => (hotLeads(r.pitch) !== null ? String(hotLeads(r.pitch)) : null)) }
     ] })
   }

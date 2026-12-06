@@ -6,7 +6,7 @@
       <p class="ovi-total"><strong>{{ usd(spend.total_usd) }}</strong><span>estimated across {{ rows.length }} {{ plural(rows.length, { one: 'run', other: 'runs' }) }}</span></p>
       <ol class="ovi-bars" aria-label="Estimated spend per run, highest first">
         <li v-for="(row, i) in rows.slice(0, 8)" :key="row.run">
-          <div class="ovi-bar-top"><RouterLink :to="`/workspace/runs/${encodeURIComponent(row.run)}`">{{ row.title || row.run }}</RouterLink><span>{{ usd(row.spent_usd) }}<template v-if="row.limit_usd"> of {{ usd(row.limit_usd) }} cap</template><b v-if="row.reached" class="ovi-tag warn">Cap reached</b></span></div>
+          <div class="ovi-bar-top"><RouterLink :to="`/workspace/runs/${encodeURIComponent(row.run)}`" :title="row.title || row.run">{{ row.title || row.run }}</RouterLink><span>{{ usd(row.spent_usd) }}<template v-if="row.limit_usd"> of {{ usd(row.limit_usd) }} cap</template><b v-if="row.reached" class="ovi-tag warn">Cap reached</b></span></div>
           <div class="ovi-bar" aria-hidden="true"><span :style="{ width: widths[i] + '%' }"></span></div>
         </li>
       </ol>
@@ -25,3 +25,7 @@ const props = defineProps({ spend: { type: Object, required: true } })
 const rows = computed(() => props.spend.runs.filter((r) => r && typeof r.spent_usd === 'number'))
 const widths = computed(() => barWidths(rows.value.slice(0, 8), 'spent_usd'))
 </script>
+
+<style scoped>
+.ovi-tag.warn { color: color-mix(in srgb, var(--maybe) 55%, var(--text)); }
+</style>

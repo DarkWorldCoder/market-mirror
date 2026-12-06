@@ -10,35 +10,39 @@
       <h4>{{ s.title }}</h4>
       <p v-if="s.type === 'summary'" class="rr-summary">{{ s.text }}</p>
       <ul v-else-if="s.type === 'list'" class="rr-list"><li v-for="(item, j) in s.items" :key="j">{{ item }}</li></ul>
-      <ol v-else-if="s.type === 'bars'" class="rr-bars">
+      <ol v-else-if="s.type === 'bars'" :id="sectionId(i)" class="rr-bars">
         <li v-for="(r, j) in shownRows(s, i)" :key="j">
           <span class="rr-bar-label" :title="r.label">{{ r.label }}</span>
           <span class="rr-bar" aria-hidden="true"><i :style="{ width: `${barWidth(s, r)}%` }"></i></span>
           <span class="rr-bar-value">{{ formatValue(r.value, s.unit) }}<small v-if="r.note">{{ r.note }}</small></span>
         </li>
-        <li v-if="s.rows.length > 8" class="rr-more-row"><button type="button" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.rows.length}` }}</button></li>
+        <li v-if="s.rows.length > 8" class="rr-more-row"><button type="button" :aria-expanded="Boolean(expanded[i])" :aria-controls="sectionId(i)" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.rows.length}` }}</button></li>
       </ol>
       <div v-else-if="s.type === 'quotes'" class="rr-quotes">
         <blockquote v-for="(q, j) in s.items" :key="j"><p>“{{ q.text }}”</p><footer v-if="q.who">{{ q.who }}</footer></blockquote>
       </div>
-      <div v-else-if="s.type === 'cards'" class="rr-item-cards">
+      <div v-else-if="s.type === 'cards'" :id="sectionId(i)" class="rr-item-cards">
         <article v-for="(c, j) in shownCards(s, i)" :key="j">
           <header><b>{{ c.title }}</b><span v-if="c.badge" class="rr-badge">{{ c.badge }}</span></header>
           <small v-if="c.subtitle">{{ c.subtitle }}</small>
           <p v-if="c.body">{{ c.body }}</p>
           <ul v-if="c.bullets?.length"><li v-for="(b, k) in c.bullets" :key="k">{{ b }}</li></ul>
         </article>
-        <button v-if="s.items.length > 6" type="button" class="rr-more" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.items.length}` }}</button>
+        <button v-if="s.items.length > 6" type="button" class="rr-more" :aria-expanded="Boolean(expanded[i])" :aria-controls="sectionId(i)" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.items.length}` }}</button>
       </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { reactive } from 'vue'
+import { reactive, useId, watch } from 'vue'
 
 const props = defineProps({ report: { type: Object, required: true } })
 const expanded = reactive({})
+const uid = useId()
+const sectionId = (i) => `rr-${uid}-${i}`
+// another report starts with every section collapsed again
+watch(() => props.report, () => { for (const key of Object.keys(expanded)) delete expanded[key] })
 const toggle = (i) => (expanded[i] = !expanded[i])
 const shownRows = (s, i) => (expanded[i] ? s.rows : s.rows.slice(0, 8))
 const shownCards = (s, i) => (expanded[i] ? s.items : s.items.slice(0, 6))
@@ -47,7 +51,6 @@ const barWidth = (s, r) => {
   return Math.max(1.5, ((r.value || 0) / max) * 100)
 }
 const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(v || 0)}${unit || ''}`
-void props
 </script>
 
 <style scoped>
@@ -72,7 +75,7 @@ void props
 .rr-bar-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; white-space: nowrap; }
 .rr-bar-value small { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
 .rr-more-row { display: block !important; }
-.rr-more-row button, .rr-more { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 2px 0; font-size: 12.5px; }
+.rr-more-row button, .rr-more { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 6px 0; min-height: 32px; font-size: 12.5px; }
 .rr-quotes { display: grid; gap: 8px; }
 .rr-quotes blockquote { margin: 0; padding: 10px 12px; border-left: 3px solid var(--accent); background: var(--panel-2); border-radius: 8px; }
 .rr-quotes p { margin: 0; font-style: italic; overflow-wrap: anywhere; }

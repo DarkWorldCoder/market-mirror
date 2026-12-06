@@ -48,6 +48,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
 import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { canGoFullscreen } from '../../workspace/fullscreen'
 
 const props = defineProps({
   points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight?, shape?: solid | half | ring }
@@ -385,7 +386,7 @@ function toggleTilt() {
 function pointNorth() { m?.resetNorthPitch(); tilted.value = false }
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.()
-  else root.value?.requestFullscreen?.()
+  else if (canFull.value) root.value?.requestFullscreen?.()
 }
 // the street map failed; try it again (also when the reader picks another map type)
 function retryTiles() {
@@ -417,7 +418,7 @@ watch(() => props.heat, (v) => m?.getLayer('mm-heat') && m.setLayoutProperty('mm
 
 onMounted(() => {
   // iPhone Safari cannot put a div in full screen, so the button only shows where it works
-  canFull.value = !!(document.fullscreenEnabled && root.value?.requestFullscreen)
+  canFull.value = canGoFullscreen(globalThis.document) && !!root.value?.requestFullscreen
   measure()
   if (typeof ResizeObserver !== 'undefined') { rootObserver = new ResizeObserver(measure); rootObserver.observe(root.value) }
   init()
