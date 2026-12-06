@@ -1,6 +1,6 @@
 <template>
   <section class="agent-card agent-audience" aria-label="Audience design">
-    <header><UsersRound :size="16" aria-hidden="true" /><b>{{ card.title || 'Review the audience' }}</b><SimulatedBadge /><span v-if="answered" class="agent-answered">{{ answered }}</span></header>
+    <header><UsersRound :size="16" aria-hidden="true" /><b>{{ card.title || 'Review the audience' }}</b><span v-if="answered" class="agent-answered">{{ answered }}</span></header>
     <p class="agent-approval-message">These simulated people are created only after you approve the test's spend. Edit anything; the cost updates as you type.</p>
     <div class="agent-audience-scroll">
       <table>
@@ -41,7 +41,6 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Plus, UsersRound, X } from 'lucide-vue-next'
-import SimulatedBadge from './SimulatedBadge.vue'
 import { api } from '../../../workspace/api.js'
 import { blankSegment, listText, parseList, segmentFlags, segmentTotals, usd } from '../../../workspace/agentChat.js'
 const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean })

@@ -7,7 +7,7 @@
       <CircleAlert v-else :size="14" aria-hidden="true" />
       <b>{{ card.label || card.tool }}</b>
       <span class="agent-tool-cost" :class="card.cost">{{ costLabel(card.cost) }}</span>
-      <SimulatedBadge v-if="simulated && card.status === 'completed'" />
+      
       <small>{{ statusText }}</small>
     </summary>
     <div class="agent-tool-body">
@@ -30,10 +30,8 @@
 <script setup>
 import { computed } from 'vue'
 import { CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from 'lucide-vue-next'
-import SimulatedBadge from './SimulatedBadge.vue'
-import { argsPreview, costLabel, durationText, isSimulated, lastLines } from '../../../workspace/agentChat.js'
+import { argsPreview, costLabel, durationText, lastLines } from '../../../workspace/agentChat.js'
 const props = defineProps({ card: { type: Object, required: true } })
-const simulated = computed(() => isSimulated(props.card.tool, props.card.simulated))
 const hasArgs = computed(() => props.card.args && Object.keys(props.card.args).length > 0)
 const statusText = computed(() => {
   const c = props.card

@@ -1,6 +1,6 @@
 <template>
   <section class="agent-card" :aria-label="`Results of ${artifact.run}`">
-    <header><ChartNoAxesCombined :size="16" aria-hidden="true" /><b>{{ artifact.run }}</b><SimulatedBadge /></header>
+    <header><ChartNoAxesCombined :size="16" aria-hidden="true" /><b>{{ artifact.run }}</b></header>
     <p v-if="decision" class="agent-decision"><span :class="decisionTone(decision.decision)">{{ decisionText(decision.decision) }}</span> {{ decision.summary }}</p>
     <dl v-if="overall" class="agent-spend">
       <div><dt>Would buy</dt><dd>{{ pct(overall.convert_yes) }}</dd></div>
@@ -18,7 +18,6 @@
 <script setup>
 import { computed } from 'vue'
 import { ChartNoAxesCombined } from 'lucide-vue-next'
-import SimulatedBadge from './SimulatedBadge.vue'
 import { decisionText, decisionTone } from '../../../workspace/compareRuns.js'
 const props = defineProps({ artifact: { type: Object, required: true } })
 const emit = defineEmits(['open'])
