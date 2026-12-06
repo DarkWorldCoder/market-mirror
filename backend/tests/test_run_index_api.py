@@ -124,19 +124,22 @@ def test_free_intents_answer_with_no_model_call(root, text, tool):
     assert out["suggestions"]
 
 
-def test_newest_run_is_used_when_none_is_selected(root):
+def test_newest_run_is_used_when_none_is_selected(root, monkeypatch):
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")   # [fix→run-index] the run-index fallback itself; the router has its own tests
     ex, adapter = IndexExecutor(), FakeAdapter([])
     out = run(ask("who said no and why"), ex, adapter)
     assert adapter.offered == [] and "said **no**" in out["message"]
 
 
-def test_other_questions_still_go_to_the_model(root):
+def test_other_questions_still_go_to_the_model(root, monkeypatch):
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")   # [fix→run-index] the run-index fallback itself; the router has its own tests
     ex, adapter = IndexExecutor(), FakeAdapter([say("Here is a plan.")])
     out = run(ask("Plan a pricing test for next week", run="fitloop_v2"), ex, adapter)
     assert adapter.offered and out["message"] == "Here is a plan."
 
 
-def test_model_can_call_the_tools_and_reads_a_slim_result(root):
+def test_model_can_call_the_tools_and_reads_a_slim_result(root, monkeypatch):
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")   # [fix→run-index] the run-index fallback itself; the router has its own tests
     ex = IndexExecutor()
     adapter = FakeAdapter([tool("run_results", {"run": "fitloop_v2"}), say("Iterate.")])
     out = run(ask("Tell me in detail what went wrong with this launch", run="fitloop_v2"), ex, adapter)
