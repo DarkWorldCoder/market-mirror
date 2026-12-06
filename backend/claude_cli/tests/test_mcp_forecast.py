@@ -83,7 +83,7 @@ class ForecastRoundTrip(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "locked once"):
             self.mod.call("forecast_lock", {"run": "demo"})
 
-        uris = [r["uri"] for r in self.mod.list_resources()]
+        uris = [r["uri"] for r in self.mod.list_resources()[0]]
         self.assertIn(self.mod.FORECAST_URI, uris)
         text = self.mod.read_resource(self.mod.FORECAST_URI)["contents"][0]["text"]
         self.assertIn(locked["locked"]["id"], text)

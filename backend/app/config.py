@@ -13,13 +13,15 @@ from dotenv import load_dotenv
 # with LLM_BASE_URL on the codex gateway), so several backends with different providers run side by side.
 project_root_env = os.environ.get('MIROFISH_ENV_FILE') or os.path.join(os.path.dirname(__file__), '../../.env')
 
+# override=False: a variable already set in the real environment (container, systemd, CI, start_server.sh --port)
+# wins over the same key in .env. The setup page re-applies the keys it saves (setup.apply_to_backend).
 if os.path.exists(project_root_env):
-    load_dotenv(project_root_env, override=True)
+    load_dotenv(project_root_env, override=False)
 elif os.environ.get('MIROFISH_ENV_FILE'):
     raise RuntimeError(f"MIROFISH_ENV_FILE not found: {project_root_env}")
 else:
     # 如果根目录没有 .env，尝试加载环境变量（用于生产环境）
-    load_dotenv(override=True)
+    load_dotenv(override=False)
 
 # Everything a backend instance writes (projects, simulations, reports, local_graph.db, tasks, calibration store)
 # lives under one directory. MIROFISH_UPLOAD_DIR gives each instance its own, so instances never share SQLite files.

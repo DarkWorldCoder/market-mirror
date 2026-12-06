@@ -65,6 +65,7 @@ import { computed, ref } from 'vue'
 import { ArrowBigDown, ArrowBigUp, Heart, MessageCircle, Repeat2, ThumbsDown } from 'lucide-vue-next'
 import { platformStyle } from '../../workspace/socialPosts'
 import { plural } from '../../workspace/plural.js'
+import { splitForumPost } from '../../workspace/forumPost.js'
 
 const props = defineProps({ post: { type: Object, required: true }, sentimentMethod: { type: String, default: '' } })
 const limit = ref(2)
@@ -85,12 +86,7 @@ const meta = computed(() => [props.post.round != null ? `Round ${props.post.roun
 const score = computed(() => props.post.score ?? ((props.post.likes || 0) - (props.post.dislikes || 0)))
 const shares = computed(() => (props.post.reposts ?? 0) + (props.post.quoteCount ?? 0))
 // forum posts read like a title and a body: first sentence as the title
-const split = computed(() => {
-  const t = String(props.post.text || '').trim()
-  if (layout.value !== 'forum' || t.length < 90) return { title: layout.value === 'forum' ? t : '', body: layout.value === 'forum' ? '' : t }
-  const m = t.match(/^(.{20,140}?[.!?])\s+(.*)$/s)
-  return m ? { title: m[1], body: m[2] } : { title: t.slice(0, 120) + (t.length > 120 ? '…' : ''), body: t.length > 120 ? t : '' }
-})
+const split = computed(() => splitForumPost(props.post.text, layout.value === 'forum'))
 const title = computed(() => split.value.title)
 const body = computed(() => (layout.value === 'forum' ? split.value.body : props.post.text))
 const replyName = (r) => r.author?.name || r.name || (r.user_id != null ? `Person ${r.user_id}` : 'Simulated person')

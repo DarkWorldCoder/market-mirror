@@ -88,14 +88,25 @@ def read_ledger(ledger: str) -> List[Dict[str, Any]]:
         return [json.loads(line) for line in f if line.strip()]
 
 
-def lock(bundle: Dict[str, Any], run_dir: str, ledger: str, note: str = "", outcome_due: str = "") -> Dict[str, Any]:
-    """Write forecast_lock.json in the run folder and append its hash to the ledger. Refuses to lock twice."""
+DEFAULT_TOLERANCE_POINTS = 5.0
+
+
+def lock(bundle: Dict[str, Any], run_dir: str, ledger: str, note: str = "", outcome_due: str = "",
+         tolerance_points: Optional[float] = None) -> Dict[str, Any]:
+    """Write forecast_lock.json in the run folder and append its hash to the ledger. Refuses to lock twice.
+    tolerance_points (optional) is the hit window for the rate, in points; it is locked with the forecast.
+    Left out of the prediction when not given, so existing locks keep their hashes and score with 5."""
     path = os.path.join(run_dir, "forecast_lock.json")
     if os.path.exists(path):
         raise ValueError(f"{path} already exists: a forecast is locked once. Score it, or copy the run to lock again.")
     pred = predictions(bundle)
     if not pred:
         raise ValueError("this run has nothing scorable yet (no survey, decision or feed test in summary.json)")
+    if tolerance_points is not None:
+        if not isinstance(tolerance_points, (int, float)) or isinstance(tolerance_points, bool) \
+                or not math.isfinite(tolerance_points) or tolerance_points <= 0:
+            raise ValueError("tolerance must be a positive number of points")
+        pred = {**pred, "tolerance_points": float(tolerance_points)}
     manifest = bundle.get("run_manifest") or {}
     body = {"version": VERSION, "run": os.path.basename(os.path.abspath(run_dir)), "locked_at": _now(),
             "simulation_id": (bundle.get("summary") or {}).get("simulation_id") or manifest.get("simulation_id"),
@@ -138,10 +149,14 @@ def score_one(pred: Dict[str, Any], actual: Dict[str, Any]) -> Dict[str, Any]:
     creative_rates?, decision_held?}. Only parts present on both sides are scored."""
     res: Dict[str, Any] = {"checks": []}
     if isinstance(actual.get("rate"), (int, float)) and pred.get("rate") is not None:
-        err = round(float(pred["rate"]) - float(actual["rate"]), 2)
+        raw_err = float(pred["rate"]) - float(actual["rate"])
+        err = round(raw_err, 2)
         res["rate"] = {"predicted": pred["rate"], "actual": actual["rate"], "error_points": err,
                        "ratio": round(float(pred["rate"]) / float(actual["rate"]), 2) if actual["rate"] else None}
-        res["checks"].append(("rate within 5 points", abs(err) <= 5))
+        tol = pred.get("tolerance_points")
+        tol = float(tol) if isinstance(tol, (int, float)) and not isinstance(tol, bool) and tol > 0 else DEFAULT_TOLERANCE_POINTS
+        res["rate"]["tolerance_points"] = tol
+        res["checks"].append((f"rate within {tol:g} points", abs(raw_err) <= tol))
     for name, actual_key in (("segment_order", "segment_rates"), ("message_order", "message_rates"),
                              ("creative_order", "creative_rates")):
         if pred.get(name) and actual.get(actual_key):
@@ -200,7 +215,8 @@ def table(ledger: str) -> str:
     for e in locks:
         s = scores.get(e["sha256"])
         pred = e.get("prediction") or {}
-        guess = ", ".join(x for x in (f"rate {pred['rate']}%" if "rate" in pred else "",
+        guess = ", ".join(x for x in (f"rate {pred['rate']}% (within {pred.get('tolerance_points', DEFAULT_TOLERANCE_POINTS):g} pts)"
+                                      if "rate" in pred else "",
                                       f"top segment {pred['segment_order'][0]}" if pred.get("segment_order") else "",
                                       pred.get("decision", "")) if x)
         if s:
