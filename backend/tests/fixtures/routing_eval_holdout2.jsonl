@@ -1,0 +1,20 @@
+{"id": "h2-summary", "text": "give me the summary of this run", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": ["results", "reports"], "tools": ["open_view", "results"]}}
+{"id": "h2-not-buying", "text": "why aren't people buying", "open_run": "fitloop_v2", "expect": {"route": ["free", "tools"], "tools": ["open_view", "results", "run_results", "run_search"]}}
+{"id": "h2-kenyans", "text": "list the kenyans", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "people", "filters": {"country": "Kenya"}}}
+{"id": "h2-diff", "text": "what changed between v1 and v2", "expect": {"route": ["free", "tools"], "tools": ["compare_runs", "runs_compare"]}}
+{"id": "h2-budget-left", "text": "how much budget have I used this month", "expect": {"route": "free", "intent": "spend", "tools": ["open_view"]}}
+{"id": "h2-hindi-people", "lang": "hi", "text": "केन्या के लोग दिखाओ", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "people", "tools": ["open_view"]}}
+{"id": "h2-annual", "text": "would annual billing beat monthly", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["run_test", "ask_buyers"]}}
+{"id": "h2-interview", "text": "interview a few of the parents about onboarding", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["ask_buyers"]}}
+{"id": "h2-hero", "text": "does my hero section make sense to new visitors", "expect": {"route": "tools", "tools": ["website_test", "page_test"]}}
+{"id": "h2-tiktok", "text": "what are people on tiktok saying about fitness apps", "expect": {"route": "tools", "tools": ["research"]}}
+{"id": "h2-roi", "text": "what roi will I get from $1000 on meta", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["predict", "mmm"]}}
+{"id": "h2-newsletter", "text": "test two newsletter intros", "open_run": "fitloop_v2", "expect": {"route": ["tools", "autopilot_gather"], "tools": ["email_test", "run_test"]}}
+{"id": "h2-sim-brand-market", "text": "simulate MealKit launching in Ghana with students", "expect": {"route": ["autopilot", "autopilot_gather"]}}
+{"id": "h2-try-idea", "text": "i want to test an idea", "expect": {"route": "autopilot_gather"}}
+{"id": "h2-fr-sim", "lang": "fr", "text": "lance une simulation pour mon appli", "expect": {"route": "autopilot_gather"}}
+{"id": "h2-ask-draft", "text": "Ask Joseph Mwangi (simulated person 41) from MealKit launch in Kenya: how much would you pay?", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 41, "run": "mealkit_kenya"}}}
+{"id": "h2-mt-ask-her-again", "prior": [{"user": "Ask Ishita Deshmukh (simulated person 368) from Fitloop, one 3,000-person market: what is the thing you like?", "answer": "The short workouts."}], "text": "ask her what she'd change", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 368}}}
+{"id": "h2-mt-same-segment", "open_run": "fitloop_v2", "prior": [{"user": "show the people in India"}], "text": "same for students", "expect": {"route": "free", "intent": "people"}}
+{"id": "h2-mt-first", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Who said no?", "Compare with last run"]}], "text": "first one", "expect": {"route": "free", "intent": "objections"}}
+{"id": "h2-mt-keep-going", "prior": [{"user": "run a simulation"}, {"user": "Yes, FitLoop"}], "text": "students in Nigeria, two headlines", "expect": {"route": "gather", "gather": "done"}}

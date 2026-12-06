@@ -291,6 +291,50 @@ def test_routing_eval_floor():
 
 
 def test_routing_holdout_floor():
-    """Phrasings written after the router and never tuned on: a lower floor that guards against regressions."""
+    """The first held-out set. Its four misses were fixed with general rules, so it now guards those fixes."""
     report = routing_eval.evaluate(os.path.join(os.path.dirname(routing_eval.DEFAULT_FILE), "routing_eval_holdout.jsonl"))
-    assert report["top5_recall"] >= 0.8 and report["route_accuracy"] >= 0.8
+    assert report["top5_recall"] >= 0.9 and report["route_accuracy"] >= 0.9
+
+
+def test_fresh_holdout_floor():
+    """Written after those fixes and never tuned on (its misses are in the report): a regression guard only."""
+    report = routing_eval.evaluate(os.path.join(os.path.dirname(routing_eval.DEFAULT_FILE), "routing_eval_holdout2.jsonl"))
+    assert report["top5_recall"] >= 0.65 and report["route_accuracy"] >= 0.75
+
+
+# ---------------------------------------------------------------------------------------------- Autopilot finish
+
+SUMMARY = {"decision": {"decision": "iterate", "fixes": ["Trust / looks like a scam"]},
+           "marketing": {"people": 150, "overall": {"convert_yes": 10.0, "convert_maybe": 67.3},
+                         "by_segment": [{"key": "Students, Kenya", "n": 9, "convert_yes": 22.2},
+                                        {"key": "Young professionals, Philippines", "n": 20, "convert_yes": 20.0}],
+                         "objections": [{"type": "trust", "label": "Trust / looks like a scam", "share": 63.3}]}}
+
+
+def _no_advise(name, args):
+    raise AssertionError("advise is not registered here")
+
+
+def test_finish_posts_results_and_followups_from_the_saved_summary(tmp_path):
+    import json
+    from app.services.chat_agent import followups as F
+    (tmp_path / "summary.json").write_text(json.dumps(SUMMARY))
+    block = F.finish_block("fitloop", str(tmp_path), "iterate", _no_advise)
+    assert block["source"] == "summary"
+    assert block["results"][0] == "Would buy: 10%, maybe 67.3% of 150 simulated people"
+    assert "Strongest audience: Students, Kenya" in block["results"][1] and "Top objection: Trust" in block["results"][2]
+    assert 2 <= len(block["follow_ups"]) <= 3 and block["follow_ups"][0] == "Who said no?"
+
+
+def test_finish_uses_advise_when_it_is_registered(tmp_path, monkeypatch):
+    from app.services.chat_agent import followups as F
+    monkeypatch.setattr(T, "all_tools", lambda: [*T.MCP_TOOLS, *T.APP_TOOLS, "advise"])
+    calls = []
+
+    def call(name, args):
+        calls.append((name, args))
+        return {"next_step": "Test a trust badge on the landing page.",
+                "follow_ups": ["Show the trust objections", "Ask students about price", "Compare with last run", "extra"]}
+    block = F.finish_block("fitloop", str(tmp_path), "iterate", call)
+    assert calls == [("advise", {"run": "fitloop"})] and block["source"] == "advise"
+    assert block["next_step"].startswith("Test a trust badge") and len(block["follow_ups"]) == 3

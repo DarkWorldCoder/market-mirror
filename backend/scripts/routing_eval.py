@@ -162,8 +162,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     embedder = None
     if a.embeddings:
+        from app.config import Config
         from app.utils.embeddings import FastEmbedEmbedder
-        embedder = FastEmbedEmbedder()
+        embedder = FastEmbedEmbedder(Config.MEMORY_EMBED_MODEL, cache_dir=Config.MEMORY_EMBED_CACHE_DIR)
     report = evaluate(a.file, embedder)
     if a.json:
         print(json.dumps(report, indent=2, ensure_ascii=False))

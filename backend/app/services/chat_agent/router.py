@@ -155,7 +155,8 @@ def default_embedder():
 
 # intent words that pull one tool to the front whatever BM25 says (requests the eval set showed are easy to miss)
 HINTS: Sequence[Tuple[str, Tuple[str, ...]]] = (
-    (r"\bfocus group|\bgroup discussion|\bgrupo focal|\bgroupe de discussion", ("ask_buyers",)),
+    (r"\bfocus group|\bgroup discussion|\bgrupo focal|\bgroupe de discussion|\b(get|put|bring|gather)\b.{0,40}\b(in a room|together|round a table|around a table)\b|"
+     r"\b(discuss|debate|talk through|talk about)\b.{0,40}\b(price|pricing|offer|idea|product|ad|ads|it|this)\b", ("ask_buyers",)),
     (r"^(ask|pregunta|preguntale|demande|frag)\b|\bask (him|her|them|the buyers|the people|people|buyers|\w+ about)\b", ("ask_buyers",)),
     (r"\b\d+\s*(vs|versus|or)\s*\$?\d+\b|\bpric\w* (test|check)|\bwhich price\b|\bprecio|\bprix\b|\bpreis", ("run_test",)),
     (r"\b(what|which) should (i|we) test|\bnext test|\btest next|\bwhat next|\bnext step|\bwhat now", ("advise", "ideas")),
@@ -317,7 +318,7 @@ def resolve_pair(text: str, runs: List[Dict[str, Any]], *, open_run: Optional[st
 # ---------------------------------------------------------------------------------------------------- free intents
 
 SHOW = re.compile(r"^(show|open|view|see|display|list|give me|let me see|pull up|bring up|take me to|go to|what are|what were|"
-                  r"what was|what's|whats|what is|who|where|how did|how much|how many|muestra|mostrar|montre|afficher|zeig|dikhao|"
+                  r"what was|what's|whats|what is|which|who|where|how did|how much|how many|muestra|mostrar|montre|afficher|zeig|dikhao|"
                   r"दिखाओ|compare|comparar|comparer|vergleich)\b", re.I)
 ACTION = re.compile(r"\b(re)?run (a|an|another|new|it|again|this|my|the (test|simulation))\b|^run\b|\bsimulat\w*|\btest\w*\b|"
                     r"\bask\b|\bplan\b|\blaunch\w*|\bdesign\b|\bbuild\b|\bcreate\b|\banaly[sz]e\b|\bresearch\b|\brehearse\b|"
@@ -327,7 +328,8 @@ ACTION = re.compile(r"\b(re)?run (a|an|another|new|it|again|this|my|the (test|si
                     r"\b\d+\s*(vs|versus)\s*\d+\b|\bwhat (do|did|does) (people|they|users|customers|anyone) (say|think)\b", re.I)
 
 WORKSPACE_INTENTS = (
-    ("spend", r"\bspen(d|t|ding)\b|\bhow much (did|have) (i|we)\b|\bcosts? so far\b|\bmy bill\b|\bgasto|\bdépense", "spend", "Spend"),
+    ("spend", r"\bspen(d|t|ding)\b|\bhow much (did|have|has) (i|we|that|it|this|everything|they|the \w+)\b|\bcosts? so far\b|"
+              r"\b(did|has|have) (that|it|this|everything) cost\b|\bcost (me|us)\b|\bmy bill\b|\bgasto|\bdépense", "spend", "Spend"),
     ("connectors", r"\bconnect(ors?|ions?|ed)?\b|\bintegrations?\b|\bhook up\b|\blink my\b|\bconectar|\bconnecter", "connectors", "Connections"),
     ("projects", r"\bprojects?\b|\bproyectos?\b|\bprojets?\b", "projects", "Projects"),
     ("skills", r"\bskills?\b", "skills", "Skills"),
@@ -355,6 +357,9 @@ RUN_INTENTS = (
      "results", "Results"),
 )
 
+RUN_REF = re.compile(r"\b(previous|last|earlier|prior|other|older|latest) (one|run|test|experiment|simulation|version)\b|"
+                     r"\b(runs|experiments|them|both|v\d+)\b", re.I)
+QUESTION_VERB = re.compile(r"\b(will|would|can|could|does|do|is|are|should|get|gets|need|needs|want|wants|use|through)\b", re.I)
 COMPARE = re.compile(r"\bcompar\w*|\bvs\.?\b|\bversus\b|\bside by side\b|\bdiff(erence)? between\b|\bvergleich\w*|\bतुलना", re.I)
 VARIANT_WORDS = re.compile(r"\b(prices?|pricing|headlines?|ads?|creatives?|messages?|subject lines?|emails?|names?|offers?|"
                            r"landing pages?|variants?|captions?|\$\d+|\d+\s*(vs|versus)\s*\d+)\b", re.I)
@@ -401,10 +406,12 @@ def free_intent(text: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         t = re.sub(r"^why ", "show ", t)
     if ACTION.search(t) and not (showy and not re.search(r"\b(ask|simulat\w*|test \w+|plan|launch|influenc\w*|whom)\b", t)):
         return None
+    if COMPARE.search(t) and not VARIANT_WORDS.search(t) and (showy or len(t.split()) <= 7 or RUN_REF.search(t)):
+        return {"intent": "compare", "tool": "compare_runs", "label": "Compare runs"}
     if not showy and len(t.split()) > 7:
         return None
-    if COMPARE.search(t) and not VARIANT_WORDS.search(t):
-        return {"intent": "compare", "tool": "compare_runs", "label": "Compare runs"}
+    if not showy and QUESTION_VERB.search(t):
+        return None
     if re.search(r"\b(my|saved|past|all|previous|other) (runs|experiments|tests|simulations)\b|\blist (my )?runs\b|"
                  r"\bwhat (runs|tests|experiments) (do i have|have i run|did i run)\b|^runs$", t) and not re.search(r"\bcompar", t):
         return {"intent": "runs", "tool": "list_runs", "label": "Saved runs"}
