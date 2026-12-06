@@ -40,7 +40,9 @@
             :theme="theme"
             :observation="observation"
             :can-ask="!busy && answerMode !== 'note'"
+            can-show-in-panel
             @ask="askAboutPage(observation)"
+            @panel="browserPanel?.show(observation)"
           />
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
@@ -142,6 +144,8 @@
       </Dialog>
       <input ref="fileInput" type="file" accept=".pdf,.md,.txt,.csv,.json" multiple hidden @change="attach" />
     </div>
+    <!-- [browser-panel] docked read-only browser pane (components/workspace/browser) -->
+    <BrowserPanel ref="browserPanel" :chat-id="conversationId || ''" :captures="panelCaptures" :theme="theme" />
   </div>
 </template>
 <script setup>
@@ -157,6 +161,7 @@ import RequestActivity from './RequestActivity.vue'
 import BrowserObservation from './BrowserObservation.vue'
 import BrowserActivity from './BrowserActivity.vue'
 // [browser-panel] begin
+import BrowserPanel from './browser/BrowserPanel.vue'
 import BrowserEnableCard from './browser/BrowserEnableCard.vue'
 import { isBrowserMissing } from '../../workspace/browserPanel.js'
 // [browser-panel] end
@@ -316,7 +321,9 @@ function askAboutPage(page) {
 }
 const liveEvents = ref([]), liveBrowsers = ref([]), liveTools = ref([])
 const browserActivityOpen = ref(false)
-// [browser-panel] begin: retry a preview once browser support is installed
+// [browser-panel] begin: the panel follows this chat's captures and opens when a new one arrives
+const browserPanel = ref(null)
+const panelCaptures = computed(() => messages.value.flatMap(message => message.browser_observations || []))
 function retryAfterBrowserInstall(m) { if (messages.value.at(-1)?.id === m.id && !busy.value) send(m.content, { retryId: m.id }) }
 // [browser-panel] end
 const browserCaptures = computed(() => {
