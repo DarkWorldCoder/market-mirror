@@ -217,6 +217,10 @@ export function peopleRows(index, key = 'country', top = 10) {
   return [...all.slice(0, top), [`Other (${rest.length} ${noun})`, rest.reduce((n, [, v]) => n + v, 0)]]
 }
 
+/** The "Buyer survey answered" step belongs to runs that have a survey or a purchase intent chart; a run without
+ *  one never asked buyers anything, so the step would claim something that did not happen. */
+export const showsIntentStep = (mk, chart) => Boolean(chart || mk?.has_survey)
+
 /** People by country (or segment), for "who did we simulate". */
 export function peopleOption(index, key = 'country') {
   const rows = peopleRows(index, key)

@@ -1,3 +1,3 @@
-// shadcn-vue's utils alias (components.json "utils": "@/lib/utils"). The kit keeps cn in components/ui/utils.js;
-// app code and newly added kit components import it from here so both get the same class-merge rules.
-export { cn } from '@/components/ui/utils.js'
+// One cn() for the app and the component kit: it knows the type scale (text-caption ... text-page), so
+// tailwind-merge keeps a size class next to a text colour. components.json points the shadcn CLI here.
+export { cn } from '@/components/ui/utils'

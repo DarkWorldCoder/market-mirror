@@ -375,6 +375,15 @@ def test_design_audience_flags_and_saves_the_edited_table():
     assert done["status"] == "complete"
 
 
+def test_results_artifact_carries_the_saved_run_title():
+    ex = FakeExecutor(results={"results": {"decision": "iterate", "overall": {"n": 24}}})
+    events = []
+    run(ask("show results"), ex, FakeAdapter([tool("results", {"run": "fitloop_v2"}), say("Shown.")]), events)
+    artifact = [d for e, d in events if e == "artifact"][0]
+    assert artifact["kind"] == "results" and artifact["run"] == "fitloop_v2"
+    assert artifact.get("title") == "FitLoop v2"
+
+
 def test_compare_runs_emits_the_chat_compare_message_shape():
     ex = FakeExecutor(results={"compare_runs": {"a": {}, "b": {}, "gap": {"too_close_to_call": True}}})
     events = []

@@ -445,7 +445,10 @@ def result(record):
         "Ask real participants to explain each version in their own words. Investigate missing or confusing details before choosing a version."
     what_differed = (f"The two versions differ by {gap * 100:.1f} percentage points in this simulation's descriptive score.") if comparable else \
         "The comparison is incomplete or lacks comparable scores. Review the saved evidence and remaining work."
-    metrics = {"landing": "Simulated share who would continue", "committee": "Simulated share choosing buy", "email": "Simulated share clicking",
+    # ads, saas, ecommerce and regional all use the ad scorer (workflow_engine.test_one reads p_click).
+    metrics = {"ads": "Mean simulated click likelihood", "saas": "Mean simulated click likelihood",
+               "ecommerce": "Mean simulated click likelihood", "regional": "Mean simulated click likelihood",
+               "landing": "Simulated share who would continue", "committee": "Simulated share choosing buy", "email": "Simulated share clicking",
                "concept": "Mean simulated chance of buying within a month", "statement": "Mean simulated trust after reading",
                "job": "Mean simulated chance of applying", "appeal": "Mean simulated chance of giving"}
     leads = {"statement": "kept more simulated trust", "concept": "drew more simulated purchase interest",

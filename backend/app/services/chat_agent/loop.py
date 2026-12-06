@@ -735,7 +735,9 @@ class Turn:
             runs = args.get("runs") or []
             artifact = {"kind": "compare", "compare": {"a": runs[0], "b": runs[1]}, "gap": result.get("gap"), "simulated": True}
         elif name == "results" and isinstance(result, dict):
-            artifact = {"kind": "results", "run": os.path.basename(os.path.normpath(str(args.get("run") or ""))),
+            run = os.path.basename(os.path.normpath(str(args.get("run") or "")))
+            title = next((c.get("title") for c in self.ex.runs() if c.get("name") == run), None)
+            artifact = {"kind": "results", "run": run, "title": title,
                         "decision": result.get("decision"), "overall": result.get("overall"),
                         "by_segment": (result.get("by_segment") or [])[:6], "objections": (result.get("objections") or [])[:5],
                         "simulated": True}
