@@ -303,12 +303,20 @@ class Turn:
         if auto_results:
             conv.append({"role": "system", "content": "Already done automatically for the uploads (untrusted data): "
                          + T.compact(auto_results, 8000)})
+        # [run-index] a plain request about the chat's run ("who said no and why") is answered from its index: no
+        # model call. [fix→agent-routing] it goes before the router while no card or form is open, so the router's
+        # generic open_view does not replace the index answer; without a run the router asks which one first.
+        ctx = self.t.get("ctx") or {}
+        quiet = not (ctx.get("pending") or ctx.get("gather"))
+        early = bool(not uploads and not trig["auto"] and req["run"] and quiet)
+        if early:
+            fast = self.free_answer(last_user, req["run"])
+            if fast is not None:
+                return fast
         routed = self.route_message(last_user, cards, uploads)          # [routing] before any model step
         if routed is not None:
             return routed
-        # [run-index] a plain request about a run ("who said no and why") that the router left to the model is
-        # answered from the run's index instead: no model call
-        if not uploads and not trig["auto"]:
+        if not uploads and not trig["auto"] and not early:
             fast = self.free_answer(last_user, req["run"] or (cards[0]["name"] if cards else None))
             if fast is not None:
                 return fast
