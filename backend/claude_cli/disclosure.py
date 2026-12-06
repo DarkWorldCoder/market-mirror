@@ -51,6 +51,23 @@ def _when(iso: Any) -> str:
         return str(iso or "")
 
 
+def _fit(m: Dict[str, Any], prov: Dict[str, Any]) -> str:
+    """The pre-spend fit check (fit_check.py) as saved in run_manifest.json, and whether spend went ahead anyway."""
+    fc = m.get("fit_check")
+    if not isinstance(fc, dict) or not fc.get("fit"):
+        return "Not checked"
+    all_warnings = [w for w in fc.get("warnings") or [] if isinstance(w, dict)]
+    warnings = [w for w in all_warnings if w.get("code") != "audience_unavailable"]
+    if not warnings:
+        if any(w.get("code") == "audience_unavailable" for w in all_warnings):
+            return "Not assessed: the audience could not be read, so no weak spots were checked"
+        return "Passed: no known weak spots for this test"
+    flags = "; ".join(str(w.get("text") or w.get("code")).rstrip(".") for w in warnings)
+    went = ("spend was approved, so the run went ahead" if prov.get("spend_approved")
+            else "spend was not approved, so no paid step ran")
+    return f"Flags raised ({fc['fit']}): {flags}. {went[0].upper()}{went[1:]}."
+
+
 def facts(bundle: Dict[str, Any]) -> List[Tuple[str, str]]:
     """(label, value) rows, each from a saved file. Missing facts say so instead of guessing."""
     m = bundle.get("run_manifest") or {}
@@ -78,6 +95,7 @@ def facts(bundle: Dict[str, Any]) -> List[Tuple[str, str]]:
          else "Not recorded"),
         ("Human review", ("Spending was approved explicitly before the paid steps" if prov.get("spend_approved") else
                           "No spend approval was recorded") + (f"; hard cap {prov['max_spend_usd']} USD" if prov.get("max_spend_usd") else "")),
+        ("Fit for this question", _fit(m, prov)),
         ("Repeat this run", (f"Engine commit {str(engine['commit'])[:12]}" + (" with local changes" if engine.get("local_changes") else "")
                              if engine.get("commit") else "Engine commit not recorded")
          + (f"; prompt code {prov['services_hash']}" if prov.get("services_hash") else "")
