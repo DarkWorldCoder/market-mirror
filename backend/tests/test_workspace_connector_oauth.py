@@ -16,7 +16,7 @@ from app.api import setup
 from app.config import Config
 from app.services import workspace_connectors as mcp
 from app.services import workspace_oauth as oauth
-from tests.fake_oauth import AUTH, MCP_URL, FakeWorld
+from fake_oauth import AUTH, MCP_URL, FakeWorld
 
 H = {"X-Setup-Token": "oauth-test"}
 CALLBACK = "http://localhost/api/workspace/connectors/oauth/callback"
