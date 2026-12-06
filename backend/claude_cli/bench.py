@@ -110,8 +110,40 @@ class Meter:
         return {"calls": self.calls, "input_tokens": self.input_tokens, "output_tokens": self.output_tokens}
 
 
+_SPEND_CAP: Any = None
+
+
+def _spend_cap():
+    """backend/app/utils/spend_cap.py loaded by path: it is stdlib-only, and importing the app package would pull in Flask."""
+    global _SPEND_CAP
+    if _SPEND_CAP is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app", "utils", "spend_cap.py")
+        spec = importlib.util.spec_from_file_location("_mm_spend_cap", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _SPEND_CAP = mod
+    return _SPEND_CAP
+
+
+def price_info() -> Tuple[Tuple[float, float], str]:
+    """(input, output) USD per million tokens for LLM_MODEL_NAME, and the price source. Uses the spend cap's price
+    table (MM_USD_PER_MTOK overrides it); a model not in the table falls back to the Haiku 4.5 price."""
+    (pin, pout), source = _spend_cap().price_for(os.environ.get("LLM_MODEL_NAME"))
+    if source.startswith("default"):
+        return (PRICE_PER_MTOK["input"], PRICE_PER_MTOK["output"]), "Claude Haiku 4.5 list price (fallback: model not in the price table)"
+    return (pin, pout), source
+
+
 def cost(input_tokens: float, output_tokens: float) -> float:
-    return round(input_tokens / 1e6 * PRICE_PER_MTOK["input"] + output_tokens / 1e6 * PRICE_PER_MTOK["output"], 2)
+    (pin, pout), _ = price_info()
+    return round(input_tokens / 1e6 * pin + output_tokens / 1e6 * pout, 2)
+
+
+def usd_fields(input_tokens: float, output_tokens: float) -> Dict[str, Any]:
+    """The cost keys of an estimate or a result: the USD figure and where its price came from."""
+    _, source = price_info()
+    return {"usd": cost(input_tokens, output_tokens), "price_source": source}
 
 
 # --------------------------------------------------------------------------
@@ -359,7 +391,7 @@ def run_upworthy(path: str, n: int, complete: Optional[Complete], methods: Seque
             out["methods"][m] = {"skipped": "needs people: pass --run-dir of a prepared run"}
     calls = {"generic_reader": len(sample), **{m: len(sample) * len(people) for m in PANEL_VARIANTS}}
     est_in = sum(calls[m] for m in methods if m in calls) * 400
-    out["estimate"] = {"calls": sum(calls[m] for m in methods if m in calls), "usd_at_haiku": cost(est_in, est_in / 8)}
+    out["estimate"] = {"calls": sum(calls[m] for m in methods if m in calls), **usd_fields(est_in, est_in / 8)}
     if not approve_spend or complete is None:
         out["dry_run"] = True
         return out
@@ -382,7 +414,7 @@ def run_upworthy(path: str, n: int, complete: Optional[Complete], methods: Seque
                 return t["id"], None
         with ThreadPoolExecutor(max_workers=max(1, parallel)) as pool:
             preds = dict(pool.map(one, sample))
-        res = {**score_upworthy(sample, preds), **meter.usage(), "usd_at_haiku": cost(meter.input_tokens, meter.output_tokens)}
+        res = {**score_upworthy(sample, preds), **meter.usage(), **usd_fields(meter.input_tokens, meter.output_tokens)}
         if m in PANEL_VARIANTS:
             res["unanimity"] = unanimity(preds)
         if m == "persona_panel_feel":
@@ -570,7 +602,7 @@ def run_mind(data_dir: str, n: int, complete: Optional[Complete], methods: Seque
     llm_methods = [m for m in methods if m in ("no_persona", "history_reader")]
     est_calls = len(llm_methods) * len(sample)
     est_in = est_calls * 500
-    out["estimate"] = {"calls": est_calls, "usd_at_haiku": cost(est_in, est_in / 8)}
+    out["estimate"] = {"calls": est_calls, **usd_fields(est_in, est_in / 8)}
     if not approve_spend or complete is None:
         out["dry_run"] = True
         return out
@@ -591,7 +623,7 @@ def run_mind(data_dir: str, n: int, complete: Optional[Complete], methods: Seque
         out["methods"][m] = {
             **score_mind(sample, preds),
             **meter.usage(),
-            "usd_at_haiku": cost(meter.input_tokens, meter.output_tokens),
+            **usd_fields(meter.input_tokens, meter.output_tokens),
         }
     return out
 
@@ -886,7 +918,7 @@ def run_twin(rows: List[Dict[str, Any]], n: int, complete: Optional[Complete], m
     twins = bool({"twin", "twin_affect"} & set(answering))
     est_in = len(people) * (1500 * len(answering) + (30000 if twins else 0))
     est_out = len(people) * (300 * len(answering) + (1200 if twins else 0))
-    out["estimate"] = {"calls": sum(calls[m] for m in answering), "usd_at_haiku": cost(est_in, est_out)}
+    out["estimate"] = {"calls": sum(calls[m] for m in answering), **usd_fields(est_in, est_out)}
     if not approve_spend or complete is None:
         out["dry_run"] = True
         return out
@@ -911,7 +943,7 @@ def run_twin(rows: List[Dict[str, Any]], n: int, complete: Optional[Complete], m
             got = dict(pool.map(one, people))
         preds = {(pid, qid): a for pid, ans in got.items() for qid, a in (ans or {}).items()}
         out["methods"][m] = {**score_twin(people, preds), **meter.usage(),
-                             "usd_at_haiku": cost(meter.input_tokens, meter.output_tokens)}
+                             **usd_fields(meter.input_tokens, meter.output_tokens)}
         if m == "demographics_only":
             out["methods"][m]["no_demographics"] = sum(1 for ans in got.values() if ans is None)
     if "per_person" in out["methods"].get("twin_affect", {}) and "per_person" in out["methods"].get("twin", {}):
@@ -1015,7 +1047,8 @@ def render_markdown(res: Dict[str, Any]) -> str:
     lines = [f"# MarketMirror-Bench: {res.get('suite')}", ""]
     if res.get("dry_run"):
         e = res.get("estimate") or {}
-        lines += [f"Dry run: about {e.get('calls')} model calls, roughly ${e.get('usd_at_haiku')} at Claude Haiku 4.5 prices. "
+        usd = e.get("usd", e.get("usd_at_haiku"))   # older result files kept the Haiku figure under usd_at_haiku
+        lines += [f"Dry run: about {e.get('calls')} model calls, roughly ${usd} at {e.get('price_source', 'Claude Haiku 4.5 list price')}. "
                   "Nothing was spent; rerun with --approve-spend.", ""]
     keys = sorted({k for m in res["methods"].values() for k, v in m.items()
                    if k not in ("skipped",) and not k.startswith("vs_") and not isinstance(v, dict)})
