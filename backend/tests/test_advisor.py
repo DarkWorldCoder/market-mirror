@@ -337,6 +337,7 @@ def test_advise_call_becomes_an_advice_card_and_its_chips(_clean):
 
 
 def test_answers_about_a_run_end_with_the_advisors_chips(_clean, monkeypatch):
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")   # [fix→chat-advisor] a scripted model turn, not the router
     ex = FakeExecutor(results={"results": {"decision": "go", "overall": {}}})
     monkeypatch.setattr(ex, "advice_chips", lambda name: ADVICE["chips"] if name == "fitloop_v2" else [])
     result = run(ask("results of fitloop_v2"), ex, FakeAdapter([tool("results", {"run": "fitloop_v2"}), say("Here.")]))
