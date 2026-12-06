@@ -27,7 +27,7 @@
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
-          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
@@ -54,8 +54,9 @@
           <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
           <div v-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
         </article>
-        <section v-if="busy" class="direct-live" aria-label="Live request activity">
-          <RequestActivity :events="liveEvents" :busy="busy" :mode="answerMode" />
+        <section v-if="busy && !agentAnswering" class="direct-live" aria-label="Live request activity">
+          <!-- [chat-inline] one pending state: the header and a status line (an agent turn shows its own, in its message) -->
+          <PendingAnswer header :status="pendingStatus({ mode: answerMode, events: liveEvents, run: selectedRun })" :steps="activitySteps(liveEvents)" />
           <BrowserObservation :theme="theme" v-for="observation in liveBrowsers" :key="observation.session_id" :observation="observation" />
           <ConnectedResult v-for="(result,i) in liveTools" :key="i" :result="result" :theme="theme" />
         </section>
@@ -152,7 +153,8 @@ import RunContextPicker from './RunContextPicker.vue'
 import ChatToolPicker from './ChatToolPicker.vue'
 import ChatModePicker from './ChatModePicker.vue'
 import ConnectedResult from './ConnectedResult.vue'
-import RequestActivity from './RequestActivity.vue'
+import PendingAnswer from './chat/PendingAnswer.vue' // [chat-inline]
+import { activitySteps, pendingStatus } from '../../workspace/pendingStatus.js' // [chat-inline]
 import BrowserObservation from './BrowserObservation.vue'
 import BrowserActivity from './BrowserActivity.vue'
 const RunAudienceCard = defineAsyncComponent(() => import('./RunAudienceCard.vue'))
@@ -219,6 +221,8 @@ const { copiedMessage, copyMessage } = useChatCopyFeedback(() => {
 const retainedContext = computed(() => buildConversationContext(messages.value, context.value, undefined, selectedPage.value))
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
+// [chat-inline] the agent's reply message is on screen and shows its own pending line
+const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
 const runDetails = ref({})
 function rememberRun(detail) { if (detail?.name) runDetails.value[detail.name] = detail }
