@@ -1,0 +1,117 @@
+{"id": "free-results", "text": "show results", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view", "results", "run_results"]}}
+{"id": "free-results-bare", "text": "results", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view", "results", "run_results"]}}
+{"id": "free-results-typo", "text": "reslts pls", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view", "results", "run_results"]}}
+{"id": "free-how-did-it-go", "text": "how did it go?", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view", "results", "run_results"]}}
+{"id": "free-verdict", "text": "what's the verdict", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view", "results", "run_results"]}}
+{"id": "free-who-said-no", "text": "who said no", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "objections", "tools": ["open_view", "run_results"]}}
+{"id": "free-objections-country", "text": "objections by country", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "objections", "tools": ["open_view", "run_results"]}}
+{"id": "free-why-no", "text": "why did people say no", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "objections", "tools": ["open_view", "run_results"]}}
+{"id": "free-objections-typo", "text": "objectons", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "objections", "tools": ["open_view", "run_results"]}}
+{"id": "free-people-kenya", "text": "show the people in Kenya", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "people", "tools": ["open_view"], "filters": {"country": "Kenya"}}}
+{"id": "free-women-no", "text": "women in kenya who said no", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": ["objections", "people"], "tools": ["open_view", "run_query"]}}
+{"id": "free-map", "text": "world map", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "map", "tools": ["open_view"]}}
+{"id": "free-map-show", "text": "show me the map", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "map", "tools": ["open_view"]}}
+{"id": "free-feed", "text": "open the social feed", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "feed", "tools": ["open_view"]}}
+{"id": "free-compare-last", "text": "compare with last run", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs", "runs_compare"], "runs": ["fitloop_v2", "fitloop_v1"]}}
+{"id": "free-compare-two", "text": "compare the last two runs", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs", "runs_compare"]}}
+{"id": "free-compare-named", "text": "fitloop v1 vs v2", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs", "runs_compare"], "runs": ["fitloop_v1", "fitloop_v2"]}}
+{"id": "free-spend", "text": "what's my spend", "expect": {"route": "free", "intent": "spend", "tools": ["open_view"]}}
+{"id": "free-spent", "text": "how much have I spent so far", "expect": {"route": "free", "intent": "spend", "tools": ["open_view"]}}
+{"id": "free-connect", "text": "connect meta ads", "expect": {"route": "free", "intent": "connectors", "tools": ["open_view"]}}
+{"id": "free-runs", "text": "show my runs", "expect": {"route": "free", "intent": "runs", "tools": ["list_runs"]}}
+{"id": "free-experiments", "text": "list my experiments", "expect": {"route": "free", "intent": "runs", "tools": ["list_runs"]}}
+{"id": "free-insights", "text": "show insights", "expect": {"route": "free", "intent": "insights", "tools": ["open_view"]}}
+{"id": "free-projects", "text": "open projects", "expect": {"route": "free", "intent": "projects", "tools": ["open_view"]}}
+{"id": "free-audience", "text": "show the audience", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "audience", "tools": ["open_view"]}}
+{"id": "free-responses", "text": "buyer responses", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "buyer_responses", "tools": ["open_view"]}}
+{"id": "free-would-buy", "text": "who would buy?", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "said_yes", "tools": ["open_view"]}}
+{"id": "free-report", "text": "show the report", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "reports", "tools": ["open_view"]}}
+{"id": "free-activity", "text": "activity", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "activity", "tools": ["open_view"]}}
+{"id": "free-named-run", "text": "show fitloop v1 results", "expect": {"route": "free", "intent": "results", "tools": ["open_view"], "run": "fitloop_v1"}}
+{"id": "free-settings", "text": "which models do I have", "expect": {"route": "free", "intent": "settings", "tools": ["open_view"]}}
+{"id": "clarify-results", "text": "show results", "expect": {"route": "clarify", "intent": "results", "tools": ["open_view"]}}
+{"id": "clarify-no", "text": "who said no", "expect": {"route": "clarify", "intent": "objections", "tools": ["open_view"]}}
+{"id": "clarify-fitloop", "text": "show the fitloop results", "expect": {"route": "clarify", "intent": "results", "tools": ["open_view"]}}
+{"id": "es-results", "lang": "es", "text": "muestra los resultados", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "fr-results", "lang": "fr", "text": "résultats", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "de-results", "lang": "de", "text": "zeig mir die Ergebnisse", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "es-objections", "lang": "es", "text": "objeciones por país", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"]}}
+{"id": "hi-results", "lang": "hi", "text": "परिणाम दिखाओ", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "es-compare", "lang": "es", "text": "comparar con la última ejecución", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"]}}
+{"id": "fr-people", "lang": "fr", "text": "montre les personnes au Kenya", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "people", "tools": ["open_view"], "filters": {"country": "Kenya"}}}
+{"id": "hi-map", "lang": "hi", "text": "मुझे नक्शा दिखाओ", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "map", "tools": ["open_view"]}}
+{"id": "tools-next-test", "text": "what should i test next", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["advise", "ideas"]}}
+{"id": "tools-ask-name", "text": "ask subhajit about price", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["ask_buyers"]}}
+{"id": "tools-focus-group", "text": "run a focus group with parents", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["ask_buyers"]}}
+{"id": "tools-price-vs", "text": "pricing 9 vs 12", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["run_test"]}}
+{"id": "tools-landing", "text": "is my landing page clear", "expect": {"route": "tools", "tools": ["website_test", "page_test"]}}
+{"id": "tools-preview", "text": "preview fitloop.app", "expect": {"route": "tools", "tools": ["browse_page"]}}
+{"id": "tools-research", "text": "what do people say about meal kits", "expect": {"route": "tools", "tools": ["research"]}}
+{"id": "tools-subject-lines", "text": "test these two subject lines: 'Dinner in 10' vs 'No more 8pm panic'", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["email_test", "run_test"]}}
+{"id": "tools-pitch", "text": "rehearse my sales pitch", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["pitch"]}}
+{"id": "tools-creative", "text": "check my ad image before i run it", "expect": {"route": "tools", "tools": ["creative_check", "attention_map"]}}
+{"id": "tools-ga4", "text": "use my GA4 export to size the audience", "expect": {"route": "tools", "tools": ["analytics_audience"]}}
+{"id": "tools-intake", "text": "make personas from my customer reviews", "expect": {"route": "tools", "tools": ["intake"]}}
+{"id": "tools-design-audience", "text": "design an audience of young parents on android", "expect": {"route": "tools", "tools": ["design_audience"]}}
+{"id": "tools-abtest", "text": "analyze my a/b test results csv", "expect": {"route": "tools", "tools": ["ab_test"]}}
+{"id": "tools-how-many", "text": "how many women in kenya said no", "open_run": "fitloop_v2", "expect": {"route": ["tools", "free"], "tools": ["run_query", "open_view"]}}
+{"id": "tools-who-mentioned", "text": "who mentioned price", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["run_search", "open_view"]}}
+{"id": "tools-predict", "text": "predict ctr if i spend $500", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["predict"]}}
+{"id": "tools-norms", "text": "is 2% ctr good for a fitness app", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["norms"]}}
+{"id": "tools-triage", "text": "which ads should I test for real", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["triage"]}}
+{"id": "tools-library", "text": "have we tested pricing before", "expect": {"route": "tools", "tools": ["library"]}}
+{"id": "tools-calibrate", "text": "check this run against my real survey answers", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["calibrate"]}}
+{"id": "tools-ads-import", "text": "import my facebook ads export", "expect": {"route": "tools", "tools": ["ads_import", "creative_metrics"]}}
+{"id": "tools-ad-patterns", "text": "what patterns do competitor ads use", "expect": {"route": "tools", "tools": ["ad_patterns"]}}
+{"id": "tools-five-second", "text": "five second test of my homepage screenshot", "expect": {"route": "tools", "tools": ["page_test"]}}
+{"id": "tools-attention", "text": "where do eyes land on my ad", "expect": {"route": "tools", "tools": ["attention_map"]}}
+{"id": "tools-doctor", "text": "is everything set up?", "expect": {"route": "tools", "tools": ["doctor"]}}
+{"id": "tools-campaign", "text": "draft a campaign plan with a $2000 budget", "expect": {"route": "tools", "tools": ["campaign_plan"]}}
+{"id": "tools-understand", "text": "understand my product from https://fitloop.app", "expect": {"route": "tools", "tools": ["understand", "browse_page"]}}
+{"id": "tools-push-context", "text": "tell the buyers a competitor just cut prices", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["push_context"]}}
+{"id": "tools-graph", "text": "who influenced whom in the feed", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["run_graph", "open_view"]}}
+{"id": "tools-why-better", "text": "why did fitloop v1 do better", "expect": {"route": "tools", "tools": ["results", "compare_runs", "runs_compare", "read_run_file", "run_results"]}}
+{"id": "tools-es-ask", "lang": "es", "text": "pregúntale a Ishita sobre el precio", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["ask_buyers"]}}
+{"id": "tools-fr-landing", "lang": "fr", "text": "est-ce que ma landing page est claire", "expect": {"route": "tools", "tools": ["website_test", "page_test"]}}
+{"id": "tools-twins", "text": "build twins from my survey csv", "expect": {"route": "tools", "tools": ["twins"]}}
+{"id": "tools-email", "text": "which email gets more opens", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["email_test"]}}
+{"id": "tools-forecast", "text": "how many signups can i expect next month", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["predict", "bass"]}}
+{"id": "gather-run-sim", "text": "run a simulation", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-test-app-link", "text": "test my app fitloop.app", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-launch-kenya", "text": "simulate a launch in kenya", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-plan-test", "text": "plan a test for my app", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-run-sim-app", "text": "run a simulation for my app", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-es", "lang": "es", "text": "simula un lanzamiento en Kenia", "expect": {"route": "autopilot_gather"}}
+{"id": "gather-short", "text": "simulate it", "expect": {"route": "autopilot_gather"}}
+{"id": "autopilot-two-prices", "text": "test two prices on parents in Kenya and tell me which wins", "expect": {"route": "autopilot"}}
+{"id": "autopilot-headlines", "text": "test 3 headlines on 50 students in the UK then report the winner", "expect": {"route": "autopilot"}}
+{"id": "autopilot-end-to-end", "text": "run an end to end test of my new pricing with parents in India", "expect": {"route": "autopilot"}}
+{"id": "autopilot-complete", "text": "market test for MealKit with busy parents in Nigeria comparing $9 vs $12", "expect": {"route": "autopilot"}}
+{"id": "direct-ask-draft", "text": "Ask Ishita Deshmukh (simulated person 368) from Fitloop, one 3,000-person market: what is the thing you like?", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 368, "run": "fitloop_market_3000", "simulation_id": "sim_m3000"}}}
+{"id": "direct-ask-draft-short-label", "text": "Ask Ishita Deshmukh (simulated person 368) from Fitloop, one 3,000-person mar…: what is the thing you like?", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 368, "run": "fitloop_market_3000"}}}
+{"id": "direct-ask-v1", "text": "Ask Ravi (simulated person 12) from FitLoop v1: would you pay $9?", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 12, "run": "fitloop_v1", "message": "would you pay $9?"}}}
+{"id": "mt-continue-retries", "prior": [{"user": "Ask Ishita Deshmukh (simulated person 368) from Fitloop, one 3,000-person market: what is the thing you like?", "answered": false}], "text": "continue", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 368, "run": "fitloop_market_3000"}}}
+{"id": "mt-ask-her", "prior": [{"user": "Ask Ishita Deshmukh (simulated person 368) from Fitloop, one 3,000-person market: what is the thing you like?", "answer": "Ishita (simulated): the short workouts."}], "text": "ask her about price", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 368, "run": "fitloop_market_3000", "message": "What do you think about price?"}}}
+{"id": "mt-ask-him-again", "prior": [{"user": "Ask Ravi (simulated person 12) from FitLoop v1: would you pay $9?", "answer": "Maybe."}], "text": "now ask him if he'd pay $12", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 12, "run": "fitloop_v1"}}}
+{"id": "mt-yes-suggestion", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Who said no?", "Compare with last run", "What should I test next?"]}], "text": "yes", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"]}}
+{"id": "mt-ok-do-it", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Who said no?", "Compare with last run"]}], "text": "ok do it", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"]}}
+{"id": "mt-second-one", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Who said no?", "Compare with last run", "What should I test next?"]}], "text": "the second one", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"]}}
+{"id": "mt-same-for-india", "open_run": "fitloop_v2", "prior": [{"user": "show the people in Kenya"}], "text": "same for India", "expect": {"route": "free", "intent": "people", "tools": ["open_view"], "filters": {"country": "India"}}}
+{"id": "mt-what-about-nigeria", "open_run": "fitloop_v2", "prior": [{"user": "who said no in Kenya"}], "text": "what about Nigeria?", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"], "filters": {"country": "Nigeria"}}}
+{"id": "mt-why", "open_run": "fitloop_v2", "prior": [{"user": "who said no", "answer": "Why people said no in FitLoop v2."}], "text": "why?", "expect": {"route": "tools", "tools": ["results", "read_run_file", "run_search", "open_view", "run_results"]}}
+{"id": "mt-this-run", "prior": [{"user": "show fitloop v1 results"}], "text": "who said no in this run", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"], "run": "fitloop_v1"}}
+{"id": "mt-run-in-context", "prior": [{"user": "show fitloop v1 results"}], "text": "who said no", "expect": {"route": "free", "intent": "objections", "tools": ["open_view"], "run": "fitloop_v1"}}
+{"id": "mt-compare-them", "prior": [{"user": "fitloop v1 vs v2"}], "text": "compare them again", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"], "runs": ["fitloop_v1", "fitloop_v2"]}}
+{"id": "mt-that-objection", "open_run": "fitloop_v2", "prior": [{"user": "show price objections"}], "text": "show the answers with that objection", "expect": {"route": "free", "intent": ["buyer_responses", "objections"], "tools": ["open_view"], "filters": {"objection": "price"}}}
+{"id": "mt-retry-unanswered", "open_run": "fitloop_v2", "prior": [{"user": "show results", "answered": false}], "text": "retry", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "mt-continue-pending", "prior": [{"user": "Ask Ravi (simulated person 12) from FitLoop v1: would you pay $9?", "pending": {"id": "ap_0123456789abcdef", "kind": "spend", "title": "Approve spend: Asking the simulated buyers"}}], "text": "continue", "expect": {"route": "pending"}}
+{"id": "mt-yes-pending", "prior": [{"user": "Ask Ravi (simulated person 12) from FitLoop v1: would you pay $9?", "pending": {"id": "ap_0123456789abcdef", "kind": "spend", "title": "Approve spend: Asking the simulated buyers"}}], "text": "go ahead", "expect": {"route": "pending"}}
+{"id": "mt-continue-plan", "prior": [{"user": "test two prices on parents in Kenya and tell me which wins", "plan": {"id": "apl_0123456789abcdef0123", "goal": "test two prices"}}], "text": "continue", "expect": {"route": "plan"}}
+{"id": "mt-gather-yes-product", "prior": [{"user": "run a simulation"}], "text": "Yes, Fitloop", "expect": {"route": "gather", "gather": "ask"}}
+{"id": "mt-gather-complete", "prior": [{"user": "run a simulation"}, {"user": "Yes, Fitloop"}], "text": "Young professionals in India and Kenya, two prices", "expect": {"route": "gather", "gather": "done"}}
+{"id": "mt-gather-defaults", "prior": [{"user": "run a simulation"}], "text": "use defaults", "expect": {"route": "gather", "gather": "done"}}
+{"id": "mt-gather-form", "prior": [{"user": "run a simulation"}], "text": "fill a form", "expect": {"route": "gather", "gather": "form"}}
+{"id": "mt-gather-partial", "prior": [{"user": "test my app fitloop.app"}], "text": "parents in the US", "expect": {"route": "gather", "gather": "ask"}}
+{"id": "mt-gather-chip", "prior": [{"user": "simulate a launch in kenya"}, {"user": "Yes, Fitloop"}], "text": "Parents in Kenya", "expect": {"route": "gather", "gather": "done"}}
+{"id": "mt-gather-interrupt", "prior": [{"user": "run a simulation"}], "text": "show my runs", "expect": {"route": "free", "intent": "runs", "tools": ["list_runs"]}}
+{"id": "mt-long-chat", "open_run": "fitloop_v2", "prior": [{"user": "what is fitloop's best audience segment overall", "answer": "Young professionals lead."}, {"user": "show results"}, {"user": "who said no"}, {"user": "show the people in Kenya"}, {"user": "same for India"}, {"user": "world map"}, {"user": "show the report"}, {"user": "activity"}, {"user": "show insights"}, {"user": "what's my spend"}, {"user": "open projects"}, {"user": "show my runs"}, {"user": "show the audience"}, {"user": "buyer responses"}], "text": "compare with last run", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"], "summary_contains": "best audience segment"}}

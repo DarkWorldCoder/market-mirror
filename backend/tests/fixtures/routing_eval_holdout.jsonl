@@ -1,0 +1,22 @@
+{"id": "ho-outcome", "text": "what was the outcome", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "ho-nos", "text": "show me everyone who said no", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": ["objections", "people"], "tools": ["open_view"]}}
+{"id": "ho-map-typo", "text": "wrold map", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "map", "tools": ["open_view"]}}
+{"id": "ho-prev", "text": "how does this compare to the previous one", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"]}}
+{"id": "ho-cost", "text": "how much did that cost me", "expect": {"route": "free", "intent": "spend", "tools": ["open_view"]}}
+{"id": "ho-integrations", "text": "hook up google analytics", "expect": {"route": ["free", "tools"], "tools": ["open_view", "analytics_audience"]}}
+{"id": "ho-pt-results", "lang": "pt", "text": "mostrar resultados", "open_run": "fitloop_v2", "expect": {"route": "free", "intent": "results", "tools": ["open_view"]}}
+{"id": "ho-next", "text": "whats next", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["advise", "ideas"]}}
+{"id": "ho-group", "text": "get 6 students in a room to discuss the price", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["ask_buyers"]}}
+{"id": "ho-price-dollars", "text": "$9 or $12 a month?", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["run_test"]}}
+{"id": "ho-signup", "text": "will people get through my signup page", "expect": {"route": "tools", "tools": ["website_test", "page_test"]}}
+{"id": "ho-reddit", "text": "what's reddit saying about protein bars", "expect": {"route": "tools", "tools": ["research"]}}
+{"id": "ho-subject", "text": "which subject line is better", "open_run": "fitloop_v2", "expect": {"route": "tools", "tools": ["email_test", "run_test"]}}
+{"id": "ho-sim-brand", "text": "simulate fitloop for gen z in the US", "expect": {"route": ["autopilot_gather", "autopilot"]}}
+{"id": "ho-new-test", "text": "start a new test", "expect": {"route": "autopilot_gather"}}
+{"id": "ho-multi", "text": "research what people say about fitloop then test two headlines and tell me the winner", "expect": {"route": ["autopilot", "autopilot_gather"]}}
+{"id": "ho-ask-draft", "text": "Ask Amara Okafor (simulated person 7) from MealKit launch in Kenya: would you cook this on a weeknight?", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 7, "run": "mealkit_kenya", "simulation_id": "sim_c"}}}
+{"id": "ho-mt-go-on", "prior": [{"user": "who mentioned price", "answered": false}], "open_run": "fitloop_v2", "text": "go on", "expect": {"route": "tools", "tools": ["run_search", "open_view"]}}
+{"id": "ho-mt-sure", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Compare with last run", "Who said no?"]}], "text": "sure", "expect": {"route": "free", "intent": "compare", "tools": ["compare_runs"]}}
+{"id": "ho-mt-third", "open_run": "fitloop_v2", "prior": [{"user": "show results", "suggestions": ["Who said no?", "Compare with last run", "Show my runs"]}], "text": "3rd", "expect": {"route": "free", "intent": "runs", "tools": ["list_runs"]}}
+{"id": "ho-mt-ask-them", "prior": [{"user": "Ask Ravi (simulated person 12) from FitLoop v1: would you pay $9?", "answer": "Maybe."}], "text": "ask them why", "expect": {"route": "direct", "tools": ["ask_buyers"], "args": {"agent_id": 12}}}
+{"id": "ho-mt-uk", "open_run": "fitloop_v2", "prior": [{"user": "show the people in India"}], "text": "and the UK?", "expect": {"route": "free", "intent": "people", "filters": {"country": "United Kingdom"}}}

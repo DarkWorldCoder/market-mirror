@@ -75,7 +75,8 @@ CHATS = [
 
 
 @pytest.mark.parametrize("chat", CHATS, ids=[c["name"] for c in CHATS])
-def test_scripted_chat(chat):
+def test_scripted_chat(chat, monkeypatch):
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")   # [routing] scripted model turns; routes have their own eval
     state.reset()
     ex = FakeExecutor(results={"market_test": JOB, "ask_buyers": JOB, "analytics_audience": {"out": "/fake/personas.json"}})
     adapter = FakeAdapter(chat["script"])

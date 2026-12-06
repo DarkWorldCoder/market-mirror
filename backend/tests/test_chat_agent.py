@@ -9,6 +9,12 @@ from app.services.chat_agent.bridge import ApprovalNeeded
 from chat_agent_fakes import (RUNS, SIM, FakeAdapter, FakeExecutor, answer, ask, executed_spend, run, say, tool)
 
 
+@pytest.fixture
+def no_routing(monkeypatch):
+    """[routing] These tests cover the model loop itself; the router is tested in test_chat_agent_routing.py."""
+    monkeypatch.setenv("MM_AGENT_ROUTING", "off")
+
+
 @pytest.fixture(autouse=True)
 def _clean_state():
     state.reset()
@@ -228,6 +234,7 @@ def test_same_call_three_times_breaks_the_loop():
     assert len(ex.calls) == 2 and adapter.offered[-1] is None
 
 
+@pytest.mark.usefixtures("no_routing")
 def test_three_tool_errors_in_a_row_stop():
     ex = FakeExecutor(results={"results": RuntimeError("boom")})
     adapter = FakeAdapter([tool("results", {"run": f"r{i}"}) for i in range(3)] + [say("Could not read them.")])
@@ -239,6 +246,7 @@ def test_three_tool_errors_in_a_row_stop():
 # missing inputs: one form, asked once
 # ---------------------------------------------------------------------------
 
+@pytest.mark.usefixtures("no_routing")
 def test_missing_slots_become_one_form_then_the_spend_card():
     ex = FakeExecutor()
     adapter = FakeAdapter([tool("run_test", {"simulation_id": SIM}), say("Done")])
@@ -253,6 +261,7 @@ def test_missing_slots_become_one_form_then_the_spend_card():
     assert third["status"] == "complete"
 
 
+@pytest.mark.usefixtures("no_routing")
 def test_form_is_asked_only_once():
     ex = FakeExecutor()
     adapter = FakeAdapter([tool("run_test", {"simulation_id": SIM}), say("Need a second option.")])
@@ -262,6 +271,7 @@ def test_form_is_asked_only_once():
     assert any("Still missing" in m["content"] for m in adapter.messages if m.get("role") == "tool")
 
 
+@pytest.mark.usefixtures("no_routing")
 def test_url_is_read_before_asking():
     ex = FakeExecutor()
     adapter = FakeAdapter([tool("market_test", {"config": {}}), say("Reading the page first.")])
@@ -449,6 +459,7 @@ def test_provider_down_retries_once_then_uses_the_fallback_model():
     assert result["message"] == "from the fallback"
 
 
+@pytest.mark.usefixtures("no_routing")
 def test_no_fallback_once_a_job_started():
     ex = FakeExecutor(results={"compare_runs": {"job_id": "abcdef0123", "result_path": "/x"}})
     primary = FakeAdapter([tool("compare_runs", {"runs": ["fitloop_v2", "fitloop_v1"]}), HTTPError(503), HTTPError(503)])

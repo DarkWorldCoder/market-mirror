@@ -15,6 +15,7 @@
         <RunIndexCard v-else-if="c.kind === 'run_index'" :card="c" :theme="theme" /><!-- [run-index] -->
       </template>
     </template>
+    <UsedLine v-if="turn.status !== 'working' && turn.used?.length" :used="turn.used" /><!-- [routing] -->
     <SuggestionChips v-if="turn.status === 'complete' && turn.chips?.length" :chips="turn.chips" :busy="busy" @chip="(c) => advisorAct(c, c.run)" /><!-- [advisor] -->
     <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
@@ -38,6 +39,7 @@ import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStat
 import AdviceCard from '../advisor/AdviceCard.vue' // [advisor]
 import SuggestionChips from '../advisor/SuggestionChips.vue' // [advisor]
 import { chipRunAction } from '../../../workspace/advisor.js' // [advisor]
+import UsedLine from './UsedLine.vue' // [routing]
 import { defineAsyncComponent } from 'vue'
 const RunIndexCard = defineAsyncComponent(() => import('../results/RunIndexCard.vue')) // [run-index]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' } })
