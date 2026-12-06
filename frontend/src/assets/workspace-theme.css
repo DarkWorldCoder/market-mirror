@@ -293,3 +293,7 @@ html:has(.ws[data-theme='dark']) { background: #212438; }
   .ws .ws-side .ws-search-sticky { animation: ws-search-stuck linear both; animation-timeline: scroll(nearest block); animation-range: 0 8px; }
 }
 @keyframes ws-search-stuck { from { background: transparent; } to { background: var(--bg); } }
+
+/* The guided setup (/start, /workflows/:id) has no dark styles yet, so in a dark shell it stays a light page on its
+   own rounded surface (.ws-light keeps the light tokens) instead of dark text on the dark canvas. */
+.ws[data-theme='dark'] .workflow-app.in-shell { background: var(--panel); border-radius: 12px; }

@@ -15,7 +15,7 @@
    sheets, combobox lists) carries .ws-overlay itself.
    Text pairs pass 4.5:1 on --panel, --panel-2 and --bg; verdict text also passes on its own --*-bg fill.
    ============================================================================================================ */
-.ws, .ws-overlay, .mm-auth {
+.ws, .ws-overlay, .mm-auth, .ws-light {
   /* surfaces */
   --bg: #eef0fb;
   --panel: #ffffff;
