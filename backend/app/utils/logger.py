@@ -41,33 +41,14 @@ def _file_log_level() -> int:
     return logging.DEBUG
 
 
-def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.Logger:
-    """
-    设置日志器
+ROOT_LOGGER_NAME = 'mirofish'
 
-    Args:
-        name: 日志器名称
-        level: 日志级别
 
-    Returns:
-        配置好的日志器
-    """
-    # 确保日志目录存在
-    os.makedirs(LOG_DIR, exist_ok=True)
+def _attach_handlers(root: logging.Logger) -> None:
+    """Attach the file and console handlers to the 'mirofish' logger, once per process."""
+    if root.handlers:
+        return
 
-    file_level = _file_log_level()
-
-    # 创建日志器
-    logger = logging.getLogger(name)
-    logger.setLevel(min(level, file_level))
-    
-    # 阻止日志向上传播到根 logger，避免重复输出
-    logger.propagate = False
-    
-    # 如果已经有处理器，不重复添加
-    if logger.handlers:
-        return logger
-    
     # 日志格式
     detailed_formatter = logging.Formatter(
         '[%(asctime)s] %(levelname)s [%(name)s.%(funcName)s:%(lineno)d] %(message)s',
@@ -87,7 +68,7 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
         backupCount=5,
         encoding='utf-8'
     )
-    file_handler.setLevel(file_level)
+    file_handler.setLevel(_file_log_level())
     file_handler.setFormatter(detailed_formatter)
     
     # 2. 控制台处理器 - 简洁日志（INFO及以上）
@@ -98,9 +79,39 @@ def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.
     console_handler.setFormatter(simple_formatter)
     
     # 添加处理器
-    logger.addHandler(file_handler)
-    logger.addHandler(console_handler)
-    
+    root.addHandler(file_handler)
+    root.addHandler(console_handler)
+
+
+def setup_logger(name: str = 'mirofish', level: int = logging.DEBUG) -> logging.Logger:
+    """
+    设置日志器
+
+    子日志器（如 'mirofish.xxx'）不挂载自己的处理器，日志向上传播到
+    'mirofish' 父日志器，由它唯一的文件处理器和控制台处理器输出（issue #836）。
+
+    Args:
+        name: 日志器名称
+        level: 日志级别
+
+    Returns:
+        配置好的日志器
+    """
+    # 确保日志目录存在
+    os.makedirs(LOG_DIR, exist_ok=True)
+
+    # 创建日志器
+    logger = logging.getLogger(name)
+    logger.setLevel(min(level, _file_log_level()))
+
+    if name.startswith(ROOT_LOGGER_NAME + '.'):
+        logger.propagate = True
+        _attach_handlers(logging.getLogger(ROOT_LOGGER_NAME))
+        return logger
+
+    # 阻止日志向上传播到根 logger，避免重复输出
+    logger.propagate = False
+    _attach_handlers(logger)
     return logger
 
 
@@ -115,6 +126,15 @@ def get_logger(name: str = 'mirofish') -> logging.Logger:
         日志器实例
     """
     logger = logging.getLogger(name)
+    if not logger.handlers and name.startswith(ROOT_LOGGER_NAME + '.'):
+        root_logger = logging.getLogger(ROOT_LOGGER_NAME)
+        if root_logger.handlers:
+            # Child loggers inherit the configured root's handlers and level.
+            # Avoid setup_logger's default level from overwriting a level set
+            # explicitly by the caller when the child logger is retrieved again.
+            logger.propagate = True
+            return logger
+
     if not logger.handlers:
         return setup_logger(name)
     return logger
