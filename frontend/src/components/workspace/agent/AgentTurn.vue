@@ -52,6 +52,6 @@ function answer(payload) { emit('resume', payload) }
 .agent-turn-note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: 6px 0; }
 .agent-turn-error p { display: flex; gap: 8px; align-items: flex-start; }
 .agent-turn-error .agent-actions button { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; }
-.agent-turn-error svg { color: #c2410c; flex-shrink: 0; margin-top: 3px; }
+.agent-turn-error p > svg { color: #c2410c; flex-shrink: 0; margin-top: 3px; }
 .agent-turn-pending { margin: 6px 0; }
 </style>
