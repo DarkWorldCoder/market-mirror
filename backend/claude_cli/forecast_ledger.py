@@ -16,6 +16,7 @@ import hashlib
 import json
 import math
 import os
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
@@ -120,10 +121,76 @@ def predictions(bundle: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _last_line(ledger: str) -> Optional[str]:
+    """The last non-blank line, read from the end of the file so an append does not scan the whole ledger."""
+    if not os.path.exists(ledger):
+        return None
+    with open(ledger, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        data = b""
+        while pos > 0:
+            step = min(8192, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+            lines = data.split(b"\n")
+            complete = lines if pos == 0 else lines[1:]
+            for line in reversed(complete):
+                if line.endswith(b"\r"):
+                    line = line[:-1]
+                if line.strip(b" \t"):
+                    return line.decode("utf-8")
+            if pos > 0:
+                data = lines[0]
+    return None
+
+
+def _line_hash(line: str) -> str:
+    return hashlib.sha256(line.encode("utf-8")).hexdigest()
+
+
+@contextmanager
+def _append_lock(ledger: str):
+    """Serialize the tail read and append across processes using a persistent sidecar lock."""
+    lock_path = os.path.abspath(ledger) + ".lock"
+    os.makedirs(os.path.dirname(os.path.abspath(lock_path)), exist_ok=True)
+    with open(lock_path, "a+b") as lock_file:
+        if os.name == "nt":
+            import msvcrt
+
+            lock_file.seek(0, os.SEEK_END)
+            if lock_file.tell() == 0:
+                lock_file.write(b"\0")
+                lock_file.flush()
+            lock_file.seek(0)
+            msvcrt.locking(lock_file.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                lock_file.seek(0)
+                msvcrt.locking(lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
 def _append(ledger: str, entry: Dict[str, Any]) -> None:
+    """Append one entry. Each new entry carries `prev`, the SHA-256 of the previous line, so editing or
+    deleting an earlier row breaks the chain (see `verify`). Old ledgers without `prev` stay readable."""
     os.makedirs(os.path.dirname(os.path.abspath(ledger)), exist_ok=True)
-    with open(ledger, "a", encoding="utf-8") as f:
-        f.write(canonical(entry) + "\n")
+    with _append_lock(ledger):
+        prev_line = _last_line(ledger)
+        if prev_line is not None:
+            entry = {**entry, "prev": _line_hash(prev_line)}
+        with open(ledger, "a", encoding="utf-8") as f:
+            f.write(canonical(entry) + "\n")
+            f.flush()
 
 
 def read_ledger(ledger: str) -> List[Dict[str, Any]]:
@@ -131,6 +198,37 @@ def read_ledger(ledger: str) -> List[Dict[str, Any]]:
         return []
     with open(ledger, encoding="utf-8") as f:
         return [json.loads(line) for line in f if line.strip()]
+
+
+def verify(ledger: str) -> Dict[str, Any]:
+    """Check the hash chain. Lines without `prev` before the first chained line are old rows and are accepted.
+    Those old rows are not covered by the chain: only the first chained line's `prev` pins the last of them, so
+    an edit to an earlier old row is not detected. Returns {ok, lines, first_broken_line, reason}; a removed or
+    edited line shows up as a broken line, reported at the first line whose `prev` no longer matches the line
+    before it. A line that is not a JSON object is reported as broken, never raised."""
+    if not os.path.exists(ledger):
+        return {"ok": True, "lines": 0, "first_broken_line": None, "reason": ""}
+    with open(ledger, encoding="utf-8") as f:
+        raw = [(line_number, line.rstrip("\r\n"))
+               for line_number, line in enumerate(f, start=1) if line.strip()]
+    chained = False
+    for i, (line_number, line) in enumerate(raw):
+        prev_line = raw[i - 1][1] if i > 0 else None
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            return {"ok": False, "lines": len(raw), "first_broken_line": line_number, "reason": "line is not valid JSON"}
+        if not isinstance(obj, dict):
+            return {"ok": False, "lines": len(raw), "first_broken_line": line_number, "reason": "line is not a JSON object"}
+        if "prev" in obj:
+            if prev_line is None or obj["prev"] != _line_hash(prev_line):
+                return {"ok": False, "lines": len(raw), "first_broken_line": line_number,
+                        "reason": "prev does not match the line before it"}
+            chained = True
+        elif chained:
+            return {"ok": False, "lines": len(raw), "first_broken_line": line_number,
+                    "reason": "line has no prev after chained lines"}
+    return {"ok": True, "lines": len(raw), "first_broken_line": None, "reason": ""}
 
 
 DEFAULT_TOLERANCE_POINTS = 5.0
