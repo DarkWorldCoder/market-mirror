@@ -81,7 +81,8 @@ def facts(bundle: Dict[str, Any]) -> List[Tuple[str, str]]:
         ("Repeat this run", (f"Engine commit {str(engine['commit'])[:12]}" + (" with local changes" if engine.get("local_changes") else "")
                              if engine.get("commit") else "Engine commit not recorded")
          + (f"; prompt code {prov['services_hash']}" if prov.get("services_hash") else "")
-         + (f"; seeds {prov['seeds']}" if prov.get("seeds") else "")),
+         + (f"; seeds {prov['seeds']}" if prov.get("seeds") else "")
+         + (f"; reasoning effort {prov['effort']}" if prov.get("effort") else "")),
     ]
     return rows
 

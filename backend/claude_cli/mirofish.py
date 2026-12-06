@@ -2332,8 +2332,11 @@ def record_provenance(c, state: Dict[str, Any], cfg: Optional[Dict[str, Any]] = 
                 digest.update(name.encode() + b"\0" + f.read())
             hashed += 1
     cfg = cfg or {}
+    # The backend's own reading of MM_CLAUDE_EFFORT (the server process may differ from this shell). Fall back to this
+    # shell's value only for an older backend; same reading as anthropic_native: unset is low, empty is the model default.
+    effort = server.get("effort") or os.environ.get("MM_CLAUDE_EFFORT", "low").strip().lower() or "model default"
     state["provenance"] = {
-        "models": server.get("models") or [], "engine": server.get("engine") or {},
+        "models": server.get("models") or [], "engine": server.get("engine") or {}, "effort": effort,
         "services_hash": digest.hexdigest()[:16] if hashed else None,
         "recorded_at": server.get("at") or datetime.now().isoformat(timespec="seconds"),
         "seeds": {k: cfg.get(k) for k in ("seed", "seeds_n") if cfg.get(k) is not None},
