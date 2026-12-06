@@ -8,12 +8,14 @@
 
 /* ============================================================================================================
    Design tokens: the only place in the app with raw colour values for the workspace, its dialogs and sign-in.
-   Light is the default; dark applies when the page root, the shell (.ws), a portalled overlay (.ws-overlay) or the
-   sign-in page (.mm-auth) carries data-theme="dark". Workspace.vue mirrors the theme onto <html>, so portalled
-   reka-ui content (menus, tooltips, sheets, toasts) picks the right set without a class of its own.
+   They are set on the shell (.ws), portalled overlays (.ws-overlay) and the sign-in page (.mm-auth) only, never on
+   :root, so pages outside the workspace keep their own fallbacks. Light is the default; dark applies when that
+   element carries data-theme="dark" or, for an overlay without a theme of its own, when <html> does (Workspace.vue
+   mirrors the theme onto <html> while it is mounted). The kit's portalled content (tooltips, menus, selects,
+   sheets, combobox lists) carries .ws-overlay itself.
    Text pairs pass 4.5:1 on --panel, --panel-2 and --bg; verdict text also passes on its own --*-bg fill.
    ============================================================================================================ */
-:root, .ws, .ws-overlay, .mm-auth {
+.ws, .ws-overlay, .mm-auth {
   /* surfaces */
   --bg: #eef0fb;
   --panel: #ffffff;
@@ -46,7 +48,7 @@
   --shadow: 0 2px 5px rgb(57 54 100 / 2%), 0 14px 45px rgb(74 72 122 / 5%);
   --radius: 12px;
 }
-:root[data-theme='dark'], .ws[data-theme='dark'], .ws-overlay[data-theme='dark'], .mm-auth[data-theme='dark'],
+.ws[data-theme='dark'], .ws-overlay[data-theme='dark'], .mm-auth[data-theme='dark'],
 :root[data-theme='dark'] .ws-overlay:not([data-theme='light']) {
   --bg: #202335;
   --panel: #292d42;

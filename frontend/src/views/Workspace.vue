@@ -614,6 +614,8 @@ onMounted(() => {
   refreshTimer = setInterval(refreshVisible, 15000)
 })
 onUnmounted(() => {
+  // The theme on <html> is for portalled workspace overlays; pages outside the shell start without it.
+  delete document.documentElement.dataset.theme
   systemTheme?.removeEventListener?.('change', onSystemTheme)
   window.removeEventListener('mm-account-changed', onAccountChanged)
   window.removeEventListener('mm-workspace-renamed', onAccountChanged)
