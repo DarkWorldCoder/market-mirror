@@ -111,7 +111,7 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.cards.push({ type: 'approval', card: data, answered: null })
   } else if (name === 'error') {
     state.status = 'error'
-    state.error = { message: data.message || 'Something went wrong.', status: data.status, code: data.code, actions: data.actions || [] }
+    state.error = { message: data.message || 'Something went wrong.', status: data.status, code: data.code, actions: data.actions || [], retry: true }
   } else if (name === 'done') {
     state.status = data.status || 'complete'
     state.message = data.message || ''
@@ -120,6 +120,31 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.used = Array.isArray(data.used) ? data.used.slice(0, 8) : [] // [routing] the "Used:" line
     if (data.status !== 'waiting') state.pending = null
   }
+  return state
+}
+
+/**
+ * After the stream's `done`: a turn never ends silently. A failed turn (an approved call that failed) and a turn that
+ * ended with nothing to show (no answer, no card, no approval) become an error with Retry; a turn still marked as
+ * working is closed. `shown` is the answer text already on the message, if any.
+ */
+export function settleTurn(state, done, shown = '') {
+  if (!state || state.status === 'error') return state
+  if (done?.status === 'failed') {
+    state.status = 'error'
+    state.error = { message: done.message || 'This request failed.', retry: true, actions: [] }
+    return state
+  }
+  if (done?.status === 'waiting' && (state.pending || done.pending)) return state
+  const visible = !!(String(done?.message || '').trim() || String(shown || '').trim())
+    || state.cards.some((c) => c.type === 'artifact' || (c.type === 'approval' && !c.answered))
+  if (!visible) {
+    const failed = [...state.cards].reverse().find((c) => c.type === 'tool' && c.status === 'failed')
+    state.status = 'error'
+    state.error = { message: failed?.error ? `${failed.label || failed.tool} failed: ${failed.error}` : 'No answer came back for this message.', retry: true, actions: [] }
+    return state
+  }
+  if (state.status === 'working') state.status = 'complete'
   return state
 }
 

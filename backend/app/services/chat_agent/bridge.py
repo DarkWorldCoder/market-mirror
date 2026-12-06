@@ -281,6 +281,24 @@ class Executor:
                 return self.m._planned_people({"simulation_id": simulation_id, "name": card["name"]})
         return None
 
+    def person_of(self, simulation_id: Any, agent_id: Any) -> Optional[Dict[str, Any]]:
+        """One saved persona ({agent_id, name, segment}) of the run made by this simulation, for the ask approval
+        card; None when the run or the person cannot be read."""
+        try:
+            wanted = int(agent_id)
+            card = next((c for c in self.runs() if c.get("simulation_id") == simulation_id), None)
+            if not card:
+                return None
+            from ...api import runs
+            with open(runs._run_dir(card["name"]) / "config.json", encoding="utf-8") as f:
+                index = (json.load(f) or {}).get("persona_index") or []
+            p = next((x for x in index if isinstance(x, dict) and int(x.get("agent_id", -1)) == wanted), None)
+            if not p:
+                return None
+            return {"agent_id": wanted, "name": str(p.get("name") or "")[:120], "segment": str(p.get("segment") or "")[:120]}
+        except (LookupError, OSError, TypeError, ValueError, StopIteration):
+            return None
+
     def spend_plan(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "market_test":
             return self.m.spend_plan(dict(args.get("config") or {}))

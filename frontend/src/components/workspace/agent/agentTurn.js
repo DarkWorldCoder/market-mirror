@@ -1,6 +1,6 @@
 // Runs one chat-agent turn into an assistant message of ChatWorkspace. The message must be the reactive copy
 // (messages.value.at(-1)) so every event re-renders its cards.
-import { agentHistory, compareFromCards, newTurnState, reduceAgentEvent, streamAgent } from '../../../workspace/agentChat.js'
+import { agentHistory, compareFromCards, newTurnState, reduceAgentEvent, settleTurn, streamAgent } from '../../../workspace/agentChat.js'
 import { latestContext, toolOverrides } from '../../../workspace/routing.js' // [routing]
 
 export { agentChatEnabled, markAnswered } from '../../../workspace/agentChat.js'
@@ -29,12 +29,14 @@ export function agentBody({ sessionId, messages, model, run, project, files, res
 export async function runAgentTurn({ message, body, signal, onChange }) {
   try {
     const done = await streamAgent(body, { signal, onEvent: (name, data) => { reduceAgentEvent(message.agent, name, data); onChange?.() } })
-    if (done.message) message.content = done.message
+    // a failed turn's message is the error itself, shown once in the error box with Retry
+    if (done.message && done.status !== 'failed') message.content = done.message
     if (done.suggestions?.length) message.suggestions = done.suggestions
     if (done.context_state) message.context_state = done.context_state // [routing]
     if (done.route) message.route = done.route
     const compare = compareFromCards(message.agent.cards)
     if (compare) message.compare = compare      // rendered by the chat's embedded CompareRuns
+    settleTurn(message.agent, done, message.content)   // never leave a turn without an answer or a visible failure
     return done
   } catch (error) {
     if (message.agent.status !== 'error') {
@@ -48,7 +50,7 @@ export async function runAgentTurn({ message, body, signal, onChange }) {
         explanation = 'The connection was interrupted. Try again.'
       }
       message.agent.status = 'error'
-      message.agent.error = { message: explanation, actions: error.actions || [] }
+      message.agent.error = { message: explanation, actions: error.actions || [], retry: true }
     }
     return null
   } finally {

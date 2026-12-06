@@ -23,7 +23,9 @@
       <Button variant="outline" size="sm" :disabled="checking" @click="retryList"><RefreshCw :size="14" aria-hidden="true" />Retry</Button>
     </div>
     <FxEmptyState v-else-if="listState === 'empty' && !picks.a && !picks.b" class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" :compact="embedded" title="No saved experiments yet" description="Run a market test from the chat. Once two runs are saved you can compare them here.">
-      <Button as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: 'Help me plan a market test. Ask about my product, target audience, and decision.' } }">Plan a test in chat</RouterLink></Button>
+      <!-- [chat-inline] inside the chat, "Plan a test" fills the message box instead of opening a new chat -->
+      <Button v-if="nav" size="sm" type="button" @click="nav.draft(planPrompt)">Plan a test</Button>
+      <Button v-else as-child size="sm"><RouterLink :to="{ path: '/', query: { prompt: planPrompt } }">Plan a test in chat</RouterLink></Button>
     </FxEmptyState>
     <div v-else-if="same" role="status">
       <FxEmptyState class="compare-fx-empty" :icon="GitCompare" :heading-level="embedded ? 3 : 2" compact :pattern="false" title="Choose two different runs" description="Experiment A and B are the same run, so every gap would be zero." />
@@ -44,7 +46,8 @@
             <TableRow class="compare-row">
               <TableHead scope="col" class="compare-cell">Measure</TableHead>
               <TableHead v-for="(r, i) in [A, B]" :key="i" scope="col" class="compare-cell">
-                <RouterLink :to="runLink(r.name)" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
+                <button v-if="nav" type="button" class="compare-run-open" :title="r.title" @click="nav.openRun(r.name, 'results')">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></button>
+                <RouterLink v-else :to="runLink(r.name)" :title="r.title">{{ i === 0 ? 'A' : 'B' }} · {{ shortText(displayTitle(r.title), 44) }} <ArrowUpRight :size="12" aria-hidden="true" /></RouterLink>
               </TableHead>
             </TableRow>
           </TableHeader>
@@ -90,6 +93,10 @@ import { compareGapNote, compareSections, compareVerdict, displayTitle, sameRun,
 import { runLink } from '../../router/links.js'
 import { runListState } from '../../workspace/overviewInsights'
 import { savedStatus, shouldCacheRun } from '../../workspace/runCard'
+import { useChatNav } from '../../workspace/chatNav.js'
+// [chat-inline] inside the chat, a run name opens that run here; outside it the links stay as they were
+const nav = useChatNav()
+const planPrompt = 'Help me plan a market test. Ask about my product, target audience, and decision.'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -204,6 +211,9 @@ const intentCharts = computed(() => {
 </script>
 
 <style scoped>
+.compare-run-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: inherit; text-align: left; cursor: pointer; }
+.compare-run-open:hover { color: var(--accent); }
+.compare-run-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 /* one page container: centred, the same side padding as the overview (CO5) */
 .compare { box-sizing: border-box; width: 100%; max-width: 1120px; margin: 0 auto; padding: 36px 40px 40px; }
 .compare.embedded { max-width: none; margin: 14px 0 0; padding: 0; }

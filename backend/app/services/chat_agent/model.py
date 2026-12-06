@@ -65,6 +65,9 @@ class NativeAdapter:
 JSON_PROTOCOL = """Reply with ONLY one JSON object.
 To call a tool: {"action":"tool","name":"exact tool name","arguments":{...}}
 To answer the user: {"action":"respond","message":"answer in Markdown","suggestions":["short follow-up"]}
+Each suggestion is a message the user can send as it is. When one needs something from the user (a link, the two ideas, a
+price), end it with a placeholder in angle brackets, e.g. "Here's my product link: <paste your link>"; the app fills the
+message box with it instead of sending it.
 Available tools (name, description, JSON schema of arguments):
 """
 

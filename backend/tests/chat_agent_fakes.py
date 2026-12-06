@@ -72,6 +72,10 @@ class FakeExecutor(Executor):
     def product_profile(self):
         return None
 
+    def person_of(self, simulation_id, agent_id):
+        people = {2: {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "India young professionals"}}
+        return people.get(agent_id) if simulation_id == SIM else None
+
     def spend_plan(self, name, args):
         if name == "market_test":
             cfg = args.get("config") or {}

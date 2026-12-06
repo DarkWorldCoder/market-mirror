@@ -9,9 +9,11 @@
       <span v-if="answered" class="agent-answered">{{ answered }}</span>
     </header>
     <p class="agent-approval-message">{{ card.message }}</p>
+    <blockquote v-if="card.question" class="agent-approval-question">{{ card.question }}</blockquote>
     <template v-if="card.kind === 'spend'">
       <dl class="agent-spend">
-        <div><dt>People</dt><dd>{{ card.people ?? 'unknown until they exist' }}</dd></div>
+        <div v-if="card.person"><dt>Asking</dt><dd>{{ card.person.name || `Person ${card.person.agent_id}` }}<small v-if="card.person.segment" class="agent-person-seg">{{ card.person.segment }}</small></dd></div>
+        <div v-else><dt>People</dt><dd>{{ card.people ?? 'unknown until they exist' }}</dd></div>
         <div><dt>Model calls</dt><dd>{{ card.total_calls ?? 'unknown' }}</dd></div>
         <div><dt>Estimated cost</dt><dd>{{ usd(card.usd_estimate) }}</dd></div>
       </dl>
@@ -76,3 +78,7 @@ function choose(option) {
 }
 </script>
 <style scoped src="./agent-cards.css"></style>
+<style scoped>
+.agent-approval-question { margin: 6px 0 10px; padding-left: 10px; border-left: 3px solid var(--line); font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.agent-person-seg { display: block; font-size: 11px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
+</style>
