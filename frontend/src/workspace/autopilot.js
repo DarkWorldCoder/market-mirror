@@ -36,6 +36,9 @@ export function resumePlan(id, { decision = 'resume', capUsd } = {}, request = a
 export function stopPlan(id, request = api) {
   return request(path(id, 'stop'), { method: 'POST', body: {} })
 }
+export function liftCap(id, request = api) {
+  return request(path(id, 'lift-cap'), { method: 'POST', body: {} })
+}
 export function changePlan(id, { revision, steps }, request = api) {
   return request(path(id, 'change'), { method: 'POST', body: { revision, steps } })
 }

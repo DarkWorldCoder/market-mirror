@@ -1889,6 +1889,53 @@
         ]
       }
     },
+    "/api/workspace/autopilot/plans/{plan_id}/lift-cap": {
+      "post": {
+        "summary": "Editor: lift the spending cap a stopped plan still holds because a stopped job does not end (the app asks to confirm first). What was spent under it is booked from the ledger, then the cap is disarmed",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan (caps_held 0)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
     "/api/workspace/autopilot/plans/{plan_id}/change": {
       "post": {
         "summary": "Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached",
