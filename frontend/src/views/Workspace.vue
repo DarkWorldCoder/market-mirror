@@ -148,7 +148,8 @@
         <dl class="ws-shortcut-list"><div v-for="k in shortcuts" :key="k.what"><dt><kbd v-for="x in k.keys" :key="x">{{ x }}</kbd></dt><dd>{{ k.what }}</dd></div></dl>
       </DialogContent>
     </Dialog>
-
+    <!-- One toaster for the shell: toast() from vue-sonner shows short confirmations such as Copied or Saved. -->
+    <Toaster :theme="theme" position="bottom-right" />
   </div>
 </template>
 
@@ -164,6 +165,7 @@ import { featureCatalog, featureGroups, searchFeatures, loadCustomSkills, custom
 import CustomSkillDialog from '../components/workspace/CustomSkillDialog.vue'
 import CompareRuns from '../components/workspace/CompareRuns.vue'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../components/ui/dialog'
+import { Toaster } from '../components/ui/sonner'
 import { Pin, PinOff } from 'lucide-vue-next'
 import { pins, togglePin } from '../workspace/pins'
 import { plural } from '../workspace/plural.js'
