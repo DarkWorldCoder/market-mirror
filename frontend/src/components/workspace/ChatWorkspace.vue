@@ -188,6 +188,7 @@ import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab 
 import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
+import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
@@ -844,7 +845,7 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
 }
-function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else settingsOpen.value = true }
+function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
 function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
