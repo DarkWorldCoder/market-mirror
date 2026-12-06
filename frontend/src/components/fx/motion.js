@@ -76,20 +76,86 @@ function round(n) { return Math.round(n * 100) / 100 }
 /**
  * One step of a typing loop over several phrases. State: { index, length, deleting, hold }.
  * Returns the next state; `text` is what to show. Holds for `holdSteps` ticks at the end of each phrase.
+ * `done` is true once nothing more will change: a single phrase is fully typed, or with `loop` false the last
+ * phrase is fully typed. The caller stops its timer then.
  */
-export function nextTypingState(phrases, state = { index: 0, length: 0, deleting: false, hold: 0 }, holdSteps = 12) {
+export function nextTypingState(phrases, state = { index: 0, length: 0, deleting: false, hold: 0 }, holdSteps = 12, loop = true) {
   const list = (phrases || []).filter(Boolean)
-  if (!list.length) return { index: 0, length: 0, deleting: false, hold: 0, text: '' }
+  if (!list.length) return { index: 0, length: 0, deleting: false, hold: 0, text: '', done: true }
   const index = state.index % list.length
   const phrase = list[index]
+  const lastOne = list.length === 1 || (!loop && index === list.length - 1)
   let { length, deleting, hold } = state
-  if (hold > 0) return { index, length, deleting, hold: hold - 1, text: phrase.slice(0, length) }
+  if (!deleting && lastOne && length >= phrase.length) return { index, length: phrase.length, deleting: false, hold: 0, text: phrase, done: true }
+  if (hold > 0) return { index, length, deleting, hold: hold - 1, text: phrase.slice(0, length), done: false }
   if (!deleting) {
     if (length < phrase.length) length += 1
-    else { deleting = list.length > 1; hold = holdSteps }
+    else { deleting = true; hold = holdSteps }
   } else if (length > 0) length -= 1
-  else return { index: (index + 1) % list.length, length: 0, deleting: false, hold: 0, text: '' }
-  return { index, length, deleting, hold, text: phrase.slice(0, length) }
+  else return { index: (index + 1) % list.length, length: 0, deleting: false, hold: 0, text: '', done: false }
+  return { index, length, deleting, hold, text: phrase.slice(0, length), done: !deleting && lastOne && length >= phrase.length }
+}
+
+/** Milliseconds until the next typing step; never below 16 ms (one frame), deleting runs twice as fast. */
+export function typingDelay(speed, deleting = false) {
+  const ms = Number.isFinite(speed) && speed > 0 ? speed : 55
+  return Math.max(16, deleting ? ms / 2 : ms)
+}
+
+/** A stable string for watching a phrases array, so an inline array literal does not restart the typing. */
+export function phrasesKey(phrases) {
+  return (phrases || []).map(String).join('\u0000')
+}
+
+/**
+ * Stable keys for a list that grows at the front (newest first). Objects use `itemKey` (or `id`); objects without
+ * one get a sequence number remembered in `ids` (a WeakMap). Primitives are keyed by value plus how many equal
+ * values come after them, so duplicates differ and prepending keeps the older keys.
+ */
+export function listKeys(items, itemKey = 'id', ids = new WeakMap(), counter = { n: 0 }) {
+  const seen = new Map()
+  const keys = new Array(items.length)
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]
+    if (item && typeof item === 'object') {
+      const own = item[itemKey] ?? item.id
+      if (own !== undefined && own !== null) { keys[i] = `k:${own}`; continue }
+      if (!ids.has(item)) ids.set(item, ++counter.n)
+      keys[i] = `o:${ids.get(item)}`
+    } else {
+      const base = `${typeof item}:${String(item)}`
+      const n = seen.get(base) || 0
+      seen.set(base, n + 1)
+      keys[i] = `${base}#${n}`
+    }
+  }
+  return keys
+}
+
+/** Largest positive marker value, or 1 when there is none (so shares stay finite). */
+export function markerTop(values) {
+  const positive = (values || []).map(Number).filter(v => Number.isFinite(v) && v > 0)
+  return positive.length ? Math.max(...positive) : 1
+}
+
+/**
+ * Dot radius on the map grid for a marker value. Missing values (null or undefined) draw at 30 % of the top;
+ * 0 and negatives draw at the smallest size; the share is value / top, capped at 1.
+ */
+export function markerRadius(value, top, { min = 0.9, span = 1.6, fallbackShare = 0.3 } = {}) {
+  const t = Number.isFinite(top) && top > 0 ? top : 1
+  let share
+  if (value === null || value === undefined || value === '') share = fallbackShare
+  else {
+    const v = Number(value)
+    share = Number.isFinite(v) ? clamp(v / t, 0, 1) : fallbackShare
+  }
+  return min + span * Math.sqrt(share)
+}
+
+/** The element a ShimmerButton renders: a real disabled <button> whenever it is disabled, so links cannot fire. */
+export function shimmerTag(as, disabled) {
+  return disabled ? 'button' : as || 'button'
 }
 
 /** Deterministic pseudo-random numbers so decorative layouts (meteors) render the same on every load. */

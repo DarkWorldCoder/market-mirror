@@ -1,6 +1,6 @@
 <script setup>
 import { reactiveOmit } from "@vueuse/core";
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 import { DialogDescription, useForwardProps } from "reka-ui";
 
 const props = defineProps({
@@ -18,7 +18,7 @@ const forwardedProps = useForwardProps(delegatedProps);
   <DialogDescription
     data-slot="dialog-description"
     v-bind="forwardedProps"
-    :class="cn('text-muted-foreground text-sm', props.class)"
+    :class="cn('text-muted-foreground text-body', props.class)"
   >
     <slot />
   </DialogDescription>

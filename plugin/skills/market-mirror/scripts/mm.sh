@@ -19,6 +19,7 @@
 #
 # Environment: MARKET_MIRROR_HOME (default ~/.market-mirror/engine; MIROFISH_HOME also accepted),
 #              MARKET_MIRROR_REPO (default https://github.com/DarkWorldCoder/market-mirror.git)
+#              MARKET_MIRROR_PYTHON (default $MARKET_MIRROR_HOME/backend/.venv/bin/python)
 set -euo pipefail
 
 REPO_URL="${MARKET_MIRROR_REPO:-${MIROFISH_REPO:-https://github.com/DarkWorldCoder/market-mirror.git}}"
@@ -38,7 +39,9 @@ PY
   )
   HOME_DIR="${HOME_DIR:-$HOME/.market-mirror/engine}"
 fi
-PY="$HOME_DIR/backend/.venv/bin/python"
+# MARKET_MIRROR_PYTHON lets a caller that already runs the engine (the workspace app's chat agent) pass its own
+# interpreter, so a checkout without backend/.venv still works.
+PY="${MARKET_MIRROR_PYTHON:-$HOME_DIR/backend/.venv/bin/python}"
 CLI="$HOME_DIR/backend/claude_cli/mirofish.py"
 
 say() { printf '%s\n' "$*" >&2; }

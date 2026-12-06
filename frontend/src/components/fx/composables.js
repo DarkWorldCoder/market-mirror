@@ -31,6 +31,19 @@ export function useReducedMotion() {
   return reduced
 }
 
+/** Observer options for content that must never stay hidden: any visible pixel counts, even at the very page end. */
+export const EDGE_SAFE_VIEW = Object.freeze({ rootMargin: '0px', threshold: 0 })
+
+/**
+ * What an IntersectionObserver callback means for the in-view flag: { seen } is the new value (undefined = keep),
+ * { stop } says to disconnect. Pure, so it is tested without a browser.
+ */
+export function inViewStep(entries, once) {
+  const hit = (entries || []).some(e => e.isIntersecting || e.intersectionRatio > 0)
+  if (hit) return { seen: true, stop: Boolean(once) }
+  return { seen: once ? undefined : false, stop: false }
+}
+
 /** True once the element has been seen (or immediately where IntersectionObserver is missing). */
 export function useInView(target, { once = true, rootMargin = '0px 0px -24px 0px', threshold = 0.05 } = {}) {
   const inView = ref(false)
@@ -39,9 +52,9 @@ export function useInView(target, { once = true, rootMargin = '0px 0px -24px 0px
     const el = target.value?.$el || target.value
     if (!el || typeof IntersectionObserver === 'undefined') { inView.value = true; return }
     observer = new IntersectionObserver(entries => {
-      const hit = entries.some(e => e.isIntersecting)
-      if (hit) { inView.value = true; if (once) observer?.disconnect() }
-      else if (!once) inView.value = false
+      const { seen, stop } = inViewStep(entries, once)
+      if (seen !== undefined) inView.value = seen
+      if (stop) observer?.disconnect()
     }, { rootMargin, threshold })
     observer.observe(el)
   })
