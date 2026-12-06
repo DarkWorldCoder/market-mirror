@@ -4,6 +4,7 @@
       <Plane :size="16" aria-hidden="true" />
       <b>Autopilot</b>
       <span class="ap-status" :data-status="plan.status" role="status">{{ plan.pausing ? 'Pausing after this step' : statusLabel(plan.status) }}</span>
+      <InfoHint label="About this run" :theme="theme"><span v-for="t in tips" :key="t" class="ap-tip-line">{{ t }}</span></InfoHint>
     </header>
     <p class="ap-goal">{{ plan.goal }}</p>
 
@@ -29,21 +30,18 @@
             <b>{{ s.n }}. {{ s.label }}</b>
             <span class="ap-chip">{{ s.phase }}</span>
             <span class="ap-chip" :data-cost="s.cost">{{ costLabel(s.cost) }}</span>
-            <SimulatedBadge v-if="s.simulated && s.status === 'done'" />
             <span class="ap-sr">{{ stepLabel(s.status) }}</span>
           </div>
           <p v-if="s.note" class="ap-note">{{ s.note }}</p>
-          <p v-if="s.used_fallback" class="ap-note">Second try used the approved fallback.</p>
-          <p v-if="s.added_by === 'adapt'" class="ap-note ap-adapt">Added by Autopilot from an earlier result, within your cap.</p>
         </div>
       </li>
     </ol>
 
     <div v-if="plan.status === 'paused' && plan.pause" class="ap-pause" role="alert">
-      <p>{{ plan.pause.message }}</p>
+      <p>{{ plan.pause.kind === 'team_cap' ? `Autopilot can't spend in team mode yet, so “${pausedLabel}” can only be skipped. Skip it, or stop?` : plan.pause.message }}</p>
       <label v-if="options.some((o) => o.needsCap)" class="agent-cap">New cap (US dollars)
         <input v-model="newCap" type="number" min="0.01" :max="MAX_CAP" step="0.5" inputmode="decimal" :disabled="busy" />
-        <small v-if="capProblem" class="agent-tool-error">{{ capProblem }}</small>
+        <span v-if="capProblem" class="agent-tool-error">{{ capProblem }}</span>
       </label>
       <div class="agent-options">
         <button v-for="o in options" :key="o.id" type="button" :class="{ primary: o.primary }"
@@ -77,10 +75,10 @@
 <script setup>
 import { computed, nextTick, ref, watch } from 'vue'
 import { Circle, CircleCheck, CircleSlash, CircleX, ListOrdered, LoaderCircle, Pause, Plane, Play, Square } from 'lucide-vue-next'
-import SimulatedBadge from './SimulatedBadge.vue'
+import InfoHint from '../InfoHint.vue'
 import { MAX_CAP, capError, costLabel, isEnded, meter, pauseOptions, statusLabel, stepLabel } from '../../../workspace/autopilot.js'
 
-const props = defineProps({ plan: { type: Object, required: true }, busy: Boolean })
+const props = defineProps({ plan: { type: Object, required: true }, busy: Boolean, theme: { type: String, default: 'light' } })
 const emit = defineEmits(['act'])
 const confirmStop = ref(false), yesStop = ref(null)
 const newCap = ref(props.plan.pause?.suggested_cap ?? '')
@@ -92,6 +90,19 @@ const spend = computed(() => meter(props.plan.spent_usd, props.plan.cap_usd))
 const options = computed(() => pauseOptions(props.plan.pause))
 const canChange = computed(() => props.plan.status === 'paused' || (props.plan.status === 'running' && !props.plan.steps.some((s) => s.status === 'running')))
 const capProblem = computed(() => capError(newCap.value, { above: props.plan.cap_usd }))
+const pausedLabel = computed(() => props.plan.steps.find((s) => s.id === props.plan.pause?.step)?.label || 'this step')
+// the notes behind the (i): how the cap works, fallbacks used, steps added, the team-mode reason
+const tips = computed(() => {
+  const p = props.plan
+  const out = ['Model calls stop at the cap, even in the middle of a step. A call already running finishes, so the spend can pass the cap by about one call.']
+  for (const s of p.steps) {
+    if (s.used_fallback) out.push(`Step ${s.n} used its approved fallback on the second try.`)
+    if (s.added_by === 'adapt') out.push(`Step ${s.n} was added from an earlier result, within your cap.`)
+  }
+  if (p.pause?.kind === 'team_cap') out.push(p.pause.message)
+  if (p.simulated) out.push('Results come from simulated buyers.')
+  return out
+})
 
 function choose(o) {
   if (o.id === 'stop') { confirmStop.value = true; return }

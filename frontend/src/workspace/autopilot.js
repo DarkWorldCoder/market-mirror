@@ -157,6 +157,13 @@ export function stepCost(step) {
   return `~${est.calls ?? '?'} model calls, about ${money(est.usd)}`
 }
 
+/** A step's one visible line on the plan card: its cost, people and reason, and a marker when it carries an
+ * approved fallback (the fallback itself is in the card's (i)). */
+export function stepLine(step) {
+  return [step.cost === 'spend' ? stepCost(step) : '', step.people ? `${step.people} people` : '',
+    step.fallback ? 'Has a fallback' : '', step.why].filter(Boolean).join(' · ')
+}
+
 /** The plan's missing inputs as a card for MissingInputsCard. */
 export function inputCard(plan) {
   const fields = (plan?.inputs || []).filter((f) => !f.filled).map(({ filled, ...f }) => f)

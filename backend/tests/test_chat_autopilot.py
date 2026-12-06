@@ -5,6 +5,7 @@ spend cap armed at what is left), an out-of-plan step pausing, retry then pause,
 jobs, resuming after a restart without spending twice, and workspace isolation (service and API).
 """
 import copy
+import json
 import math
 import os
 import secrets
@@ -40,15 +41,20 @@ class APExecutor(FakeExecutor):
         self.bg = jobs if jobs is not None else {}
         self.cancelled = []
         self.caps_seen = []
+        self.owners = []
 
-    def call(self, name, args, *, answers=None, allowed_urls=None, approval=None):
+    def call(self, name, args, *, answers=None, allowed_urls=None, approval=None, owner=None):
+        self.owners.append((name, copy.deepcopy(owner)))
         self.caps_seen.append((name, copy.deepcopy(spend_cap.status())))
         if name in self.job_tools:
             self.attempts.append((name, copy.deepcopy(args), answers))
             self.calls.append((name, copy.deepcopy(args), answers or approval))
             jid = secrets.token_hex(5)
             value = self.results.get(name, {"stage": "done", "tool": name})
-            self.bg[jid] = {"status": "running", "result": value}
+            cfg_name = ((args or {}).get("config") or {}).get("name") or "x"
+            self.bg[jid] = {"status": "running", "result": value, "label": name.replace("_", "-"),
+                            "args": ["cli", name.replace("_", "-"), f"/fake/home/scenarios/{cfg_name}/market_test.json"],
+                            "owner": copy.deepcopy(owner), "pid": 4242}
             return {"job_id": jid, "label": name, "status": "running", "result_path": f"/fake/{jid}.out"}
         return super().call(name, args, answers=answers, allowed_urls=allowed_urls, approval=approval)
 
@@ -64,10 +70,19 @@ class APExecutor(FakeExecutor):
     def job_pid(self, job_id):
         return None
 
+    def find_jobs(self, since, until):
+        """The job files: every background job this fake started (started inside the window asked for)."""
+        return [{"id": jid, "label": j["label"], "args": j["args"], "started": since, "status": j["status"],
+                 "owner": j.get("owner"), "pid": j.get("pid")} for jid, j in self.bg.items()]
+
+    def job_alive(self, job_id, pid=None):
+        j = self.bg.get(job_id)
+        return bool(j.get("alive", j["status"] == "running")) if j else False
+
     def cancel_job(self, job_id, pid=None):
         self.cancelled.append(job_id)
-        if job_id in self.bg:
-            self.bg[job_id]["status"] = "cancelled"
+        if job_id in self.bg and not self.bg[job_id].get("unkillable"):
+            self.bg[job_id].update(status="cancelled", alive=False)
         return True
 
     def simulation_people(self, simulation_id):
@@ -80,6 +95,10 @@ class InlineScheduler:
     def __init__(self):
         self.svc = None
         self.jobs, self.queue, self.cancelled, self.workspaces = {}, [], [], []
+        self.details = {}
+
+    def detail(self, job_id):
+        return self.details.get(job_id, {"started_at": 1.0, "message": "failed"})
 
     def submit(self, plan_id, workspace):
         jid = f"job{len(self.jobs) + 1}"
@@ -928,6 +947,7 @@ def test_review_9_a_held_stretch_pauses_instead_of_running_again():
     plan = svc.get(pid)
     assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "restart" and plan["held_job"] == "job1"
     assert ex.calls == [] and sched.cancelled == [] and plan["spent_usd"] == pytest.approx(0.10)
+    assert "server restart or a connection error" in plan["pause"]["message"]
     svc.tick()
     sched.drain()
     assert ex.calls == []                                            # nothing runs until the user says so
@@ -948,3 +968,236 @@ def test_review_10_a_plan_stops_when_its_approver_leaves_the_workspace():
     plan = svc.get(plan["id"])
     assert plan["status"] == A.STOPPED and ex.calls == []
     assert any("no longer an editor" in c for c in plan["summary"]["could_not"])
+
+
+# ---------------------------------------------------------------------------------------------- review round 2 (PR #960)
+
+def test_review2_1_queue_admission_never_refuses_a_stretch_and_only_started_failures_count():
+    from app import jobs
+    cap = spend_cap.arm(0.01, label="another workspace's market test")["cap_id"]
+    spend_cap.mark_reached(cap)                                      # a cap reached elsewhere on the server
+    assert jobs._admit({"kind": "autopilot", "spends": True, "estimate_usd": None}, []) is None
+    assert jobs._admit({"kind": "survey", "spends": True, "estimate_usd": None}, []).startswith("fail:")
+    spend_cap.disarm(cap)
+
+    steps = [{"tool": "doctor", "phase": "setup", "args": {}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps)
+    for _ in range(3):                                               # failed before it started: never counted
+        job = svc.get(pid)["job"]
+        sched.jobs[job] = "failed"
+        sched.details[job] = {"started_at": None, "message": "failed before it started"}
+        sched.queue.clear()
+        svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.RUNNING and int(plan.get("job_failures") or 0) == 0
+    svc.mutate(pid, lambda p: p.update(job_failures=1))
+    sched.drain()                                                    # a stretch that finishes a step resets it
+    assert svc.get(pid)["status"] == A.DONE and svc.get(pid)["job_failures"] == 0
+
+
+def test_review2_2_a_job_started_just_before_a_crash_is_reattached_not_run_twice():
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_crash", "requirement": "Which ad?", "auto_personas": 10}}},
+             {"tool": "results", "phase": "review", "args": {"run": "@s1.run"}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.queue.clear()
+    action = svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    assert svc.get(pid)["steps"][0]["starting"]["out_dirs"]          # the marker is saved before the call
+    ex.call("market_test", action["args"], answers={"approve_spend": {}}, owner=action["owner"])   # then the process dies
+    sched.jobs["job1"] = "needs_approval"
+    svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.RUNNING and plan["steps"][0]["job"] and sched.cancelled == ["job1"]
+    for job in ex.bg.values():
+        job.update(status="done", result={"stage": "done", "run": "ap_crash"})
+    svc.tick()
+    sched.drain()
+    assert svc.get(pid)["status"] == A.DONE and spend_steps(ex) == ["market_test"]   # one market test, not two
+
+
+def test_review2_2_an_orphaned_market_test_cap_is_read_and_lifted_before_a_rerun():
+    from app.services.chat_agent.bridge import engine_home
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_orphan", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.queue.clear()
+    svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_orphan"))
+    spend_cap.charge_tokens("claude-haiku-4-5", 250_000, 0)          # $0.25 under the market test's own cap
+    sched.jobs["job1"] = "failed"
+    svc.mutate(pid, lambda p: p.update(job="lost"))
+    svc.tick()
+    sched.drain()
+    assert spend_cap.status() is None                                # lifted, so the re-run was not refused
+    plan = svc.get(pid)
+    assert plan["steps"][0]["spent_usd"] >= 0.25 - 1e-9 and plan["status"] == A.DONE
+
+
+def _member(workspace, user, role):
+    from app.db import now_ms
+    with get_db().transaction() as conn:
+        conn.execute("INSERT INTO memberships (workspace_id, user_id, role, created_at) VALUES (?, ?, ?, ?)",
+                     (workspace, user, role, now_ms()))
+
+
+def test_review2_3_the_approver_not_the_creator_decides_whether_a_plan_keeps_running():
+    other, creator = _other_workspace()
+    with get_db().transaction() as conn:
+        approver = repo.create_user(conn, f"ap-{secrets.token_hex(3)}@example.test", "Approver", "$argon2id$fake")["id"]
+    _member(other, approver, "editor")
+    svc, ex, sched = make(TEST_STEPS)
+    plan = svc.create({"session_id": SESSION, "goal": "Test"}, workspace=other, user=creator)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=other, user=approver)
+    with get_db().transaction() as conn:
+        conn.execute("DELETE FROM memberships WHERE user_id=?", (creator,))   # the creator leaves
+    sched.drain()
+    assert svc.get(plan["id"])["status"] == A.DONE                   # the approver is still an editor
+
+    svc, ex, sched = make(TEST_STEPS)
+    plan = svc.create({"session_id": SESSION, "goal": "Test"}, workspace=other, user=approver)
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]}, workspace=other, user=approver)
+    with get_db().transaction() as conn:
+        conn.execute("UPDATE memberships SET role='viewer' WHERE user_id=?", (approver,))   # demoted
+    sched.drain()
+    assert svc.get(plan["id"])["status"] == A.STOPPED and ex.calls == []
+
+
+def test_review2_4_team_mode_pauses_market_tests_too_and_says_so_on_the_card(monkeypatch):
+    monkeypatch.setattr(A, "_team_mode", lambda: True)
+    svc, ex, sched = make(TEST_STEPS)
+    plan = create(svc)
+    assert any("team mode" in n for n in A.view(plan)["notes"])
+    approve(svc, plan["id"], {"cap_usd": plan["default_cap"]})
+    sched.drain()
+    plan = svc.get(plan["id"])
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "team_cap" and plan["pause"]["step"] == "s2"
+    assert [n for n, _, _ in ex.calls] == ["doctor"] and spend_cap.status() is None
+
+
+def test_review2_5_a_fallback_is_kept_only_if_the_card_can_show_all_of_it():
+    steps = [{"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "x" * 400}},
+             {"tool": "results", "phase": "review", "args": {"run": "fitloop_v2"}, "fallback": {"run": "fitloop_v1"}}]
+    svc, ex, sched = make(steps)
+    plan = create(svc)
+    view = A.view(plan)
+    assert plan["steps"][0]["fallback"] is None and any("longer than the plan card" in n for n in plan["notes"])
+    assert view["steps"][1]["fallback"] == '{"run": "fitloop_v1"}'
+
+
+def test_review2_6_a_held_stretch_does_not_claim_a_restart_when_it_was_an_error():
+    steps = [{"tool": "doctor", "phase": "setup", "args": {}}]
+    svc, ex, sched = make(steps)
+    pid = _running(svc, sched, steps)
+    sched.queue.clear()
+    sched.jobs[svc.get(pid)["job"]] = "needs_approval"               # e.g. a ConnectionError after model calls
+    svc.tick()
+    message = svc.get(pid)["pause"]["message"]
+    assert "The server restarted" not in message and "server restart or a connection error" in message
+
+
+# ---------------------------------------------------------------------------------------------- review round 3 (PR #960)
+
+def test_review3_1_a_job_is_reattached_only_by_its_exact_owner():
+    steps = [{"tool": "cli", "phase": "test", "args": {"args": ["survey", "--simulation", SIM]}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"cli"}))
+    pid = _running(svc, sched, steps, cap=2.0)
+    sched.queue.clear()
+    action = svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    assert action["owner"] == {"plan": pid, "step": "s1", "workspace": WS, "attempt": "1"}
+    # another plan's (or workspace's) cli job started at the same moment is never taken
+    for other in ({**action["owner"], "plan": "apl_" + "0" * 20}, {**action["owner"], "workspace": "ws_other"},
+                  {**action["owner"], "attempt": "2"}, None):
+        ex.call("cli", action["args"], owner=other)
+    sched.jobs["job1"] = "needs_approval"
+    svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "restart" and not plan["steps"][0].get("job")
+    assert ex.cancelled == []                                        # nobody else's job was touched
+
+
+def test_review3_1_the_mcp_job_metadata_records_the_owner_and_the_worker_its_pid(tmp_path, monkeypatch):
+    import subprocess
+    import sys as _sys
+    import time as _time
+    from app.services.chat_agent.bridge import Executor, MCP_PATH
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ex = Executor()
+    m = ex.m
+
+    class Proc:
+        pid = 999999
+
+        def poll(self):
+            return 0
+    started = {}
+    t0 = _time.time()
+    owner = {"plan": "apl_" + "1" * 20, "step": "s2", "workspace": WS, "attempt": "1"}
+    with monkeypatch.context() as mp:                                # no real worker for this part
+        mp.setattr(m.subprocess, "Popen", lambda *a, **k: Proc())
+        mp.setattr(m, "call", lambda name, args, ctx: started.setdefault("job", m.job(["cli", "survey"], "survey")))
+        ex.call("doctor", {}, owner=owner)
+    assert m.JOB_OWNER.get() is None                                 # set only for that call
+    found = ex.find_jobs(t0 - 1, t0 + 60)
+    assert [j["owner"] for j in found] == [owner] and found[0]["id"] == started["job"]["job_id"]
+
+    # the worker writes its own pid into the metadata as it starts
+    meta = tmp_path / "meta.json"
+    meta.write_text('{"id": "abcdef0123", "started": 1, "status": "running"}')
+    mm = tmp_path / "mm.sh"
+    mm.write_text("exit 0\n")
+    worker = os.path.join(os.path.dirname(MCP_PATH), "job_worker.py")
+    subprocess.run([_sys.executable, worker, str(mm), str(meta), str(tmp_path / "out"), str(tmp_path / "log")],
+                   check=True, timeout=30)
+    data = json.loads(meta.read_text())
+    assert isinstance(data["pid"], int) and data["status"] == "done"
+
+
+def test_review3_2_a_stopped_jobs_cap_stays_until_its_worker_is_gone_then_books_the_ledger():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    step = svc.get(pid)["steps"][0]
+    job = ex.bg[step["job"]["id"]]
+    assert step["job"]["pid"] is None or isinstance(step["job"]["pid"], int)
+    job["unkillable"] = True                                         # the signal does not stop it (yet)
+    spend_cap.charge_tokens("claude-haiku-4-5", 400_000, 0)          # $0.40 spent under the step's cap
+    svc.stop(pid, workspace=WS)
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    st = spend_cap.status()
+    assert st and st["reached"] is True                              # still armed and reached: no new model call
+    job["alive"] = False                                             # the worker is gone
+    svc.tick()
+    plan = svc.get(pid)
+    assert spend_cap.status() is None
+    assert plan["steps"][0]["spent_usd"] == pytest.approx(0.40) and plan["spent_usd"] == pytest.approx(0.40)
+
+
+def test_review3_2_a_dead_worker_fails_its_step_at_once_and_a_live_one_past_the_limit_keeps_its_cap():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["alive"] = False                                      # job file still says running, worker is dead
+    svc.tick()
+    step = svc.get(pid)["steps"][0]
+    assert step["status"] == A.WAITING and "worker stopped" in step["error"]
+
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["unkillable"] = True
+    svc.clock.t += A.JOB_TIMEOUT_S + 1
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status()["reached"] is True
+    ex.bg[jid]["alive"] = False
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.WAITING and spend_cap.status() is None

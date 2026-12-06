@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import contextvars
 import hmac
 import itertools
 import math
@@ -39,6 +40,9 @@ PROTOCOL = "2025-03-26"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 STATELESS_PROTOCOLS = {"2026-07-28"}          # per-request _meta, server/discover, no initialize
 JOBS: Dict[str, Dict[str, Any]] = {}
+# Who started a job, written into its metadata (the in-app chat's Autopilot sets it: plan, step, workspace,
+# attempt), so a caller can find its own job again after a restart and never another caller's.
+JOB_OWNER: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("mm_job_owner", default=None)
 LIVE: Dict[str, Any] = {}
 
 
@@ -87,9 +91,13 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
     out_path = os.path.join(logdir, f"{jid}.out")
     meta_path = os.path.join(logdir, f"{jid}.json")
     started = time.time()
+    meta = {"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
+            "started": started, "status": "running"}
+    owner = JOB_OWNER.get()
+    if isinstance(owner, dict):
+        meta["owner"] = {k: str(v)[:120] for k, v in owner.items()}
     with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump({"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
-                   "started": started, "status": "running"}, f)
+        json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
