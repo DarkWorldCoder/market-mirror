@@ -19,6 +19,7 @@ test('team notes are marked in the export', () => {
 
 test('speaker labels escape Markdown punctuation', () => {
   assert.equal(escapeMarkdownLabel('sam@example.com [team]*'), 'sam@example\\.com \\[team\\]\\*')
+  assert.equal(escapeMarkdownLabel('sam&team@example.com'), 'sam\\&team@example\\.com')
 })
 
 test('exportChat prefers the signed-in account id and falls back to the hosted account id', () => {

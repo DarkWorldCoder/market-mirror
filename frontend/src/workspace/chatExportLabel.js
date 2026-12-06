@@ -7,5 +7,5 @@ export function chatExportLabel(m, accountId) {
 }
 
 export function escapeMarkdownLabel(label) {
-  return String(label).replace(/([\\`*_{}\[\]()#+\-.!|>~])/g, '\\$1')
+  return String(label).replace(/([\\`*_{}\[\]()#+\-.!|&>~])/g, '\\$1')
 }
