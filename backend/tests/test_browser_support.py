@@ -24,7 +24,7 @@ NOT_READY = {"ready": False, "package": False, "chromium": False, "sandbox": Non
 def _fresh(monkeypatch):
     support.forget_status()
     monkeypatch.delenv("MM_ALLOW_BROWSER_INSTALL", raising=False)
-    monkeypatch.setattr(support.shutil, "which", lambda name: f"/fake/bin/{name}")
+    monkeypatch.setattr(support.shutil, "which", lambda name: None if name == "google-chrome" else f"/fake/bin/{name}")
     jobs.stop_runner(timeout=5)
     yield
     jobs.stop_runner(timeout=5)
@@ -238,6 +238,10 @@ def test_failed_step_stops_and_reports_plainly(client, monkeypatch):
     assert done["state"] == "failed" and len(seen) == 1
     assert done["error"].startswith("Installing the browser add-on failed (exit code 2)")
     assert "error: Failed to download playwright" in done["lines"]
+    later = client.get("/api/workspace/browser/support", headers=H).json["data"]   # a reloaded page still says why
+    assert later["install_job"]["job_id"] == job_id and later["install_job"]["state"] == "failed"
+    monkeypatch.setattr(support, "status", lambda refresh=False: {**NOT_READY, "ready": True})
+    assert client.get("/api/workspace/browser/support", headers=H).json["data"]["install_job"] is None
 
 
 def test_cancel_stops_the_running_step(client, monkeypatch, fake_runner):
@@ -250,6 +254,26 @@ def test_cancel_stops_the_running_step(client, monkeypatch, fake_runner):
     assert wait_for(client, job_id)["state"] == "cancelled"
     assert support._install_lock.acquire(blocking=False)
     support._install_lock.release()
+
+
+def test_installed_google_chrome_skips_the_chromium_download(client, monkeypatch, fake_runner):
+    calls, _ = fake_runner
+    monkeypatch.setattr(support.shutil, "which", lambda name: f"/fake/bin/{name}")
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY) if not refresh else
+                        {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]})
+    job_id = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True}).json["data"]["job_id"]
+    done = wait_for(client, job_id)
+    assert done["state"] == "succeeded" and done["steps"] == 1
+    assert [c["argv"][1] for c in calls] == ["sync"]
+    assert any("Google Chrome is installed" in line for line in done["lines"])
+
+
+def test_download_estimate_counts_only_what_is_missing(monkeypatch):
+    monkeypatch.setattr(support, "package_present", lambda: False)
+    monkeypatch.setattr(support, "chromium_present", lambda: True)    # an old build on disk: not trusted yet
+    assert support.status(refresh=True)["download_mb"] == support.PACKAGE_MB + support.CHROMIUM_MB
+    monkeypatch.setattr(support.shutil, "which", lambda name: f"/fake/bin/{name}")
+    assert support.status(refresh=True)["download_mb"] == support.PACKAGE_MB
 
 
 def test_no_uv_fails_with_a_way_forward(monkeypatch):

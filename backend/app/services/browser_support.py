@@ -33,10 +33,10 @@ JOB_KIND = "browser_install"
 LANE = "browser_install"
 STATUS_TTL_S = 30.0
 PROBE_TTL_S = 600.0
-STEP_TIMEOUT_S = 15 * 60
+STEP_TIMEOUT_S = 45 * 60          # slow links: Chromium is about 170 MB and uv prints nothing while it downloads
 MAX_LINES = 200
 PACKAGE_MB = 45
-CHROMIUM_MB = 260
+CHROMIUM_MB = 300      # Chrome for Testing (about 190 MB) and the headless shell Playwright downloads with it
 
 SYNC_ARGV = ("sync", "--extra", "browser", "--inexact")
 CHROMIUM_ARGV = ("run", "--no-sync", "python", "-m", "playwright", "install", "chromium")
@@ -161,7 +161,8 @@ def status(refresh: bool = False) -> Dict[str, Any]:
             "problem": problem or "",
             "reason": REASONS[problem or "ready"],
             "command": MANUAL_COMMAND,
-            "download_mb": (0 if package else PACKAGE_MB) + (0 if chromium else CHROMIUM_MB),
+            # without the package the Chromium build on disk may not match the version it needs, so count it
+            "download_mb": (0 if package else PACKAGE_MB) + (0 if system_chrome() or (package and chromium) else CHROMIUM_MB),
             "checked_at": time.time(),
         }
         _status_cache.update(at=time.monotonic(), value=value)
@@ -189,12 +190,20 @@ def install_env() -> Dict[str, str]:
     return env
 
 
+def system_chrome() -> bool:
+    """observe() drives an installed Google Chrome when there is one, so no Chromium download is needed."""
+    return bool(shutil.which("google-chrome"))
+
+
 def steps() -> List[Dict[str, Any]]:
     uv = shutil.which("uv")
     if not uv:
         raise RuntimeError("uv was not found on this server. Install uv (https://docs.astral.sh/uv/) or run the "
                            "command below yourself.")
-    return [{"label": "Installing the browser add-on", "argv": [uv, *SYNC_ARGV], "share": (2, 40)},
+    sync = {"label": "Installing the browser add-on", "argv": [uv, *SYNC_ARGV]}
+    if system_chrome():
+        return [{**sync, "share": (2, 95)}]
+    return [{**sync, "share": (2, 40)},
             {"label": "Downloading Chromium", "argv": [uv, *CHROMIUM_ARGV], "share": (40, 95)}]
 
 
@@ -247,7 +256,7 @@ def _install(task_id: str) -> Dict[str, Any]:
     from ..models.task import TaskManager, TaskStatus
     tm = TaskManager()
     log: List[str] = []
-    state = {"step": 0, "label": "", "progress": 1}
+    state = {"step": 0, "steps": 2, "label": "", "progress": 1}
     last_write = [0.0]
 
     def write(force: bool = False):
@@ -256,7 +265,7 @@ def _install(task_id: str) -> Dict[str, Any]:
             return
         last_write[0] = now
         tm.update_task(task_id, status=TaskStatus.PROCESSING, progress=state["progress"], message=state["label"],
-                       progress_detail={"step": state["step"], "steps": 2, "label": state["label"],
+                       progress_detail={"step": state["step"], "steps": state["steps"], "label": state["label"],
                                         "lines": log[-MAX_LINES:]})
 
     def stop_requested() -> bool:
@@ -268,6 +277,9 @@ def _install(task_id: str) -> Dict[str, Any]:
     try:
         plan = steps()
         env = install_env()
+        state["steps"] = len(plan)
+        if len(plan) == 1:
+            log.append("Google Chrome is installed on this server, so browser preview uses it and no Chromium download is needed.")
         for index, step in enumerate(plan, start=1):
             low, high = step["share"]
             state.update(step=index, label=step["label"], progress=low)
@@ -279,7 +291,7 @@ def _install(task_id: str) -> Dict[str, Any]:
                 if not text:
                     return
                 log.append(text)
-                match = _PERCENT.search(text) if index == 2 else None
+                match = _PERCENT.search(text) if "playwright" in step["argv"] else None
                 if match:
                     state["progress"] = max(state["progress"], low + (high - low) * min(100, int(match.group(1))) // 100)
                 write()
@@ -290,7 +302,9 @@ def _install(task_id: str) -> Dict[str, Any]:
                 raise job_context.JobCancelled("cancelled") from None
             if code != 0:
                 write(force=True)
-                raise RuntimeError(f"{step['label']} failed (exit code {code}). The last lines are shown above.")
+                if code < 0:
+                    raise RuntimeError(f"{step['label']} was stopped before it finished. Try the install again.")
+                raise RuntimeError(f"{step['label']} failed (exit code {code}). The install output has the details.")
             state["progress"] = high
             write(force=True)
         forget_status()
@@ -309,6 +323,17 @@ def _install(task_id: str) -> Dict[str, Any]:
 
 def _gate(running: Dict[str, Dict[str, int]]) -> bool:
     return running.get("lane", {}).get(LANE, 0) < 1
+
+
+def recent_failure(within_s: float = 3600.0) -> Optional[Dict[str, Any]]:
+    """The newest install when it ended without success in the last hour, so a reloaded page can say why."""
+    from .. import jobs
+    from ..jobs.store import CANCELLED, FAILED, NEEDS_APPROVAL
+    latest = next(iter(jobs.store().list(kind=JOB_KIND, limit=1)), None)
+    if latest and latest["status"] in (FAILED, CANCELLED, NEEDS_APPROVAL) and \
+            time.time() - float(latest.get("updated_at") or 0) < within_s:
+        return latest
+    return None
 
 
 def active_job() -> Optional[Dict[str, Any]]:

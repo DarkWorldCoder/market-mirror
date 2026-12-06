@@ -89,7 +89,7 @@ def support_status():
     data = support.status(refresh=request.args.get("refresh") == "1")
     allowed, reason = install_permission()
     data["install"] = {"allowed": allowed, "reason": reason}
-    job = support.active_job()
+    job = support.active_job() or (None if data["ready"] else support.recent_failure())
     data["install_job"] = support.install_progress(job["job_id"]) if job else None
     return jsonify(success=True, data=data)
 
