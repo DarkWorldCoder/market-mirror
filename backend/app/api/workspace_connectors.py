@@ -17,7 +17,7 @@ _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 @workspace_connectors_bp.before_request
 def protect():
-    if request.path == oauth.CALLBACK_PATH:
+    if request.path.startswith(oauth.CALLBACK_PATH + "/"):
         # The provider's redirect is a top-level navigation and cannot carry the setup token. It is accepted only on
         # this computer, and only with a live single-use state plus the HttpOnly cookie set when sign-in started.
         if not _loopback():
@@ -47,7 +47,8 @@ def missing(error):
 
 
 def _redirect_uri():
-    """The loopback callback on the origin the app is open on (the spec allows http only for localhost)."""
+    """The callback base on the origin the app is open on (the spec allows http only for localhost). Each sign-in
+    service gets its own path under it: `<base>/<issuer key>`."""
     parts = urlsplit(request.host_url)
     host = (parts.hostname or "").lower()
     if parts.scheme != "https" and host not in _LOOPBACK_HOSTS and not host.endswith(".localhost"):
@@ -96,7 +97,8 @@ def oauth_start(connector_id):
         raise oauth.OAuthError("Open MarketMirror on localhost or over https to sign in.", "redirect_unavailable")
     row = service._get(connector_id)
     started = oauth.start(connector_id, dict(row), redirect_uri)
-    response = jsonify(success=True, data={"authorization_url": started["authorization_url"], "provider": started["provider"], "redirect_uri": redirect_uri})
+    response = jsonify(success=True, data={"authorization_url": started["authorization_url"], "provider": started["provider"],
+                                           "issuer_host": started["issuer_host"], "redirect_uri": started["redirect_uri"]})
     response.set_cookie(oauth.cookie_name(started["state"]), started["binding"], max_age=oauth.FLOW_TTL, httponly=True, samesite="Lax",
                         secure=request.is_secure, path=oauth.CALLBACK_PATH)
     return response
@@ -116,12 +118,19 @@ main{{max-width:360px;padding:24px;text-align:center}}h1{{font-size:18px;margin:
 try{{if(window.opener)window.opener.postMessage(m,window.location.origin)}}catch(e){{}}setTimeout(function(){{window.close()}},{delay})}})();</script></body></html>"""
 
 
+def _script_json(value):
+    """JSON that is safe inside an inline <script>: <, > and & never appear literally (so no </script> or <!--)."""
+    return json.dumps(value).replace("&", "\\u0026").replace("<", "\\u003c").replace(">", "\\u003e")
+
+
 def _page(connector_id, ok, text):
+    """`text` is one of this app's own sentences; names from the provider or server (accounts, services) stay out,
+    and the dialog reads those from the API instead."""
     nonce = secrets.token_urlsafe(16)
-    message = json.dumps({"type": "mm-oauth", "connector": connector_id, "status": "connected" if ok else "failed", "message": text})
+    message = _script_json({"type": "mm-oauth", "connector": connector_id, "status": "connected" if ok else "failed", "message": text})
     title = "Signed in" if ok else "Sign-in did not finish"
     body = "You can close this window. MarketMirror has your sign-in." if ok else html.escape(text) + " You can close this window."
-    page = _PAGE.format(title=title, body=body, nonce=nonce, message=message.replace("</", "<\\/"), delay=400 if ok else 4000)
+    page = _PAGE.format(title=title, body=body, nonce=nonce, message=message, delay=400 if ok else 4000)
     response = Response(page, status=200 if ok else 400, mimetype="text/html")
     response.headers["Content-Security-Policy"] = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
                                                    "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -129,22 +138,21 @@ def _page(connector_id, ok, text):
     return response
 
 
-@workspace_connectors_bp.get(oauth.CALLBACK_PATH)
-def oauth_callback():
+@workspace_connectors_bp.get(oauth.CALLBACK_PATH + "/<issuer_key>")
+def oauth_callback(issuer_key):
     state = request.args.get("state")
     binding = request.cookies.get(oauth.cookie_name(state)) if isinstance(state, str) and state else None
     connector_id = None
     try:
-        connector_id = oauth.finish(state, request.args.get("code"), request.args.get("error"), binding, request.args.get("iss"))
+        connector_id = oauth.finish(state, request.args.get("code"), request.args.get("error"), binding, request.args.get("iss"), issuer_key)
         result = service.discover(connector_id, _redirect_uri())
         ok = result.get("status") == "connected"
-        account = (result.get("auth") or {}).get("account")
-        text = (f"Signed in as {account}." if account else "Signed in.") if ok else (result.get("error") or "Signed in, but the server did not answer.")
-        response = _page(connector_id, ok, text)
+        response = _page(connector_id, ok, "Signed in." if ok else "Signed in, but the server did not answer. Test it from MarketMirror.")
     except (oauth.OAuthError, service.ConnectorError, LookupError) as exc:
         # Log the reason code only: never the code, state, cookie or a token.
         logger.info("MCP sign-in did not finish: %s", getattr(exc, "code", type(exc).__name__))
-        response = _page(connector_id, False, str(exc))
+        text = str(exc) if isinstance(exc, oauth.OAuthError) else "Sign-in did not finish. Start sign-in again."
+        response = _page(connector_id, False, text)
     if isinstance(state, str) and state:
         response.delete_cookie(oauth.cookie_name(state), path=oauth.CALLBACK_PATH)
     return response

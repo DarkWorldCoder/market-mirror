@@ -3,7 +3,8 @@
 Flow: an unauthenticated MCP request gets 401 -> WWW-Authenticate `resource_metadata` (or the RFC 9728 well-known
 fallbacks) -> protected resource metadata -> authorization server metadata (RFC 8414, then OpenID discovery) ->
 dynamic client registration (RFC 7591) when offered, otherwise a client ID the user pasted -> authorization code with
-PKCE S256, `state` and the RFC 8707 `resource` parameter -> loopback callback on this backend -> token exchange.
+PKCE S256, `state` and the RFC 8707 `resource` parameter -> a loopback callback on this backend whose path names
+the issuer (`callback/<issuer key>`), so a code can only come back to the flow for that issuer -> token exchange.
 Tokens are refreshed shortly before they expire and once on a 401; disconnecting revokes them (RFC 7009) where the
 server has a revocation endpoint and then deletes them.
 
@@ -106,14 +107,30 @@ def _get_json(url):
     return status, data
 
 
-def _provider_name(prm, issuer):
-    name = prm.get("resource_name") if isinstance(prm.get("resource_name"), str) else ""
-    if name.strip():
-        return name.strip()[:60]
-    host = (urlsplit(issuer).hostname or "").lower()
-    labels = [part for part in host.split(".") if part not in ("www", "auth", "login", "oauth", "accounts", "id", "sso", "mcp", "api")]
-    core = labels[-2] if len(labels) >= 2 else (labels[0] if labels else host)
-    return core.capitalize() if core else "the provider"
+# Display names for sign-in services, by the issuer's registrable domain. Anything else shows its own domain. The
+# server's own words (resource_name, client names) are never used, so a server cannot label a look-alike page "Google".
+KNOWN_ISSUERS = {"facebook.com": "Facebook", "meta.com": "Meta", "google.com": "Google", "hubspot.com": "HubSpot",
+                 "klaviyo.com": "Klaviyo", "posthog.com": "PostHog", "stripe.com": "Stripe", "notion.com": "Notion",
+                 "notion.so": "Notion", "linear.app": "Linear"}
+
+
+def issuer_host(issuer):
+    return (urlsplit(issuer or "").hostname or "").lower()
+
+
+def provider_name(issuer):
+    """The button's name for a verified issuer: a fixed name for known domains, else the issuer's own domain."""
+    host = issuer_host(issuer)
+    for domain, name in KNOWN_ISSUERS.items():
+        if host == domain or host.endswith("." + domain):
+            return name
+    labels = host.split(".")
+    return ".".join(labels[-2:]) if len(labels) >= 2 else (host or "the provider")
+
+
+def issuer_key(issuer):
+    """The callback path segment for an issuer (RFC 9207 section 4 mix-up defence by distinct redirect URIs)."""
+    return hashlib.sha256((issuer or "").encode("utf-8")).hexdigest()[:16]
 
 
 # ---------------------------------------------------------------- discovery
@@ -161,7 +178,9 @@ def discover(server_url, challenge=None):
         "revocation_endpoint": metadata.get("revocation_endpoint"),
         "token_auth_methods": metadata.get("token_auth_methods") or ["client_secret_basic"],
         "scope": (scope or "")[:2000],
-        "provider": _provider_name(prm, metadata["issuer"]),
+        "iss_required": metadata.get("iss_supported") is True,
+        "provider": provider_name(metadata["issuer"]),
+        "issuer_host": issuer_host(metadata["issuer"]),
     }
 
 
@@ -191,6 +210,8 @@ def authorization_server_metadata(issuer):
         for key in ("registration_endpoint", "revocation_endpoint"):
             if data.get(key):
                 out[key] = _https(data[key], key.replace("_", " "))
+        # RFC 9207: when the server says it sends `iss` in the authorization response, a response without it is refused.
+        out["iss_supported"] = data.get("authorization_response_iss_parameter_supported") is True
         if isinstance(data.get("token_endpoint_auth_methods_supported"), list):
             out["token_auth_methods"] = [m for m in data["token_endpoint_auth_methods_supported"] if isinstance(m, str)][:10]
         return out
@@ -241,9 +262,15 @@ def cookie_name(state):
     return COOKIE_PREFIX + hashlib.sha256(state.encode("utf-8")).hexdigest()[:16]
 
 
-def start(connector_id, row, redirect_uri):
+def redirect_for(base, issuer):
+    """This app's callback for one issuer: `<origin>/api/workspace/connectors/oauth/callback/<issuer key>`."""
+    return f"{base.rstrip('/')}/{issuer_key(issuer)}"
+
+
+def start(connector_id, row, redirect_base):
     """Begin sign-in for a saved connector. Returns the authorization URL, the state and a browser-binding nonce the
-    caller sets as an HttpOnly cookie; the callback requires both."""
+    caller sets as an HttpOnly cookie; the callback requires both. `redirect_base` is the callback path on this app's
+    origin; the issuer's key is appended so each sign-in service has its own redirect URI."""
     svc = _svc()
     challenge = {}
     try:
@@ -254,9 +281,15 @@ def start(connector_id, row, redirect_uri):
             raise OAuthError(str(exc), "access_denied") from exc
         challenge = exc.challenge or {}
     info = discover(row["url"], challenge)
+    redirect_uri = redirect_for(redirect_base, info["issuer"])
     oauth = dict(row.get("oauth") or {})
     if oauth.get("client_source") == "manual" and oauth.get("client_id"):
-        client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source")}
+        # A pasted client (and its secret) belongs to the sign-in service it was first used with. If the MCP server
+        # later names another one, the secret would go to that service's token endpoint, so stop instead.
+        if oauth.get("client_issuer") and oauth["client_issuer"] != info["issuer"]:
+            raise OAuthError("This server now sends sign-in to a different service than the one your client ID was used with. "
+                             "Check the server, or paste the client ID again to trust the new service.", "client_issuer_changed")
+        client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source", "client_issuer")}
     elif (oauth.get("client_source") == "dynamic" and oauth.get("client_id") and oauth.get("client_issuer") == info["issuer"]
           and oauth.get("client_redirect_uri") == redirect_uri):
         client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source", "client_issuer", "client_redirect_uri")}
@@ -282,24 +315,37 @@ def start(connector_id, row, redirect_uri):
         _FLOWS[state] = {"connector_id": connector_id, "url": row["url"], "verifier": verifier, "redirect_uri": redirect_uri,
                          "binding": _bind_hash(binding), "created": now, "info": info, "client": client}
     # Remember the discovered endpoints and client now, so the dialog can show the provider before the callback.
-    svc.update_oauth(connector_id, row["url"], {**{k: info[k] for k in ("resource", "issuer", "token_endpoint", "revocation_endpoint", "scope", "provider", "token_auth_methods")}, **client})
-    return {"authorization_url": url, "state": state, "binding": binding, "provider": info["provider"]}
+    # The connector's auth type changes only when tokens arrive (store_tokens).
+    svc.update_oauth(connector_id, row["url"], {**{k: info[k] for k in _INFO_KEYS}, **client})
+    return {"authorization_url": url, "state": state, "binding": binding, "provider": info["provider"], "issuer_host": info["issuer_host"],
+            "redirect_uri": redirect_uri}
 
 
-def finish(state, code=None, error=None, binding=None, issuer=None):
-    """Complete the callback. Returns (connector_id, public status dict). The state is single use."""
+_INFO_KEYS = ("resource", "issuer", "token_endpoint", "revocation_endpoint", "scope", "provider", "token_auth_methods")
+
+
+def finish(state, code=None, error=None, binding=None, issuer=None, callback_key=None):
+    """Complete the callback. Returns the connector id. The state is single use, but only a request from the browser
+    that started sign-in (the binding cookie) can use it up."""
     if not isinstance(state, str) or not state or len(state) > 200:
         raise OAuthError("This sign-in link is missing its check value. Start sign-in again.", "state_missing")
     with _FLOW_LOCK:
-        flow = _FLOWS.pop(state, None)
-    if not flow or flow["created"] + FLOW_TTL < time.time():
-        raise OAuthError("This sign-in has expired or was already used. Start sign-in again.", "state_unknown")
-    if not isinstance(binding, str) or not hmac.compare_digest(_bind_hash(binding), flow["binding"]):
-        raise OAuthError("This sign-in was started in another browser or tab. Start sign-in again from MarketMirror.", "state_mismatch")
-    info, client = flow["info"], flow["client"]
+        flow = _FLOWS.get(state)
+        if not flow or flow["created"] + FLOW_TTL < time.time():
+            _FLOWS.pop(state, None)
+            raise OAuthError("This sign-in has expired or was already used. Start sign-in again.", "state_unknown")
+        if not isinstance(binding, str) or not hmac.compare_digest(_bind_hash(binding), flow["binding"]):
+            raise OAuthError("This sign-in was started in another browser or tab. Start sign-in again from MarketMirror.", "state_mismatch")
+        _FLOWS.pop(state, None)
+    info, client = flow["info"], dict(flow["client"])
+    mixed = "The sign-in answer came from a different service than expected. Start sign-in again."
+    if not isinstance(callback_key, str) or not hmac.compare_digest(callback_key, issuer_key(info["issuer"])):
+        # The answer arrived on another issuer's redirect URI: an authorization server mix-up (RFC 9207 section 4).
+        raise OAuthError(mixed, "issuer_mismatch")
     if issuer is not None and issuer != info["issuer"]:
-        # RFC 9207: a response from a different issuer than the one we sent the user to is a mix-up attack.
-        raise OAuthError("The sign-in answer came from a different service than expected. Start sign-in again.", "issuer_mismatch")
+        raise OAuthError(mixed, "issuer_mismatch")
+    if issuer is None and info.get("iss_required"):
+        raise OAuthError(mixed, "issuer_missing")
     if error:
         plain = {"access_denied": "Sign-in was cancelled or access was denied."}.get(error, "The sign-in service reported a problem. Start sign-in again.")
         raise OAuthError(plain, "authorization_denied")
@@ -308,7 +354,14 @@ def finish(state, code=None, error=None, binding=None, issuer=None):
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": flow["redirect_uri"],
             "code_verifier": flow["verifier"], "resource": info["resource"]}
     tokens = _token_request(info["token_endpoint"], form, {**client, "token_auth_methods": info.get("token_auth_methods")})
-    _svc().store_tokens(flow["connector_id"], flow["url"], {**tokens, **client, **{k: info[k] for k in ("resource", "issuer", "token_endpoint", "revocation_endpoint", "scope", "provider", "token_auth_methods")}})
+    if client.get("client_source") == "manual" and not client.get("client_issuer"):
+        client["client_issuer"] = info["issuer"]      # bound from the first successful sign-in on
+    values = {**tokens, **client, **{k: info[k] for k in _INFO_KEYS}}
+    try:
+        _svc().store_tokens(flow["connector_id"], flow["url"], values)
+    except (LookupError, ValueError):
+        revoke(values)          # removed or changed while the user was signing in: do not leave live tokens behind
+        raise
     return flow["connector_id"]
 
 

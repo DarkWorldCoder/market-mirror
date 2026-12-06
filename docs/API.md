@@ -376,16 +376,17 @@ Returns: {id,deleted:true,revoked}
 
 Begin OAuth sign-in (MCP authorization spec): discovery from the 401, dynamic registration or the pasted client ID, PKCE S256, state and the resource parameter; sets a short-lived HttpOnly cookie for the callback.
 
-Returns: {authorization_url, provider, redirect_uri}
+Returns: {authorization_url, provider, issuer_host, redirect_uri}
 
-### `GET /api/workspace/connectors/oauth/callback`
+### `GET /api/workspace/connectors/oauth/callback/{issuer_key}`
 
-Loopback redirect target for the sign-in popup: checks the single-use state and the browser cookie, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
+Loopback redirect target for the sign-in popup, one path per sign-in service (issuer_key: 16 hex characters of the issuer's SHA-256): checks the single-use state, the browser cookie, the issuer path and iss, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
 
 Query parameters:
 
 - `code`: Authorization code from the provider
 - `state`: The state sent with the authorization request
+- `iss`: The issuer (RFC 9207); required when the server's metadata says it sends it
 
 Returns: HTML page that reports the result to the app and closes
 
