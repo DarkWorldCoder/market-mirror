@@ -1479,15 +1479,23 @@ class Autopilot:
                 run = _run_of(s)
                 if run:
                     break
-        verdict, people = None, None
+        verdict, people, run_dir = None, None, None
         if run:
             try:
                 from ...api import runs
                 card = runs._card(runs._run_dir(run))
                 verdict, people = card.get("decision"), card.get("people")
+                run_dir = str(runs._run_dir(run))
                 run = runs._run_dir(run).name
             except Exception:  # noqa: BLE001 - a run that is not saved (yet) has no card
                 run = None
+        # [routing] the run's key results and 2-3 follow-ups (advise when registered, the saved summary otherwise)
+        from .followups import finish_block
+        try:
+            ex = self.ex
+            block = finish_block(run, run_dir, verdict, (lambda n, a: ex.call(n, a)) if run else None)
+        except Exception:  # noqa: BLE001 - the summary never fails the finish
+            block = {"results": [], "next_step": None, "follow_ups": [], "source": "summary"}
         spent = float(plan.get("spent_usd") or 0)
         cap = (plan.get("approval") or {}).get("cap_usd")
         next_step = {"go": "Check the winner with a small group of real people before you spend on it.",
@@ -1497,11 +1505,15 @@ class Autopilot:
             str(verdict or "").lower(),
             "Open the results and ask the buyers about anything that surprised you." if run else
             "Tell me what to change and run Autopilot again.")
+        if block.get("next_step"):
+            next_step = block["next_step"]
         heading = {DONE: "Autopilot finished.", STOPPED: "Autopilot stopped.", FAILED: "Autopilot could not finish."}[status]
         lines = [f"**{heading}**", ""]
         if verdict:
             lines.append(f"**Simulated verdict:** {verdict}" + (f" ({people} simulated people)" if people else "")
                          + ". Simulated buyers point to a direction; they are not a measurement.")
+        if block.get("results"):
+            lines += ["", "**Results**"] + [f"- {r}" for r in block["results"]]
         if did:
             lines += ["", "**What it did**"] + [f"- {d}" for d in did]
         lines += ["", f"**What it spent:** about {_money(spent)}" + (f" of your {_money(cap)} cap." if cap is not None else ".")]
@@ -1510,7 +1522,9 @@ class Autopilot:
         lines += ["", f"**Next step:** {next_step}"]
         plan["summary"] = {"status": status, "verdict": verdict, "people": people, "run": run, "did": did,
                            "could_not": could_not, "spent_usd": round(spent, 4), "cap_usd": cap,
-                           "next_step": next_step, "simulated": True, "text": "\n".join(lines)}
+                           "next_step": next_step, "simulated": True, "text": "\n".join(lines),
+                           "results": block.get("results") or [], "follow_ups": block.get("follow_ups") or [],
+                           "follow_ups_from": block.get("source")}
         self.event(plan, heading, kind="finish")
 
 

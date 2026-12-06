@@ -86,6 +86,10 @@
       <section v-if="plan.summary" class="ap-summary" aria-label="Autopilot summary">
         <MarkdownText :text="plan.summary.text" />
         <RunChatCard v-if="plan.summary.run" :name="plan.summary.run" initial-tab="results" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
+        <!-- [routing] 2-3 follow-ups: advise when registered, the saved summary otherwise -->
+        <div v-if="plan.summary.run && plan.summary.follow_ups?.length" class="ap-followups" role="group" aria-label="Follow-ups">
+          <button v-for="f in plan.summary.follow_ups" :key="f" type="button" @click="emit('run-action', { type: 'agent-prompt', run: plan.summary.run, prompt: f })">{{ f }}</button>
+        </div>
       </section>
 
       <p v-if="actionError" class="agent-tool-error" role="alert">{{ actionError }}</p>
@@ -108,7 +112,7 @@ import {
 const RunChatCard = defineAsyncComponent(() => import('../RunChatCard.vue'))
 
 const props = defineProps({ planId: { type: String, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' } })
-const emit = defineEmits(['run-action', 'run-loaded'])
+const emit = defineEmits(['run-action', 'run-loaded', 'follow-ups'])
 
 const plan = ref(null), loadError = ref(''), actionError = ref(''), acting = ref(false)
 const cap = ref(''), allowOutside = ref(false), editing = ref(false), rows = ref([])
@@ -118,6 +122,7 @@ const waiting = computed(() => (plan.value?.steps || []).filter((s) => s.status 
 const totals = computed(() => planTotals(plan.value))
 const started = computed(() => plan.value && !['needs_input', 'awaiting_approval'].includes(plan.value.status))
 const capProblem = computed(() => capError(cap.value, { hasSpend: totals.value.spendSteps > 0, spent: plan.value?.spent_usd || 0 }))
+watch(() => plan.value?.summary?.follow_ups, (v) => { if (v?.length) emit('follow-ups', v) }, { immediate: true }) // [routing] a "yes" starts the first one
 watch(() => plan.value?.default_cap, (v) => { if (v != null && plan.value?.status === 'awaiting_approval') cap.value = v }, { immediate: true })
 
 function show(next) {
