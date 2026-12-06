@@ -30,6 +30,7 @@ test('/advise picks the selected run, a named run, or every run', () => {
   assert.deepEqual(adviceRequest('Fitloop v1', { runs: RUNS }), { scope: 'run', run: 'fitloop_v1' })
   assert.deepEqual(adviceRequest('all', { runs: RUNS }), { scope: 'workspace', run: '' })
   assert.deepEqual(adviceRequest('', { runs: [] }), { scope: 'workspace', run: '' }, 'no runs: the server answers with the first test')
+  assert.deepEqual(adviceRequest('fitloop_launch', { runs: [] }), { scope: 'run', run: 'fitloop_launch' }, 'a typed run name works before the run list loads')
 })
 
 test('costs read Free or Asks first with the rough dollar figure', () => {

@@ -15,7 +15,9 @@ export function adviceRequest(rest = '', { runs = [], run = '' } = {}) {
   const words = String(rest || '').trim()
   if (/^(all|workspace|every|across|everything)\b/i.test(words)) return { scope: 'workspace', run: '' }
   const named = (runs || []).find((r) => r?.name && (r.name === words || String(r.title || '').toLowerCase() === words.toLowerCase()))
-  const pick = named?.name || run || runs?.[0]?.name || ''
+  // a typed run name is used even before the run list has loaded; the server checks that it exists
+  const typed = !named && /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/.test(words) ? words : ''
+  const pick = named?.name || typed || run || runs?.[0]?.name || ''
   return pick ? { scope: 'run', run: pick } : { scope: 'workspace', run: '' }
 }
 
