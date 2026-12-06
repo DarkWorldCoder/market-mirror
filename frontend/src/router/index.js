@@ -9,38 +9,20 @@ const InteractionView = () => import('../views/InteractionView.vue')
 const Workspace = () => import('../views/Workspace.vue')
 const AuthView = () => import('../views/AuthView.vue')
 import { account, loadAccount, sessionEnded } from '../workspace/account.js'
+import { fxRoutes } from '../components/fx/routes.js'
+import { installAuthGuard } from './guard.js'
 
 // Known before the first page renders: local mode, or team mode with or without someone signed in.
 export const accountReady = loadAccount()
 
-// The app mounts only after the account and session answer. If that takes a moment, show a
-// quiet loading screen in #app instead of a blank window; mounting replaces it (SH9).
-function showBootScreen() {
-  const host = typeof document !== 'undefined' && document.getElementById('app')
-  // [chat-forms] once Vue has mounted (__vue_app__), a route still loading must not get the boot screen on top
-  if (!host || host.childElementCount || host.__vue_app__) return
-  let dark = false
-  try { const saved = localStorage.getItem('mm-theme'); dark = saved ? saved === 'dark' : !!window.matchMedia?.('(prefers-color-scheme: dark)').matches } catch { /* light */ }
-  const boot = document.createElement('div')
-  boot.className = 'mm-boot'
-  boot.dataset.theme = dark ? 'dark' : 'light'
-  boot.setAttribute('role', 'status')
-  boot.innerHTML = '<span class="mm-boot-spinner" aria-hidden="true"></span><span>Loading MarketMirror…</span>'
-  host.appendChild(boot)
-}
-if (typeof window !== 'undefined') setTimeout(showBootScreen, 250)
-const AUTH_PAGES = new Set(['Login', 'Signup', 'Join'])
+// The loading screen shown until the app mounts lives in index.html (inside #app, so mounting replaces it).
 
-// One way to open a saved run: as a card in the chat (docs/WORKSPACE_DESIGN.md).
-// The full run page is only for the card's "Open full page" action (runPageLink).
-export function runLink(name, show = 'reports') {
-  return { path: '/', query: { run: String(name || ''), show: String(show || 'reports') } }
-}
-export function runPageLink(name) {
-  return `/workspace/runs/${encodeURIComponent(String(name || ''))}`
-}
+// Run links live in links.js; re-exported here for existing imports.
+export { runLink, runPageLink } from './links.js'
 
 const routes = [
+  // Dev-only gallery of the animated components (empty in production builds).
+  ...fxRoutes,
   {
     path: '/',
     name: 'Home',
@@ -98,24 +80,8 @@ const router = createRouter({
   routes
 })
 
-router.beforeEach(async (to) => {
-  await accountReady
-  const state = account.value
-  if (state.mode !== 'accounts') return AUTH_PAGES.has(to.name) ? { path: '/' } : true
-  if (!state.account && !AUTH_PAGES.has(to.name)) return { name: 'Login', query: to.fullPath !== '/' ? { next: to.fullPath } : {} }
-  if (state.account && (to.name === 'Login' || to.name === 'Signup')) return { path: '/' }
-  return true
-})
-
-// A session can end without a navigation (14 days, password change, removal).
-// The API drops the person, and this sends them to sign-in with a way back.
-watch(account, (state) => {
-  if (state.mode !== 'accounts' || state.account) return
-  const current = router.currentRoute.value
-  // Before the first navigation finishes the route is START_LOCATION (no name): leave it to beforeEach,
-  // or /signup and /join on a fresh team server would be sent to sign-in.
-  if (current === START_LOCATION || AUTH_PAGES.has(current.name)) return
-  router.replace({ name: 'Login', query: { next: current.fullPath, ...(sessionEnded.value ? { expired: '1' } : {}) } })
-})
+// Sign-in rules (router/guard.js, unit tested): local mode hides the sign-in pages, team mode sends a signed-out
+// person to sign-in with a way back, and a session that ends without a navigation does the same.
+installAuthGuard(router, { ready: accountReady, account, sessionEnded, watch, startLocation: START_LOCATION })
 
 export default router
