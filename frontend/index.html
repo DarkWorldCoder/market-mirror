@@ -14,10 +14,24 @@
       try {
         if (localStorage.getItem('mm-theme') === 'dark') document.documentElement.dataset.theme = 'dark'
       } catch {}
+      // the loading screen below follows the saved theme, else the system one
+      try {
+        var saved = localStorage.getItem('mm-theme')
+        document.documentElement.dataset.boot = (saved ? saved === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light'
+      } catch {}
     </script>
+    <style>
+      /* Shown in #app until the app mounts; mounting replaces it. It fades in after 250 ms so a fast start shows no flash (SH9). */
+      .mm-boot { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; background: #eef0fb; color: #45495e; font: 14px/1.5 'Geist', ui-sans-serif, system-ui, sans-serif; opacity: 0; animation: mm-boot-in .2s ease-out .25s forwards; }
+      html[data-boot='dark'] .mm-boot { background: #202335; color: #d1cfe5; }
+      .mm-boot-spinner { width: 18px; height: 18px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: mm-boot-spin .8s linear infinite; }
+      @keyframes mm-boot-in { to { opacity: 1; } }
+      @keyframes mm-boot-spin { to { transform: rotate(360deg); } }
+      @media (prefers-reduced-motion: reduce) { .mm-boot { animation-duration: .01s; } .mm-boot-spinner { animation: none; border-right-color: currentColor; opacity: .6; } }
+    </style>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app"><div class="mm-boot" role="status"><span class="mm-boot-spinner" aria-hidden="true"></span><span>Loading MarketMirror…</span></div></div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

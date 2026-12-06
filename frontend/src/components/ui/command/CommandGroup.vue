@@ -1,6 +1,6 @@
 <script setup>
 import { reactiveOmit } from "@vueuse/core";
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 import { ListboxGroup, ListboxGroupLabel, useId } from "reka-ui";
 import { computed, onMounted, onUnmounted } from "vue";
 import { provideCommandGroupContext, useCommand } from ".";
@@ -41,7 +41,7 @@ onUnmounted(() => {
     <ListboxGroupLabel
       v-if="heading"
       data-slot="command-group-heading"
-      class="px-2 py-1.5 text-xs font-medium text-muted-foreground"
+      class="px-2 py-1.5 text-caption font-medium text-muted-foreground"
     >
       {{ heading }}
     </ListboxGroupLabel>

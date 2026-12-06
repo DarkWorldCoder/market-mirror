@@ -148,14 +148,20 @@ export function shareRow(parts) {
 }
 
 /**
- * Trust on the same footing as the dashboard's At a glance tile: the free-text (SSR) mean on 1-5 when the run
- * saved one, else the stated score on 0-10. Each value names its source.
+ * The Trust row, one source for both runs (#668): the free-text (SSR) mean on 1-5 with its spread, as the
+ * dashboard's At a glance tile shows it, only when every run saved one; otherwise the stated score on 0-10 for
+ * all of them, so a 1-5 value never sits next to a 0-10 one. Each value names its source.
  */
-export function trustText(overall) {
-  const ssr = num(overall?.ssr?.trust?.mean)
-  if (ssr !== null) return `${ssr.toFixed(1)} / 5 (from free text)`
-  const stated = num(overall?.trust)
-  return stated !== null ? `${stated} / 10 (stated)` : null
+export function trustRow(overalls) {
+  const list = overalls.map((o) => o || {})
+  const ssr = list.map((o) => num(o.ssr?.trust?.mean))
+  if (list.length && ssr.every((v) => v !== null)) {
+    return list.map((o, i) => {
+      const sd = num(o.ssr?.trust?.sd)
+      return `${ssr[i].toFixed(1)} / 5${sd !== null ? ` ±${sd.toFixed(1)}` : ''} (from free text)`
+    })
+  }
+  return list.map((o) => (num(o.trust) !== null ? `${o.trust} / 10 (stated)` : null))
 }
 
 const segRate = (s) => num(s?.expected_convert_yes) ?? num(s?.convert_yes)
@@ -255,7 +261,7 @@ export function compareSections(A, B) {
     { label: 'Would not buy', values: shareRow(each((r) => ({ pct: o(r).convert_no, n: n(r) }))) },
     { label: 'Would click', values: shareRow(each((r) => ({ pct: o(r).click_yes, n: n(r) }))) },
     { label: 'Interest', values: each((r) => (num(o(r).interest) !== null ? `${o(r).interest} / 10 (stated)` : null)) },
-    { label: 'Trust', values: each((r) => trustText(o(r))) }
+    { label: 'Trust', values: trustRow(each((r) => o(r))) }
   ] })
 
   sections.push({ title: 'Audiences', rows: [

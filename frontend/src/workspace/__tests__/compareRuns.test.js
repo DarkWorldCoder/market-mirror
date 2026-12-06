@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   compareGapNote, compareSections, compareVerdict, continueEntries, decisionText, displayTitle, evidenceTitle,
-  findEvidenceChat, isCompareRequest, mentionedRuns, pickCompareRuns, sameRun, shareRow, shareText, trustText
+  findEvidenceChat, isCompareRequest, mentionedRuns, pickCompareRuns, sameRun, shareRow, shareText, trustRow
 } from '../compareRuns.js'
 
 // newest first, as the run index returns them
@@ -151,10 +151,17 @@ test('every value in a row uses one format (#668, CO1)', () => {
   assert.deepEqual(wouldBuy(sections).values, ['11 of 1,001 (1.1%)', '0 of 12 (0%)'])
 })
 
-test('trust matches the dashboard: free-text mean on 1-5 first, stated score on 0-10 otherwise (#668)', () => {
-  assert.equal(trustText({ trust: 3.5, ssr: { trust: { mean: 2.72 } } }), '2.7 / 5 (from free text)')
-  assert.equal(trustText({ trust: 3.5 }), '3.5 / 10 (stated)')
-  assert.equal(trustText({}), null)
+test('the Trust row uses one source for both runs (#668)', () => {
+  const ssrA = { trust: 3.5, ssr: { trust: { mean: 2.72, sd: 1.0 } } }
+  const ssrB = { trust: 3.8, ssr: { trust: { mean: 3.1 } } }
+  // both runs have the free-text score: 1-5 with its spread (when saved), like the dashboard tile
+  assert.deepEqual(trustRow([ssrA, ssrB]), ['2.7 / 5 ±1.0 (from free text)', '3.1 / 5 (from free text)'])
+  // only one has it: the stated 0-10 score for both, never a 1-5 next to a 0-10
+  assert.deepEqual(trustRow([ssrA, { trust: 3.8 }]), ['3.5 / 10 (stated)', '3.8 / 10 (stated)'])
+  assert.deepEqual(trustRow([ssrA, {}]), ['3.5 / 10 (stated)', null])
+  assert.deepEqual(trustRow([{}, {}]), [null, null])
+  const sections = compareSections(run('a', 10, 40, { mk: { ...run('a', 10, 40).mk, overall: { ...run('a', 10, 40).mk.overall, ssr: { trust: { mean: 2.5, sd: 0.9 } } } } }), run('b', 12, 40))
+  assert.deepEqual(sections.find((s) => s.title === 'Buying intent').rows.find((r) => r.label === 'Trust').values, ['3.7 / 10 (stated)', '3.7 / 10 (stated)'])
 })
 
 test('a run cannot be compared with itself (#667)', () => {

@@ -4,20 +4,19 @@
       <DialogHeader class="connections-header"><DialogTitle>Connect your tools</DialogTitle><DialogDescription>Bring your data and models into the conversation.</DialogDescription></DialogHeader>
       <TabsRoot v-model="tab" activation-mode="automatic" class="connections-tabs-root">
       <TabsList class="connection-tabs" aria-label="Connection category"><TabsTrigger value="data" class="cc-tab"><Database aria-hidden="true" />Data sources</TabsTrigger><TabsTrigger value="models" class="cc-tab"><Bot aria-hidden="true" />Model providers</TabsTrigger><TabsTrigger value="mcp" class="cc-tab"><Plug aria-hidden="true" />MCP servers</TabsTrigger></TabsList>
-      <TabsContent v-for="id in tabIds" :key="id" :value="id" class="connections-body">
-      <div v-if="error && tab === 'models'" class="connection-error" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><Button variant="outline" size="sm" @click="load">Try again</Button></div><p v-if="notice" class="connection-notice" role="status">{{ notice }}</p>
-      <div v-if="tab === 'data'" class="connection-list">
+      <!-- One TabsContent per tab, written out: a ref inside v-for would be an array, and Connect MCP needs the one McpServers. -->
+      <TabsContent value="data" class="connections-body">
+      <div class="connection-list">
         <label class="connection-search"><Search :size="16" /><input v-model="search" type="search" placeholder="Find analytics, ads or documents" aria-label="Search data sources" /></label>
         <div class="connection-row"><span class="connection-icon"><FolderOpen /></span><div><b>Saved experiments</b><p>{{ runs.length }} saved runs with reports, responses and persona activity.</p></div><Button variant="outline" size="sm" @click="$emit('choose-run');$emit('update:open',false)">Choose run</Button></div>
         <div v-for="c in filteredSources" :key="c.name" class="connection-row"><span class="connection-icon" :style="{color:c.color,background:c.tint}"><BrandIcon v-if="c.brand" :brand="c.brand" :size="20" /><component v-else :is="c.icon" /></span><div><b>{{ c.name }}</b><p>{{ c.description }}</p><small class="connection-export">{{ c.export }}</small></div><Button v-if="c.name === 'Meta Ads' || c.name === 'Google Analytics'" variant="ghost" size="sm" @click="preset(c.name)">Connect MCP</Button><Button variant="outline" size="sm" @click="attach">Upload an export</Button></div>
         <p v-if="!filteredSources.length" class="connection-note">No matching sources. Try analytics, ads or documents.</p>
         <p class="connection-note">Add CSV, JSON or text exports as conversation context. Choose several files to compare sources together.</p>
       </div>
-      <div v-else-if="tab === 'mcp'" class="connection-list">
-        <McpServers ref="mcpList" :theme="theme" heading="MCP servers" @changed="emit('connected')" />
-        <p class="connection-note">The full list, data imports and setup for other AI apps are on the <RouterLink to="/workspace/connectors" class="mcp-docs" @click="emit('update:open', false)">Connections page</RouterLink>.</p>
-      </div>
-      <div v-else class="connection-list provider-list">
+      </TabsContent>
+      <TabsContent value="models" class="connections-body">
+      <div v-if="error" class="connection-error" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>{{ error }}</span><Button variant="outline" size="sm" @click="load">Try again</Button></div><p v-if="notice" class="connection-notice" role="status">{{ notice }}</p>
+      <div class="connection-list provider-list">
         <label class="connection-search"><Search :size="16" /><input v-model="modelSearch" type="search" placeholder="Find a provider or your own model" aria-label="Search model providers" /></label>
         <p v-if="loading" class="connection-note" role="status">Checking model configuration…</p>
         <template v-if="connectedLogins.length"><h3 class="provider-group">Connected on this server</h3><div v-for="login in connectedLogins" :key="login.id" class="connection-row provider-row"><span class="connection-icon"><BrandIcon v-if="brandFor(login.id)" :brand="brandFor(login.id)" :size="20" /><span v-else class="provider-initial">{{ login.label.slice(0, 1) }}</span></span><div><b>{{ login.label }}</b><p>Gateway running · available in the chat model selector</p></div><span class="provider-connected">Connected</span></div></template>
@@ -33,13 +32,19 @@
         <p v-if="!loading && !cloudProviders.length && !selfHostedProviders.length && !connectedLogins.length && !availableLogins.length" class="connection-note">{{ modelSearch.trim() ? 'No providers match your search.' : error ? 'The provider list could not be loaded.' : 'No model providers are configured.' }}</p>
       </div>
       </TabsContent>
+      <TabsContent value="mcp" class="connections-body">
+      <div class="connection-list">
+        <McpServers ref="mcpList" :theme="theme" heading="MCP servers" @changed="emit('connected')" />
+        <p class="connection-note">The full list, data imports and setup for other AI apps are on the <RouterLink to="/workspace/connectors" class="mcp-docs" @click="emit('update:open', false)">Connections page</RouterLink>.</p>
+      </div>
+      </TabsContent>
       </TabsRoot>
       <DialogFooter class="connections-footer"><Button variant="ghost" @click="configureModel('')"><Settings2 />Model settings</Button><Button variant="ghost" as-child><RouterLink to="/workspace/connectors" @click="emit('update:open', false)"><Plug />All connections</RouterLink></Button><Button @click="$emit('update:open',false)">Done</Button></DialogFooter>
     </DialogContent>
   </Dialog>
 </template>
 <script setup>
-import { computed, ref, watch, nextTick } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
 import { Bot, CircleAlert, Database, FileText, FolderOpen, ChartNoAxesCombined, ContactRound, Plug, Settings2, Search, MousePointerClick, Megaphone } from 'lucide-vue-next'
 import { Button } from '../ui/button'
@@ -53,7 +58,11 @@ const props = defineProps({open:Boolean,theme:{type:String,default:'light'},runs
 const emit = defineEmits(['update:open','attach','choose-run','connected','configure-model'])
 function brandFor(id){return ({claude:'anthropic',anthropic:'anthropic',gemini:'googlegemini',ollama:'ollama'})[id] || ''}
 const mcpList=ref(null)
-async function preset(name){tab.value='mcp';await nextTick();await nextTick();mcpList.value?.openAdd(name==='Custom MCP'?'':name)}
+// Connect MCP: switch to the MCP tab, then open the add dialog once McpServers has mounted there.
+// The tab content mounts a little later than the next tick, so wait for the ref instead of counting ticks.
+const pendingPreset=ref(null)
+function preset(name){pendingPreset.value=name==='Custom MCP'?'':name;tab.value='mcp'}
+watch([mcpList,pendingPreset],([list,name])=>{if(list&&name!==null){pendingPreset.value=null;list.openAdd(name)}},{flush:'post'})
 const modelSearch=ref('')
 function matchesModel(item){return `${item.label} ${item.id}`.toLowerCase().includes(modelSearch.value.trim().toLowerCase())}
 const cloudProviders=computed(()=>(state.value.api_providers||[]).filter(p=>!['ollama','compatible'].includes(p.id)&&matchesModel(p)))
@@ -62,7 +71,6 @@ const connectedLogins=computed(()=>(state.value.logins||[]).filter(p=>isConnecte
 const availableLogins=computed(()=>(state.value.logins||[]).filter(p=>!isConnected(p.id)&&matchesModel(p)))
 function configureModel(id){emit('update:open',false);emit('configure-model',({anthropic:'claude',compatible:'custom'})[id]||id)}
 const search=ref('')
-const tabIds = ['data', 'models', 'mcp']
 const tab=ref('data'),state=ref({}),loading=ref(false),error=ref(''),notice=ref(''),connecting=ref('')
 const sources=[
  {name:'Google Analytics',brand:'googleanalytics',icon:ChartNoAxesCombined,color:'#b96a0b',tint:'#fff5e6',description:'Explore traffic, acquisition and conversion data from GA4 exports.',export:'GA4 → Reports → Download CSV.'},
@@ -76,7 +84,7 @@ const filteredSources=computed(()=>sources.filter(c=>`${c.name} ${c.description}
 // A failed fetch says "Failed to fetch"; say what happened in plain words instead.
 function plainError(e){const message=String(e?.message||'');return !message||/failed to fetch|networkerror|load failed|network request failed/i.test(message)?'Could not reach MarketMirror to list the model providers. Check that it is running, then try again.':message}
 async function load(){loading.value=true;error.value='';try{state.value=await api('/api/setup/state')}catch(e){error.value=plainError(e)}finally{loading.value=false}}
-watch(()=>props.open,open=>{if(open){search.value='';modelSearch.value='';notice.value='';tab.value=['data','models','mcp'].includes(props.initialTab)?props.initialTab:'data';load()}},{immediate:true})
+watch(()=>props.open,open=>{if(open){pendingPreset.value=null;search.value='';modelSearch.value='';notice.value='';tab.value=['data','models','mcp'].includes(props.initialTab)?props.initialTab:'data';load()}},{immediate:true})
 function isConnected(id){return(state.value.gateways||[]).some(g=>g.backend===id&&g.available!==false)}
 function hasKey(p){return [p.key_env,...(p.alt_key_envs||[])].some(key=>key&&state.value.keys?.[key])}
 function attach(){emit('update:open',false);emit('attach')}

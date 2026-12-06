@@ -16,12 +16,12 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { nextTypingState } from './motion.js'
+import { nextTypingState, phrasesKey, typingDelay } from './motion.js'
 import { usePageVisible, useReducedMotion } from './composables.js'
 
 const props = defineProps({
   phrases: { type: Array, required: true },
-  /** Milliseconds per typed letter; deleting runs twice as fast. */
+  /** Milliseconds per typed letter (at least 16); deleting runs twice as fast. */
   speed: { type: Number, default: 55 },
   holdSeconds: { type: Number, default: 2.2 },
   cursor: { type: Boolean, default: true },
@@ -29,28 +29,33 @@ const props = defineProps({
 })
 const reduced = useReducedMotion()
 const visible = usePageVisible()
-const state = ref({ index: 0, length: 0, deleting: false, hold: 0, text: '' })
+const fresh = () => ({ index: 0, length: 0, deleting: false, hold: 0, text: '', done: false })
+const state = ref(fresh())
+const list = computed(() => (props.phrases || []).filter(Boolean).map(String))
+const current = computed(() => list.value[state.value.index % Math.max(1, list.value.length)] || '')
 const text = computed(() => (reduced.value ? current.value : state.value.text))
-const current = computed(() => props.phrases[state.value.index % Math.max(1, props.phrases.length)] || '')
 let timer = 0
 
 function schedule() {
   clearTimeout(timer)
-  if (!visible.value || !props.phrases.length) return
+  if (!visible.value || !list.value.length) return
   if (reduced.value) {
-    if (props.phrases.length < 2 || !props.loop) return
-    timer = setTimeout(() => { state.value = { ...state.value, index: (state.value.index + 1) % props.phrases.length }; schedule() }, props.holdSeconds * 1000)
+    if (list.value.length < 2 || !props.loop) return
+    timer = setTimeout(() => { state.value = { ...fresh(), index: (state.value.index + 1) % list.value.length }; schedule() }, Math.max(0.5, props.holdSeconds) * 1000)
     return
   }
-  const holdSteps = Math.round((props.holdSeconds * 1000) / props.speed)
-  const next = nextTypingState(props.phrases, state.value, holdSteps)
-  const lastPhraseDone = !props.loop && state.value.index === props.phrases.length - 1 && next.hold > 0
+  if (state.value.done) return
+  const step = typingDelay(props.speed)
+  const next = nextTypingState(list.value, state.value, Math.round((props.holdSeconds * 1000) / step), props.loop)
   state.value = next
-  if (lastPhraseDone) return
-  timer = setTimeout(schedule, next.deleting ? props.speed / 2 : props.speed)
+  if (next.done) return
+  timer = setTimeout(schedule, typingDelay(props.speed, next.deleting))
 }
 onMounted(schedule)
-watch([reduced, visible, () => props.phrases], schedule)
+// Watch the phrases' text, not the array, so an inline array literal in the parent does not restart the typing.
+watch(() => phrasesKey(props.phrases), () => { state.value = fresh(); schedule() })
+watch([reduced, visible], schedule)
+watch(() => props.loop, () => { state.value = { ...state.value, done: false }; schedule() })
 onBeforeUnmount(() => clearTimeout(timer))
 </script>
 
