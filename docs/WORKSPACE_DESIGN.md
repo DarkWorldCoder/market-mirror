@@ -27,7 +27,7 @@ The kit lives in `frontend/src/components/ui` (shadcn-vue on reka-ui, added with
 | `PageHeader` | The top of every page: the `h1`, one line of description, an optional breadcrumb and the actions. One default (primary) button per page, on the right. |
 | `PageContainer` | The page body. `width="wide"` (1280 px) for dashboards, tables and reports, `width="narrow"` (880 px) for lists, settings and forms. |
 | `Button` | Every action. `default` for the one primary action, `outline` or `secondary` beside it, `ghost` for toolbar and row icons, `destructive` for delete, `link` for inline text actions. Sizes `sm` 32 px, `default` 36 px, `lg` 40 px, `icon`, `icon-sm` and `icon-lg`. An icon-only button needs an `aria-label` and a Tooltip. |
-| `Badge` | Short status: `yes`, `maybe` and `no` for verdicts, `simulated` for simulated numbers, `secondary` or `outline` for neutral tags. |
+| `Badge` | Short status: `yes`, `maybe` and `no` for verdicts, `secondary` or `outline` for neutral tags. The workspace shows no "Simulated" chips or small-print notes; put a note that matters behind an (i) tooltip. |
 | `Tabs` | Switching views of the same thing. `variant="line"` for page-level tabs, the default pill inside cards and dialogs, `orientation="vertical"` for settings sections. Arrow keys, Home and End come built in. |
 | `ToggleGroup` | Filters and modes that stay on the same view (verdict chips, map layers, basemap). Not for navigation. |
 | `Table` | Rows of records with columns (run index, compare, people). Numbers right-aligned with tabular figures. A table wider than its box scrolls and becomes focusable. |
