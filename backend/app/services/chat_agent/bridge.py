@@ -184,6 +184,72 @@ class Executor:
     def job_status(self, job_id: str) -> Dict[str, Any]:
         return self.m.job_status(job_id, tail=15)
 
+    def job_pid(self, job_id: str) -> Optional[int]:
+        """The process id of a background job this process started (its worker leads its own process group)."""
+        proc = (self.m.JOBS.get(job_id) or {}).get("proc")
+        return proc.pid if proc is not None else None
+
+    def find_jobs(self, since: float, until: float) -> List[Dict[str, Any]]:
+        """Background jobs the MCP server started between two times, read from its job files (they outlive a
+        restart): [{id, label, args, started, status}]. Used to reattach a job whose id was never saved."""
+        folder = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs")
+        out = []
+        try:
+            names = [n for n in os.listdir(folder) if re.fullmatch(r"[a-f0-9]{10}\.json", n)]
+        except OSError:
+            return []
+        for name in names:
+            try:
+                with open(os.path.join(folder, name), encoding="utf-8") as f:
+                    meta = json.load(f)
+            except (OSError, ValueError):
+                continue
+            started = meta.get("started") if isinstance(meta, dict) else None
+            if not isinstance(started, (int, float)) or not since <= started <= until:
+                continue
+            out.append({"id": name[:-5], "label": str(meta.get("label") or ""),
+                        "args": [str(a) for a in meta.get("args") or []][:20], "started": float(started),
+                        "status": str(meta.get("status") or "running")})
+        return out
+
+    def cancel_job(self, job_id: str, pid: Optional[int] = None) -> bool:
+        """Stop a background job and the engine under it (SIGTERM to its process group) and record it as cancelled.
+        A pid saved before a restart is only signalled while it still runs this job's worker."""
+        import signal
+        import time as _time
+        if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{10}", job_id):
+            return False
+        pid = self.job_pid(job_id) or pid
+        stopped = False
+        if pid and hasattr(os, "killpg"):
+            try:
+                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                    cmd = f.read().decode("utf-8", "replace")
+                ours = "job_worker.py" in cmd and job_id in cmd
+            except OSError:
+                ours = job_id in self.m.JOBS        # no /proc (macOS): only a job this process started
+            if ours:
+                try:
+                    os.killpg(int(pid), signal.SIGTERM)
+                    stopped = True
+                except OSError:
+                    pass
+        meta = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
+        try:
+            with open(meta, encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and data.get("status") == "running":
+                data.update(status="cancelled", finished=_time.time(),
+                            elapsed_s=round(_time.time() - float(data.get("started") or _time.time()), 2))
+                tmp = meta + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+                os.replace(tmp, meta)
+                stopped = True
+        except (OSError, ValueError):
+            pass
+        return stopped
+
     # ---- estimates ------------------------------------------------------------
     def runs(self) -> List[Dict[str, Any]]:
         from ...api import runs

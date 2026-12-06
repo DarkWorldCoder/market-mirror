@@ -14,7 +14,8 @@ from app.db import Database, MigrationError, repo
 from app.models.project import ProjectManager
 
 TABLES = {"users", "workspaces", "memberships", "sessions", "invitations", "projects", "project_sources", "project_links",
-          "chats", "chat_messages", "run_index", "pins", "preferences", "auth_attempts", "data_imports", "schema_migrations"}
+          "chats", "chat_messages", "run_index", "pins", "preferences", "auth_attempts", "data_imports", "schema_migrations",
+          "autopilot_plans"}
 
 
 def _tables(db):
@@ -25,7 +26,7 @@ def _tables(db):
 
 
 def _exercise(db):
-    assert db.migrate() == ["0001"]
+    assert db.migrate() == ["0001", "0002"]
     assert db.migrate() == []
     assert TABLES <= _tables(db)
     repo.ensure_local_workspace(db)
@@ -70,9 +71,9 @@ def test_a_new_migration_applies_after_the_first(tmp_path, monkeypatch):
     monkeypatch.setattr(dbmod, "MIGRATIONS", folder)
     db = Database(f"sqlite:///{tmp_path}/m.db")
     db.migrate()
-    (folder / "0002_add_note.sql").write_text("ALTER TABLE workspaces ADD COLUMN note TEXT;")
-    assert db.migrate() == ["0002"]
-    assert set(db.applied()) == {"0001", "0002"}
+    (folder / "0099_add_note.sql").write_text("ALTER TABLE workspaces ADD COLUMN note TEXT;")
+    assert db.migrate() == ["0099"]
+    assert set(db.applied()) == {"0001", "0002", "0099"}
 
 
 @pytest.mark.skipif(not os.environ.get("MM_TEST_POSTGRES_URL"), reason="set MM_TEST_POSTGRES_URL to a throwaway Postgres")

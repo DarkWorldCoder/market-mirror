@@ -143,6 +143,10 @@ def _admit(job: Dict[str, Any], running_rows) -> Optional[str]:
     """Spend-cap admission for a job that spends: fail it at once when a cap is reached (it made no call yet), and
     keep it waiting while its estimate does not fit next to the estimates of spending jobs already running."""
     from ..utils import spend_cap
+    if job.get("kind") == "autopilot":
+        # An Autopilot stretch checks its own approved cap before every step and runs free steps too, so a cap
+        # reached elsewhere on the server (another workspace, another plan's Stop grace) must not refuse it here.
+        return None
     msg = spend_cap.reached_message()
     if msg:
         return f"fail: {msg} (this job made no model calls)"

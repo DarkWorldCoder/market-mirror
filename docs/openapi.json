@@ -1454,6 +1454,511 @@
         ]
       }
     },
+    "/api/workspace/autopilot/plans": {
+      "get": {
+        "summary": "Autopilot plans of this workspace, newest first (`?session_id=` for one chat). Reads need a member; plans of other workspaces are never listed",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "{plans: [plan]}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "query",
+            "required": false,
+            "description": "the chat's session id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      },
+      "post": {
+        "summary": "Draft an Autopilot plan from one goal: one planning model call (before any approval, no tool runs) proposes ordered tool calls across the phases; the app checks each one (known, non-interactive, not refused), sets its cost class (free, outside, spend) and estimates calls and dollars with the approval cards' own estimate. Missing inputs come back as one form (status needs_input); nothing runs until the plan is approved",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan {id, status: needs_input|awaiting_approval, revision, steps [{id, phase, tool, label, cost, estimate {calls, usd, people}, status}], inputs [form fields], estimate {usd, calls, complete}, default_cap, notes}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "session_id": "chat id",
+                "goal": "Test these two ads with 200 buyers in India and the Philippines and tell me which to run",
+                "model": "server catalog ID",
+                "run": "saved run"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}": {
+      "get": {
+        "summary": "One plan with its live timeline: each step's status (waiting, running, done, failed, skipped) and note, spent vs cap, the pause question and the final summary. With `?since=<revision>` an unchanged plan answers {changed: false}",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan {status: running|paused|stopped|done|..., steps, spent_usd, cap_usd, pause {kind: user|cap|out_of_plan|grew|failed|restart|team_cap, message, options}, events, summary {verdict, did, spent_usd, could_not, next_step, run, text, simulated}}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "description": "the revision the browser already has",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/inputs": {
+      "post": {
+        "summary": "Fill the plan's missing inputs (one form); the estimate is recomputed and the plan waits for approval",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "values": {
+                  "input.ad_a": "Headline A",
+                  "s1:config.auto_personas": 200
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/approve": {
+      "post": {
+        "summary": "Approve the whole plan once (`revision` is required: the approval covers the plan as the user saw it): the spending cap (default the estimate plus 25%) and whether outside sites may be contacted are stored server-side with a fingerprint of every listed step. A step outside the approved plan, or spend that would cross the cap, pauses and asks again; spend steps run under the spend cap armed at what is left",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan (status running)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "revision": 3,
+                "cap_usd": 1.6,
+                "allow_outside": false
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/pause": {
+      "post": {
+        "summary": "Pause: nothing new starts (a step already running finishes first)",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/resume": {
+      "post": {
+        "summary": "Answer a pause: resume, retry a failed step, skip it, approve a step outside the plan, a step that grew once earlier results were filled in, or one a restart interrupted (a held queue job is cancelled and replaced), or raise the cap",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "decision": "raise_cap",
+                "cap_usd": 3
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/stop": {
+      "post": {
+        "summary": "Stop for good: cancels the queue job and the running tool job, stops new model calls under the step's cap, skips the remaining steps and writes the summary",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan (status stopped)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/autopilot/plans/{plan_id}/change": {
+      "post": {
+        "summary": "Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "revision": 5,
+                "steps": [
+                  {
+                    "id": "s3",
+                    "tool": "results",
+                    "phase": "review",
+                    "args": {
+                      "run": "my_run"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
     "/api/workspace/chat/stream": {
       "post": {
         "summary": "Stream actual public model/tool/reviewer progress then result or error; same validated chat inputs; no private reasoning or implicit execution",
