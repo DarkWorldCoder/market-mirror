@@ -1,6 +1,7 @@
 <template>
   <section class="agent-card agent-approval" :class="card.kind" :aria-label="card.title || 'Approval'">
-    <header>
+    <div class="ws-sr-only" role="status" aria-live="polite">{{ announcement }}</div>
+    <header ref="heading" tabindex="-1">
       <Wallet v-if="card.kind === 'spend'" :size="16" aria-hidden="true" />
       <Globe v-else-if="card.kind === 'outside'" :size="16" aria-hidden="true" />
       <Gauge v-else :size="16" aria-hidden="true" />
@@ -39,12 +40,22 @@
   </section>
 </template>
 <script setup>
-import { computed, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { Gauge, Globe, Wallet } from 'lucide-vue-next'
-import { answerLabel, stepRows, usd } from '../../../workspace/agentChat.js'
+import { answerLabel, approvalFocusWanted, consumeApprovalAnnouncement, stepRows, usd } from '../../../workspace/agentChat.js'
 const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean })
 const emit = defineEmits(['answer'])
 const cap = ref(props.card.max_spend_usd?.suggested ?? '')
+const heading = ref(null)
+const announcement = ref('')
+// only a request that arrived live is announced and takes focus, once; re-mounts stay quiet
+onMounted(async () => {
+  const text = consumeApprovalAnnouncement(props.card, props.answered)
+  if (!text) return
+  announcement.value = text
+  await nextTick()
+  if (approvalFocusWanted(document.activeElement)) heading.value?.focus()
+})
 const steps = computed(() => stepRows(props.card.steps))
 const details = computed(() => (props.card.options || []).filter((o) => o.detail && props.card.kind === 'spend'))
 const capInvalid = computed(() => {
