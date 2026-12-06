@@ -4,7 +4,7 @@
     <ComboboxRoot v-model="model" v-model:open="open" ignore-filter :reset-search-term-on-blur="false" :reset-search-term-on-select="false" open-on-click class="pp-root">
       <ComboboxAnchor class="pp-anchor">
         <Search :size="15" class="pp-search" aria-hidden="true" />
-        <ComboboxInput :id="inputId" v-model="term" class="pp-input" :display-value="nameOf" placeholder="Search by name, city, country or segment" autocomplete="off" @focus="onFocus" />
+        <ComboboxInput :id="inputId" v-model="term" class="pp-input" :display-value="nameOf" placeholder="Search by name, city, country or segment" autocomplete="off" @focus="onFocus" @input="edited = true" />
         <ComboboxTrigger class="pp-trigger" aria-label="Show people"><ChevronDown :size="16" aria-hidden="true" /></ComboboxTrigger>
       </ComboboxAnchor>
       <ComboboxContent class="pp-content" position="popper" :side-offset="4" :avoid-collisions="true" :collision-padding="8">
@@ -43,15 +43,18 @@ const props = defineProps({
   limit: { type: Number, default: 50 }
 })
 const model = defineModel({ type: String, default: '' })
-const open = ref(false), term = ref('')
+// edited: the reader has typed since the input last showed the chosen name, so the text is a search
+const open = ref(false), term = ref(''), edited = ref(false)
 const inputId = `pp-${useId()}`
 const byId = computed(() => new Map(props.people.map((p) => [String(p.agent_id), p])))
 const nameOf = (id) => { const p = byId.value.get(String(id ?? '')); return p ? p.name || `Person ${p.agent_id}` : '' }
 // the input shows the chosen name; until the reader types something else, the list shows everyone
 // after a choice (or a selection made elsewhere, such as the map) the input shows that person's name
-watch([model, () => props.people.length], () => { term.value = nameOf(model.value) }, { immediate: true })
-watch(open, (v) => { if (!v) term.value = nameOf(model.value) })
-const query = computed(() => (term.value.trim() === nameOf(model.value) ? '' : term.value.trim()))
+watch([model, () => props.people.length], () => { term.value = nameOf(model.value); edited.value = false }, { immediate: true })
+watch(open, (v) => { if (!v) { term.value = nameOf(model.value); edited.value = false } })
+// until the reader types, the input only shows the chosen name and the list shows everyone; once they type, even the
+// same name is a search (two people can share it)
+const query = computed(() => (edited.value ? term.value.trim() : ''))
 const found = computed(() => searchPeople(props.people, query.value, props.limit))
 const palette = computed(() => segmentPalette([...new Set(props.people.map((p) => p.segment || 'Unspecified segment'))]))
 const colorOf = (seg) => palette.value.colorOf(seg)
