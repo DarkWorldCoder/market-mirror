@@ -73,6 +73,47 @@ class LedgerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             fl.score(self.run, {"rate": 6.0}, self.ledger)
 
+    def test_tolerance_sets_the_rate_window(self):
+        locked = fl.score_one({"rate": 10.0, "tolerance_points": 1.0}, {"rate": 8.5})
+        self.assertEqual(locked["checks"][0]["hit"], False)              # a 1.5-point miss with tolerance 1
+        self.assertEqual(locked["rate"]["tolerance_points"], 1.0)
+        old = fl.score_one({"rate": 10.0}, {"rate": 8.5})            # locks without the field keep 5 points
+        self.assertEqual(old["checks"][0]["hit"], True)
+        self.assertEqual(old["rate"]["tolerance_points"], 5.0)
+
+    def test_tolerance_compares_unrounded_error(self):
+        exact_boundary = fl.score_one({"rate": 18.0, "tolerance_points": 0.375}, {"rate": 17.625})
+        self.assertEqual(exact_boundary["rate"]["error_points"], 0.38)
+        self.assertTrue(exact_boundary["checks"][0]["hit"])
+
+        rounded_under_boundary = fl.score_one({"rate": 18.0, "tolerance_points": 0.12}, {"rate": 17.875})
+        self.assertEqual(rounded_under_boundary["rate"]["error_points"], 0.12)
+        self.assertFalse(rounded_under_boundary["checks"][0]["hit"])
+
+    def test_tolerance_is_locked_with_the_forecast(self):
+        fl.lock(BUNDLE, self.run, self.ledger, tolerance_points=1.0)   # rate 18.0 predicted
+        with open(os.path.join(self.run, "forecast_lock.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["prediction"]["tolerance_points"], 1.0)
+        scored = fl.score(self.run, {"rate": 16.5}, self.ledger)       # a 1.5-point miss
+        self.assertEqual(scored["result"]["rate"]["tolerance_points"], 1.0)
+        self.assertEqual(scored["result"]["checks"][0]["hit"], False)
+
+    def test_cli_tolerance_reaches_the_lock(self):
+        with open(os.path.join(self.run, "summary.json"), "w", encoding="utf-8") as f:
+            json.dump(BUNDLE["summary"], f)
+        self.assertEqual(mirofish.main(["forecast", "lock", "--run-dir", self.run, "--ledger", self.ledger,
+                                        "--tolerance", "1"]), 0)
+        with open(os.path.join(self.run, "forecast_lock.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["prediction"]["tolerance_points"], 1.0)
+
+    def test_bad_tolerance_is_refused(self):
+        for i, bad in enumerate([0, -1, True, float("nan"), "5"]):
+            run = os.path.join(self.tmp.name, f"bad{i}")
+            os.makedirs(run)
+            with self.assertRaises(ValueError):
+                fl.lock(BUNDLE, run, self.ledger, tolerance_points=bad)
+            self.assertFalse(os.path.exists(os.path.join(run, "forecast_lock.json")))
+
     def test_unscored_locks_show_as_pending(self):
         fl.lock(BUNDLE, self.run, self.ledger, outcome_due="2026-12-15")
         self.assertIn("not scored yet (due 2026-12-15)", fl.table(self.ledger))

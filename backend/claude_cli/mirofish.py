@@ -1873,6 +1873,14 @@ def _market_test(c: Client, a, armed: List[str]) -> Any:
             built = json.load(f)
         persona_spec = market_cli.load_service("analytics_audience").merge_into_spec(
             built, persona_spec, population_only=bool((analytics_cfg or {}).get("population_only")))
+    if isinstance(persona_spec, dict) and isinstance(persona_spec.get("population"), dict):
+        # target shares and the analytics segment labels only, no records (read by persona_datasheet)
+        targets = {"population": persona_spec["population"]}
+        an_segs = [str(s["label"]) for s in persona_spec.get("segments") or []
+                   if isinstance(s, dict) and s.get("source") == "analytics" and s.get("label")]
+        if an_segs or state.get("analytics"):
+            targets["analytics"] = {"source": str((state.get("analytics") or {}).get("source") or ""), "segments": an_segs}
+        save_json(out_dir, "persona_targets", targets)
     if cfg.get("auto_personas"):
         persona_spec = {**(persona_spec or {}), "auto": True, "auto_total": int(cfg["auto_personas"])}
     if cfg.get("personas_lite") and persona_spec is not None:
@@ -2346,7 +2354,7 @@ def cmd_forecast(c: Optional[Client], a) -> Any:
             if not bundle.get("summary") and os.path.exists(summary_path):   # written by export; not part of the bundle
                 with open(summary_path, encoding="utf-8") as f:
                     bundle["summary"] = json.load(f)
-            entry = fl.lock(bundle, a.run_dir, ledger, a.note or "", a.due or "")
+            entry = fl.lock(bundle, a.run_dir, ledger, a.note or "", a.due or "", a.tolerance)
             log(f"forecast: locked {entry['id']} (sha256 {entry['sha256']}). Publish the hash or commit {ledger} "
                 "somewhere public for an outside timestamp.")
             return {"locked": entry, "ledger": os.path.abspath(ledger)}
@@ -4015,6 +4023,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ledger", help="append-only ledger (default mirofish_runs/forecast_ledger.jsonl)")
     s.add_argument("--note", help="lock: what this forecast is for")
     s.add_argument("--due", help="lock: when the real result is expected (e.g. 2026-12-15)")
+    s.add_argument("--tolerance", type=float, help="lock: hit window for the rate, in points (default 5; locked with the forecast)")
     s.add_argument("--actual", help="score: @real.json {rate, segment_rates, message_rates, creative_rates, decision_held}")
     s.add_argument("--source", help="score: where the real numbers come from")
     s.add_argument("--out", help="table: Markdown path (default next to the ledger)")

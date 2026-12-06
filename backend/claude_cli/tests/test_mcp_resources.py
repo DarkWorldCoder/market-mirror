@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MCP = os.path.abspath(os.path.join(HERE, "..", "..", "..", "plugin", "skills", "market-mirror", "scripts", "mcp_server.py"))
@@ -123,6 +124,115 @@ class Resources(unittest.TestCase):
         self.assertIn("the platforms the product's buyers use", out[3]["result"]["messages"][0]["content"]["text"])
         self.assertNotIn("{", out[3]["result"]["messages"][0]["content"]["text"])
         self.assertIn("missing arguments: frames", out[4]["error"]["message"])
+
+    def test_resources_list_pages_with_cursor(self):
+        for i in range(25):
+            run = os.path.join(self.home, "mirofish_runs", f"run{i:02d}")
+            os.makedirs(run)
+            with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+        first = call([self.rpc(1, "resources/list")], self.home)[1]["result"]
+        self.assertIn("nextCursor", first)
+        self.assertIn("ui://market-mirror/dashboard", [r["uri"] for r in first["resources"]])
+        # A run changes between the two pages: it must keep its place and nothing may repeat or go missing.
+        with open(os.path.join(self.home, "mirofish_runs", "run00", "summary.json"), "w", encoding="utf-8") as fh:
+            fh.write('{"changed": true}')
+        os.makedirs(os.path.join(self.home, "mirofish_runs", "run99"))
+        with open(os.path.join(self.home, "mirofish_runs", "run99", "summary.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        out = call([self.rpc(2, "resources/list", {"cursor": first["nextCursor"]}),
+                    self.rpc(3, "resources/list", {"cursor": "../x"}), self.rpc(4, "resources/list", {"cursor": 7}),
+                    self.rpc(5, "resources/list", {"cursor": "run\\invalid"})],
+                   self.home)
+        second = out[2]["result"]
+        self.assertNotIn("nextCursor", second)
+        self.assertNotIn("ui://market-mirror/dashboard", [r["uri"] for r in second["resources"]])
+        seen = [r["uri"] for r in first["resources"] + second["resources"] if r["uri"].endswith("/summary.json")]
+        self.assertEqual(len(seen), 27)
+        self.assertEqual(len(set(seen)), 27)
+        self.assertEqual(out[3]["error"]["code"], -32602)
+        self.assertEqual(out[4]["error"]["code"], -32602)
+        self.assertEqual(out[5]["error"]["code"], -32602)
+
+    @unittest.skipIf(os.name == "nt", "Windows does not allow backslashes in directory names")
+    def test_resources_list_skips_run_names_that_cannot_be_cursors(self):
+        shutil.rmtree(os.path.join(self.home, "mirofish_runs", "demo"))
+        runs = os.path.join(self.home, "mirofish_runs")
+        for i in range(20):
+            run = os.path.join(runs, f"run{i:02d}")
+            os.makedirs(run)
+            with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+        invalid = os.path.join(runs, "run20\\invalid")
+        os.makedirs(invalid)
+        with open(os.path.join(invalid, "summary.json"), "w", encoding="utf-8") as fh:
+            fh.write("{}")
+        # Empty directories are still eligible page entries, even though they expose no resources.
+        os.makedirs(os.path.join(runs, "run21-empty"))
+        for i in range(22, 42):
+            run = os.path.join(runs, f"run{i:02d}")
+            os.makedirs(run)
+            with open(os.path.join(run, "summary.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+
+        first = call([self.rpc(1, "resources/list")], self.home)[1]["result"]
+        second = call([self.rpc(2, "resources/list", {"cursor": first["nextCursor"]})], self.home)[2]["result"]
+        third = call([self.rpc(3, "resources/list", {"cursor": second["nextCursor"]})], self.home)[3]["result"]
+
+        self.assertEqual(first["nextCursor"], "run19")
+        self.assertEqual(second["nextCursor"], "run40")
+        self.assertNotIn("marketmirror://runs/run20\\invalid/summary.json",
+                         [resource["uri"] for resource in second["resources"]])
+        self.assertEqual([r["uri"] for r in third["resources"] if r["uri"].endswith("/summary.json")],
+                         ["marketmirror://runs/run41/summary.json"])
+
+
+class HomeCache(unittest.TestCase):
+    """In-process checks: the CLI is asked at most once, the variables are read on every call, empty answers are kept out."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("mcp_server_under_test", MCP)
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.calls = []
+        self.answers = ["/engine\n"]
+        self.mod.sh = self._fake_sh
+        env = {k: v for k, v in os.environ.items() if k not in ("MARKET_MIRROR_HOME", "MIROFISH_HOME")}
+        patcher = unittest.mock.patch.dict(os.environ, env, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _fake_sh(self, args, timeout=120):
+        self.calls.append(list(args))
+        return {"ok": True, "stdout": self.answers.pop(0) if len(self.answers) > 1 else self.answers[0], "stderr": ""}
+
+    def test_cli_asked_once_then_kept(self):
+        self.assertEqual(self.mod.home(), "/engine")
+        self.assertEqual(self.mod.home(), "/engine")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_env_read_each_call_without_shell(self):
+        os.environ["MARKET_MIRROR_HOME"] = "/first"
+        self.assertEqual(self.mod.home(), "/first")
+        os.environ["MARKET_MIRROR_HOME"] = "/second"
+        self.assertEqual(self.mod.home(), "/second")
+        os.environ.pop("MARKET_MIRROR_HOME")
+        os.environ["MIROFISH_HOME"] = "/third"
+        self.assertEqual(self.mod.home(), "/third")
+        self.assertEqual(self.calls, [])
+
+    def test_empty_answer_not_kept(self):
+        self.answers = ["", "/engine\n"]
+        self.assertEqual(self.mod.home(), "")
+        self.assertEqual(self.mod.home(), "/engine")
+        self.assertEqual(self.mod.home(), "/engine")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_run_names_filter_cursor_invalid_directories(self):
+        with unittest.mock.patch.object(self.mod.os, "listdir", return_value=["valid", "bad\\name", "empty"]), \
+                unittest.mock.patch.object(self.mod.os.path, "isdir", return_value=True):
+            self.assertEqual(self.mod._run_names("/runs"), ["empty", "valid"])
 
 
 if __name__ == "__main__":
