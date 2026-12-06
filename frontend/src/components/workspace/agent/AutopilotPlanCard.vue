@@ -9,10 +9,11 @@
 
       <!-- 2. the plan and its single approval -->
       <section v-if="(plan.status === 'awaiting_approval' || plan.status === 'needs_input') && !editing" class="agent-card agent-approval spend ap-plan" aria-label="Autopilot plan">
-        <header><Plane :size="16" aria-hidden="true" /><b>Autopilot plan</b><span class="ap-status" :data-status="plan.status">{{ statusLabel(plan.status) }}</span></header>
+        <header><Plane :size="16" aria-hidden="true" /><b>Autopilot plan</b><span class="ap-status" :data-status="plan.status">{{ plan.approval?.superseded_at ? 'Needs your approval again' : statusLabel(plan.status) }}</span>
+          <InfoHint label="About this plan" :theme="theme"><span v-for="t in planTips" :key="t" class="ap-tip-line">{{ t }}</span></InfoHint>
+        </header>
         <p class="ap-goal">{{ plan.goal }}</p>
-        <p v-if="plan.summary_line" class="agent-approval-message">{{ plan.summary_line }}</p>
-        <p v-if="plan.approval?.superseded_at" class="ap-note ap-warn" role="note">The changed plan costs more than you approved, so it needs your approval again.</p>
+        <p v-if="plan.summary_line" class="ap-summary-line">{{ plan.summary_line }}</p>
 
         <ol class="ap-plan-steps">
           <li v-for="s in waiting" :key="s.id">
@@ -20,17 +21,10 @@
               <b>{{ s.n }}. {{ s.label }}</b>
               <span class="ap-chip">{{ s.phase }}</span>
               <span class="ap-chip" :data-cost="s.cost">{{ costLabel(s.cost) }}</span>
-              <SimulatedBadge v-if="s.simulated" />
             </div>
-            <p class="ap-note">{{ [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} simulated people` : '', s.why].filter(Boolean).join(' · ') }}</p>
-            <p v-if="s.fallback" class="ap-note">If it fails, the second try changes: <code class="ap-code">{{ s.fallback }}</code></p>
-            <p v-for="n in s.outside_notes" :key="n" class="ap-note"><Globe :size="12" aria-hidden="true" /> {{ capitalize(n) }}.</p>
+            <p v-if="stepLine(s)" class="ap-note">{{ stepLine(s) }}</p>
           </li>
         </ol>
-
-        <ul v-if="plan.notes?.length" class="ap-notes" aria-label="Planning notes">
-          <li v-for="n in plan.notes" :key="n">{{ n }}</li>
-        </ul>
 
         <template v-if="plan.status === 'awaiting_approval'">
           <dl class="agent-spend">
@@ -38,17 +32,14 @@
             <div><dt>Model calls</dt><dd>{{ totals.spendSteps ? totals.calls : 0 }}</dd></div>
             <div><dt>Estimated cost</dt><dd>{{ money(totals.usd) }}</dd></div>
           </dl>
-          <p class="agent-note">A rough estimate at a list price per call; the real cost depends on the model and prompt lengths.<template v-if="!totals.complete"> Some steps can only be priced once earlier steps finish.</template></p>
           <label class="agent-cap">Spending cap (US dollars)
-            <input v-model="cap" type="number" min="0" :max="MAX_CAP" step="0.5" inputmode="decimal" :disabled="acting" aria-describedby="ap-cap-help" />
-            <small id="ap-cap-help">Default: the estimate plus 25%. Model calls stop at the cap, even in the middle of a step. If a result calls for more people than were created, Autopilot may top up the audience to the size you asked for, within the cap.</small>
-            <small v-if="capProblem" class="agent-tool-error" role="alert">{{ capProblem }}</small>
+            <input v-model="cap" type="number" min="0" :max="MAX_CAP" step="0.5" inputmode="decimal" :disabled="acting" />
+            <span v-if="capProblem" class="agent-tool-error" role="alert">{{ capProblem }}</span>
           </label>
           <label v-if="totals.outsideSteps" class="ap-check">
             <input v-model="allowOutside" type="checkbox" :disabled="acting" />
-            <span>Allow contacting outside sites ({{ totals.outsideSteps }} {{ totals.outsideSteps === 1 ? 'step' : 'steps' }}). Unchecked, those steps are skipped.</span>
+            <span>Allow contacting outside sites ({{ totals.outsideSteps }} {{ totals.outsideSteps === 1 ? 'step' : 'steps' }})</span>
           </label>
-          <p class="agent-note">One approval covers only these steps and this cap. Anything else pauses and asks you first. Results come from simulated buyers.</p>
           <div class="agent-options">
             <button type="button" class="primary" :disabled="acting || !!capProblem" @click="approve">Approve and run</button>
             <button type="button" :disabled="acting" @click="openEditor">Change plan</button>
@@ -58,23 +49,24 @@
       </section>
 
       <!-- 3-4. the live timeline and its controls -->
-      <AutopilotTimeline v-if="started && !editing" :plan="plan" :busy="acting" @act="act" />
+      <AutopilotTimeline v-if="started && !editing" :plan="plan" :busy="acting" :theme="theme" @act="act" />
       <section v-if="editing" class="agent-card ap-plan" aria-label="Change the remaining steps">
-        <header><ListOrdered :size="16" aria-hidden="true" /><b>Change the remaining steps</b></header>
+        <header><ListOrdered :size="16" aria-hidden="true" /><b>Change the remaining steps</b>
+          <InfoHint label="About changing the plan" :theme="theme">Remove steps or change how many people a test creates. A plan that costs more needs your approval again; a new step that spends asks when it is reached.</InfoHint>
+        </header>
         <form class="ap-editor" @submit.prevent="saveChange">
-          <p class="agent-note">Remove steps or change how many people a test creates. A plan that costs more needs your approval again; a new step that spends asks when it is reached.</p>
           <ol v-if="rows.length" class="ap-plan-steps">
             <li v-for="r in rows" :key="r.id" :class="{ removed: r.remove }">
               <div class="ap-step-line"><b>{{ r.label }}</b><span class="ap-chip">{{ r.phase }}</span><span class="ap-chip" :data-cost="r.cost">{{ costLabel(r.cost) }}</span></div>
               <div class="ap-edit-row">
-                <label v-if="r.tool === 'market_test' && !r.remove" class="ap-people">Simulated people
+                <label v-if="r.tool === 'market_test' && !r.remove" class="ap-people">People
                   <input v-model="r.people" type="number" min="1" max="500" inputmode="numeric" :disabled="acting" />
                 </label>
                 <button type="button" :disabled="acting" :aria-pressed="r.remove ? 'true' : 'false'" @click="r.remove = !r.remove">{{ r.remove ? 'Keep this step' : 'Remove this step' }}</button>
               </div>
             </li>
           </ol>
-          <p v-else class="agent-note">No steps are left to change.</p>
+          <p v-else class="ap-summary-line">No steps are left to change.</p>
           <div class="agent-actions">
             <button type="submit" class="primary" :disabled="acting">Save changes</button>
             <button type="button" :disabled="acting" @click="editing = false">Cancel</button>
@@ -95,10 +87,10 @@
 
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from 'vue'
-import { Globe, ListOrdered, Plane } from 'lucide-vue-next'
+import { ListOrdered, Plane } from 'lucide-vue-next'
 import MissingInputsCard from './MissingInputsCard.vue'
 import AutopilotTimeline from './AutopilotTimeline.vue'
-import SimulatedBadge from './SimulatedBadge.vue'
+import InfoHint from '../InfoHint.vue'
 import MarkdownText from '../MarkdownText.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
 import {
@@ -165,6 +157,28 @@ function act({ kind, decision, capUsd }) {
   if (kind === 'change') openEditor()
 }
 const capitalize = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1)
+// what each step costs and why, on one visible line; everything else sits behind the (i)
+function stepLine(s) {
+  return [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} people` : '', s.why].filter(Boolean).join(' · ')
+}
+const planTips = computed(() => {
+  const p = plan.value
+  if (!p) return []
+  const t = totals.value
+  const tips = ['The estimate uses a list price per call; the real cost depends on the model and prompt lengths.']
+  if (!t.complete) tips.push('Some steps can only be priced once earlier steps finish.')
+  tips.push('The default cap is the estimate plus 25%. Model calls stop at the cap, even in the middle of a step; a call already running finishes, so the spend can pass the cap by about one call.')
+  tips.push('If a test creates fewer people than you asked for, Autopilot may add the missing people, within the cap.')
+  tips.push('This approval covers only these steps and this cap. Anything else pauses and asks you first.')
+  if (t.outsideSteps) tips.push('Steps that contact outside sites are skipped unless you allow it.')
+  for (const s of waiting.value) {
+    if (s.fallback) tips.push(`Step ${s.n}: if its first try fails, the second try changes ${s.fallback}.`)
+    for (const n of s.outside_notes || []) tips.push(`Step ${s.n} ${n}.`)
+  }
+  tips.push(...(p.notes || []))
+  if (p.simulated) tips.push('Results come from simulated buyers.')
+  return [...new Set(tips)].map(capitalize)
+})
 
 </script>
 
