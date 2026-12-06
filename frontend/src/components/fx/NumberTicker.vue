@@ -65,7 +65,8 @@ onMounted(() => {
   current.value = props.value
   watch(inView, seen => { if (seen) run(reduced.value ? props.value : props.startValue, props.value) }, { immediate: true })
 })
-watch(() => props.value, (to, from) => { if (inView.value) run(Number.isFinite(from) ? current.value : props.startValue, to) })
+// Before the first view the shown number must still follow the value (print, PDF, a tile that is never scrolled to).
+watch(() => props.value, (to, from) => { if (inView.value) run(Number.isFinite(from) ? current.value : props.startValue, to); else current.value = to })
 watch(reduced, r => { if (r) { stop(); current.value = props.value } })
 onBeforeUnmount(stop)
 defineExpose({ el: root })

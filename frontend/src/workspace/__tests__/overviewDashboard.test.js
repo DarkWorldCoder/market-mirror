@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
-  decisionChartOption, decisionClass, decisionLabel, exportPlan, isUnfinished, normalizedDecision, runsLine, unfinishedText
+  decisionChartOption, decisionClass, decisionLabel, exportPlan, isLiveRun, isUnfinished, normalizedDecision, runsLine, unfinishedText
 } from '../overviewInsights.js'
 
 const colors = { text: '#111', muted: '#666', line: '#ddd', accent: '#a80', data: '#456', yes: '#080', maybe: '#a70', no: '#c00' }
@@ -49,8 +49,19 @@ test('a saved running status reads as unfinished, never as live (OV5)', () => {
   assert.equal(isUnfinished({ status: 'running' }), true)
   assert.equal(isUnfinished({ status: 'completed' }), false)
   assert.equal(isUnfinished({}), false)
-  assert.equal(unfinishedText({ status: 'in_progress' }), 'Last saved: in progress')
+  assert.equal(unfinishedText({ status: 'pending' }), 'Last saved: pending')
   assert.equal(unfinishedText({}), '')
+})
+
+test('the overview running label uses the run card rule: live only when fresh or on the backend (OV5)', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z')
+  const fresh = { status: 'running', updated_at: '2026-12-04T11:55:00Z' }
+  const old = { status: 'in_progress', updated_at: '2026-12-03T11:55:00Z' }
+  assert.equal(unfinishedText(fresh, now), 'Running now')
+  assert.equal(isLiveRun(fresh, now), true)
+  assert.equal(unfinishedText(old, now), 'Not running now')
+  assert.equal(isLiveRun(old, now), false)
+  assert.equal(unfinishedText({ ...old, simulation_on_backend: true }, now), 'Running now')
 })
 
 test('the export button says how many runs it writes and the file name shows a filter (#712)', () => {
@@ -69,4 +80,25 @@ test('the reports page sums the runs in one line (OV10)', () => {
   assert.equal(runsLine(runs), '5 runs · 1,081 simulated people · 4 with a decision')
   assert.equal(runsLine([{ name: 'x' }]), '1 run · 0 with a decision')
   assert.equal(runsLine([]), '0 runs · 0 with a decision')
+})
+
+test('an empty run list is told apart only by real request results (review of #956)', async () => {
+  const { runListState } = await import('../overviewInsights.js')
+  assert.equal(runListState({ runs: [{ name: 'a' }] }), 'ready')
+  assert.equal(runListState({ runs: [], loading: true }), 'loading')
+  assert.equal(runListState({ runs: [], checking: true }), 'loading')
+  assert.equal(runListState({ runs: [], error: 'Failed to fetch' }), 'error')
+  assert.equal(runListState({ runs: [], checkError: 'Failed to fetch' }), 'error')
+  assert.equal(runListState({ runs: [] }), 'empty')
+  // the overview no longer reads the cross-run summary's count to decide that the list failed
+  const source = readFileSync(fileURLToPath(new URL('../../components/workspace/WorkspaceOverview.vue', import.meta.url)), 'utf8')
+  assert.doesNotMatch(source, /runsUnavailable = computed\([^\n]*total_runs/)
+  assert.match(source, /const runsUnavailable = computed\(\(\) => listState\.value === 'error'\)/)
+})
+
+test('export writes the rows as shown, in the chosen sort', () => {
+  const source = readFileSync(fileURLToPath(new URL('../../components/workspace/WorkspaceOverview.vue', import.meta.url)), 'utf8')
+  const fn = source.slice(source.indexOf('function exportRuns()'), source.indexOf('</script>'))
+  assert.match(fn, /const list = filteredRuns\.value/)
+  assert.doesNotMatch(fn, /ordered\.value/)
 })

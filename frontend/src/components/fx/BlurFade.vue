@@ -11,7 +11,7 @@
 
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useInView, useReducedMotion } from './composables.js'
+import { EDGE_SAFE_VIEW, useInView, useReducedMotion } from './composables.js'
 
 const props = defineProps({
   as: { type: String, default: 'div' },
@@ -26,7 +26,8 @@ const props = defineProps({
 })
 const root = ref(null)
 const reduced = useReducedMotion()
-const inView = useInView(root)
+// Zero margin and threshold: a short block at the very end of a page still counts as seen.
+const inView = useInView(root, EDGE_SAFE_VIEW)
 const mounted = ref(false)
 onMounted(() => requestAnimationFrame(() => { mounted.value = true }))
 const shown = computed(() => mounted.value && (props.immediate || inView.value))

@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { FileChartColumn, ChartNoAxesCombined, MessagesSquare, Search, UsersRound } from 'lucide-vue-next'
-import { TabsRoot, TabsList, TabsTrigger, TabsContent } from 'reka-ui'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import ChatArtifact from './ChatArtifact.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import ExperimentHighlights from './ExperimentHighlights.vue'
@@ -64,7 +64,7 @@ watch(view, value => {
 
 <template>
   <section class="report-browser" aria-label="Saved reports">
-    <TabsRoot v-model="view">
+    <Tabs v-model="view">
       <TabsList class="report-tabs workspace-modal-tabs" aria-label="Experiment views">
         <TabsTrigger v-if="hasSummary" value="highlights"><ChartNoAxesCombined :size="15" aria-hidden="true" />Highlights</TabsTrigger>
         <TabsTrigger v-if="hasFeed" value="social"><MessagesSquare :size="15" aria-hidden="true" />Social feed</TabsTrigger>
@@ -104,7 +104,7 @@ watch(view, value => {
           </div>
         </div>
       </TabsContent>
-    </TabsRoot>
+    </Tabs>
   </section>
 </template>
 

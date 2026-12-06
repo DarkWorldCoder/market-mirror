@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 import re
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -37,6 +38,21 @@ def engine_home() -> str:
     return os.environ.get("MARKET_MIRROR_HOME") or str(REPO)
 
 
+def engine_python() -> Optional[str]:
+    """Point mm.sh at this server's own Python when the engine checkout has no backend/.venv of its own.
+
+    The app already runs the engine's code, so its interpreter has every dependency. Without this, a checkout
+    started with `uv run` from elsewhere (or a git worktree) made every in-chat tool fail with "not set up yet".
+    """
+    if os.environ.get("MARKET_MIRROR_PYTHON"):
+        return os.environ["MARKET_MIRROR_PYTHON"]
+    venv = Path(engine_home()) / "backend" / ".venv" / "bin" / "python"
+    if os.access(venv, os.X_OK) or not sys.executable:
+        return None
+    os.environ["MARKET_MIRROR_PYTHON"] = sys.executable
+    return sys.executable
+
+
 def mcp():
     """The MCP server module, loaded once. Its home() is the app's engine, and mm.sh subprocesses use the same."""
     global _MODULE
@@ -47,6 +63,7 @@ def mcp():
             spec.loader.exec_module(module)
             module.home = engine_home
             os.environ.setdefault("MARKET_MIRROR_HOME", engine_home())
+            engine_python()
             _MODULE = module
         return _MODULE
 

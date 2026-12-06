@@ -1,7 +1,79 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { beamPath, clamp, easeOutExpo, formatTicker, gaugeDash, mapDots, mapPoint, nextTypingState, percentOf, prefersReducedMotion, seeded, tickerValue } from '../../components/fx/motion.js'
+import { beamPath, clamp, easeOutExpo, formatTicker, gaugeDash, listKeys, mapDots, mapPoint, markerRadius, markerTop, nextTypingState, percentOf, phrasesKey, prefersReducedMotion, seeded, shimmerTag, tickerValue, typingDelay } from '../../components/fx/motion.js'
+import { EDGE_SAFE_VIEW, inViewStep } from '../../components/fx/composables.js'
 import { DOTTED_MAP } from '../../components/fx/dottedMapData.js'
+
+test('a disabled shimmer button is always a real button, so a link cannot navigate', () => {
+  assert.equal(shimmerTag('a', true), 'button')
+  const RouterLink = { name: 'RouterLink' }
+  assert.equal(shimmerTag(RouterLink, true), 'button')
+  assert.equal(shimmerTag(RouterLink, false), RouterLink)
+  assert.equal(shimmerTag('a', false), 'a')
+  assert.equal(shimmerTag(undefined, false), 'button')
+})
+
+test('list keys are unique and survive prepending', () => {
+  const a = listKeys(['x', 'x', 'y'])
+  assert.equal(new Set(a).size, 3, 'duplicate primitives get different keys')
+  const b = listKeys(['z', 'x', 'x', 'y'])
+  assert.deepEqual(b.slice(1), a, 'prepending keeps the older keys')
+  assert.notEqual(listKeys([1])[0], listKeys(['1'])[0], 'number and string differ')
+  const ids = new WeakMap(), counter = { n: 0 }
+  const first = { what: 'clicked' }, second = { what: 'replied' }
+  const k1 = listKeys([first], 'id', ids, counter)
+  const k2 = listKeys([second, first], 'id', ids, counter)
+  assert.equal(k2[1], k1[0], 'an object without an id keeps its sequence key after a prepend')
+  assert.notEqual(k2[0], k2[1])
+  assert.deepEqual(listKeys([{ id: 7 }, { ref: 'r1' }], 'ref'), ['k:7', 'k:r1'], 'itemKey first, then id')
+})
+
+test('map markers: zero is smallest, missing is the fallback, negatives and small shares are safe', () => {
+  assert.equal(markerTop([0.2, 0.5, null, -3, 'x']), 0.5, 'top from positive values only, even below 1')
+  assert.equal(markerTop([0, -1, null]), 1)
+  assert.equal(markerTop([]), 1)
+  const top = 0.5
+  assert.equal(markerRadius(0, top), 0.9, '0 draws at the smallest size')
+  assert.equal(markerRadius(-4, top), 0.9, 'negative clamps to the smallest size')
+  assert.ok(Math.abs(markerRadius(0.5, top) - 2.5) < 1e-9, 'the top value gets the full size')
+  assert.ok(markerRadius(0.25, top) > markerRadius(0.1, top), 'shares below 1 still scale')
+  assert.ok(Math.abs(markerRadius(null, top) - (0.9 + 1.6 * Math.sqrt(0.3))) < 1e-9, 'missing value uses the fallback share')
+  assert.equal(markerRadius(undefined, top), markerRadius(null, top))
+  assert.ok(Number.isFinite(markerRadius('abc', top)) && Number.isFinite(markerRadius(5, 0)), 'never NaN')
+  assert.equal(markerRadius(99, top), markerRadius(0.5, top), 'capped at the top')
+})
+
+test('BlurFade observes with no margin and no threshold, and any intersection counts', () => {
+  assert.deepEqual({ ...EDGE_SAFE_VIEW }, { rootMargin: '0px', threshold: 0 })
+  assert.deepEqual(inViewStep([{ isIntersecting: true, intersectionRatio: 0 }], true), { seen: true, stop: true }, 'an edge-touching element is seen')
+  assert.deepEqual(inViewStep([{ isIntersecting: false, intersectionRatio: 0.01 }], true), { seen: true, stop: true })
+  assert.deepEqual(inViewStep([{ isIntersecting: false, intersectionRatio: 0 }], true), { seen: undefined, stop: false }, 'once: leaving never hides it again')
+  assert.deepEqual(inViewStep([{ isIntersecting: false, intersectionRatio: 0 }], false), { seen: false, stop: false })
+  assert.deepEqual(inViewStep([], true), { seen: undefined, stop: false })
+})
+
+test('typing stops when nothing is left to type and never spins a 0 ms timer', () => {
+  let s = { index: 0, length: 0, deleting: false, hold: 0 }
+  let steps = 0
+  while (!s.done && steps < 100) { s = nextTypingState(['hey'], s, 5); steps++ }
+  assert.equal(s.done, true, 'a single looping phrase finishes')
+  assert.equal(s.text, 'hey')
+  assert.equal(steps, 3, 'done on the step that types the last letter')
+  let t = { index: 0, length: 0, deleting: false, hold: 0 }
+  for (steps = 0; !t.done && steps < 200; steps++) t = nextTypingState(['ab', 'cd'], t, 2, false)
+  assert.equal(t.done, true, 'loop off: done after the last phrase')
+  assert.equal(t.text, 'cd')
+  let u = { index: 0, length: 0, deleting: false, hold: 0 }
+  for (steps = 0; steps < 200; steps++) { u = nextTypingState(['ab', 'cd'], u, 2, true); assert.equal(u.done, false, 'looping several phrases never ends') }
+  assert.equal(nextTypingState([], u).done, true)
+  assert.equal(typingDelay(0), 55, '0 falls back to the default')
+  assert.equal(typingDelay(-5), 55)
+  assert.equal(typingDelay(4), 16, 'never below one frame')
+  assert.equal(typingDelay(60, true), 30)
+  assert.equal(typingDelay(20, true), 16)
+  assert.equal(phrasesKey(['a', 'b']), phrasesKey(['a', 'b']), 'a new array with the same text has the same key')
+  assert.notEqual(phrasesKey(['ab']), phrasesKey(['a', 'b']))
+})
 
 test('reduced motion follows the media query and fails safe', () => {
   const win = (matches) => ({ matchMedia: (q) => ({ matches, media: q }) })

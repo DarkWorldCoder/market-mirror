@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { audienceNumber, loadProblem, queryForTab, runAudience, runCardStats, runHeading, savedStatus } from '../runCard.js'
-import { barsHeight, intentOption, peopleOption, peopleRows, segmentsOption, sharedIntentMax } from '../charts.js'
+import { answerChartHeight, barsHeight, intentOption, peopleOption, peopleRows, segmentsOption, sharedIntentMax } from '../charts.js'
 import { roundTotals, splitAgents, actionsByRound } from '../responses.js'
 import { presentReport } from '../reportPresentation.js'
 
@@ -45,12 +45,62 @@ test('a heading that is only a folder name falls back to the brief, with the fol
 test('a saved running status is only live while the run is on this backend or fresh', () => {
   const now = Date.parse('2026-12-04T12:00:00Z')
   const old = { status: 'running', updated_at: '2026-10-20T10:22:28', simulation_on_backend: false }
-  assert.deepEqual({ ...savedStatus(old, now), savedAt: null }, { status: 'running', live: false, stale: true, label: 'Not running now', savedAt: null })
+  assert.deepEqual({ ...savedStatus(old, now), savedAt: null }, { status: 'running', live: false, unfinished: false, poll: false, stale: true, label: 'Not running now', savedAt: null })
   assert.equal(savedStatus({ ...old, simulation_on_backend: true }, now).live, true)
   assert.equal(savedStatus({ status: 'running', updated_at: '2026-12-04T11:55:00Z' }, now).label, 'Running now')
   assert.equal(savedStatus({ status: 'completed', updated_at: '2026-10-20T10:22:28' }, now).label, '')
   assert.equal(savedStatus({ status: 'idle', mtime: now / 1000 }, now).savedAt.getTime(), now)
   assert.equal(savedStatus(null, now).live, false)
+  // a finished manifest wins over a running status left in run_status.json (fitloop_1000_sonnet)
+  const finished = { ...old, simulation_on_backend: true, manifest: { started_at: '2026-10-19T18:37:18', finished_at: '2026-10-20T10:22:28' } }
+  assert.equal(savedStatus(finished, now).live, false)
+  assert.equal(savedStatus(finished, now).poll, false)
+})
+
+test('a run still in progress keeps polling, and freshness reads the folder mtime as well as updated_at', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z')
+  // started an hour ago, run_status.json not written yet (it is written when results are collected), files changing
+  const going = { status: '', updated_at: '2026-12-04T11:00:00Z', mtime: (now - 60000) / 1000, manifest: { started_at: '2026-12-04T11:00:00Z' } }
+  assert.deepEqual(
+    (({ live, unfinished, poll, label }) => ({ live, unfinished, poll, label }))(savedStatus(going, now)),
+    { live: true, unfinished: true, poll: true, label: 'Running now' }
+  )
+  // started long ago with a recent file change: still live, because the later of updated_at and mtime counts
+  assert.equal(savedStatus({ status: 'running', updated_at: '2026-12-01T09:00:00Z', mtime: (now - 120000) / 1000 }, now).live, true)
+  // no finish recorded and nothing changed for a day: not live, still polled, labelled not finished
+  const quiet = { ...going, mtime: (now - 86400000) / 1000 }
+  assert.deepEqual(
+    (({ live, poll, label }) => ({ live, poll, label }))(savedStatus(quiet, now)),
+    { live: false, poll: true, label: 'Not finished' }
+  )
+  // a run that recorded an error is not polled
+  assert.equal(savedStatus({ ...quiet, manifest: { started_at: 'x', error: 'boom' } }, now).poll, false)
+  // the date shown stays the run's own record, not the folder mtime
+  assert.equal(savedStatus(going, now).savedAt.toISOString(), '2026-12-04T11:00:00.000Z')
+})
+
+test('an unfinished run polls fast only while its folder changed in the last two hours', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z')
+  const manifest = { started_at: '2026-12-04T08:00:00Z' }
+  // fresh: last change 90 minutes ago, not live (over 15 minutes) but still polled fast
+  const fresh = savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 90 * 60000) / 1000, manifest }, now)
+  assert.deepEqual([fresh.live, fresh.poll, fresh.label], [false, true, 'Not finished'])
+  // stale: a CLI killed without writing a finish; nothing changed for three hours, so slow polling only
+  const stale = savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 180 * 60000) / 1000, manifest }, now)
+  assert.deepEqual([stale.live, stale.unfinished, stale.poll, stale.label], [false, true, false, 'Not finished'])
+  // its simulation still on this backend keeps it polled however old the files are
+  assert.equal(savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 180 * 60000) / 1000, manifest, simulation_on_backend: true }, now).poll, true)
+})
+
+test('charts under a chat answer grow with their rows like the Results tab', () => {
+  const mk = { by_segment: Array.from({ length: 30 }, (_, i) => ({ key: `S${i}` })), objections: [{}, {}], by_country: [{}], funnel: [['a', 1], ['b', 2]], pricing: { by_segment: Array(6).fill({}) } }
+  assert.equal(answerChartHeight('segments', mk), 60 + 28 * 30)
+  assert.equal(answerChartHeight('objections', mk), 220)
+  assert.equal(answerChartHeight('by_country', mk), 240)
+  assert.equal(answerChartHeight('funnel', mk), 240)
+  assert.equal(answerChartHeight('pricing', mk), 60 + 28 * 12)
+  assert.equal(answerChartHeight('intent', mk), 240)
+  assert.equal(answerChartHeight('segments', null), 240)
 })
 
 test('a missing run and an unreachable server are different problems', () => {

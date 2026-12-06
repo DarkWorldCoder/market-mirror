@@ -58,7 +58,7 @@ function observe() {
   update()
 }
 onMounted(observe)
-watch(() => [props.container, props.from, props.to, props.curvature], observe)
+watch(() => [props.container, props.from, props.to, props.curvature, props.startYOffset, props.endYOffset], observe)
 onBeforeUnmount(() => observer?.disconnect())
 </script>
 

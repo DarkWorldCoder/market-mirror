@@ -1,5 +1,5 @@
 <script setup>
-import { cn } from "@/lib/utils";
+import { cn } from "@/components/ui/utils";
 
 const props = defineProps({ class: { type: null, required: false } });
 </script>
@@ -8,7 +8,7 @@ const props = defineProps({ class: { type: null, required: false } });
   <span
     data-slot="command-shortcut"
     :class="
-      cn('text-muted-foreground ml-auto text-xs tracking-widest', props.class)
+      cn('text-muted-foreground ml-auto text-caption tracking-widest', props.class)
     "
   >
     <slot />

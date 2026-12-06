@@ -30,7 +30,11 @@
       </label>
     </template>
     <div v-if="!answered" class="agent-options">
-      <button v-for="(o, i) in card.options" :key="o.value" type="button" :class="{ primary: i === 0 && o.value !== 'stop' && o.value !== 'skip' }" :disabled="busy || capInvalid && o.value !== 'stop'" :title="o.detail || ''" @click="choose(o)">{{ o.label }}</button>
+      <template v-for="(o, i) in card.options" :key="o.value">
+        <!-- approving spend is the one primary action on this screen: the shimmer button marks it -->
+        <ShimmerButton v-if="card.kind === 'spend' && isPrimary(o, i)" :disabled="busy || capInvalid" :title="o.detail || ''" @click="choose(o)">{{ o.label }}</ShimmerButton>
+        <button v-else type="button" :class="{ primary: isPrimary(o, i) }" :disabled="busy || capInvalid && o.value !== 'stop'" :title="o.detail || ''" @click="choose(o)">{{ o.label }}</button>
+      </template>
     </div>
     <ul v-if="!answered && details.length" class="agent-option-details">
       <li v-for="o in details" :key="o.value"><b>{{ o.label }}:</b> {{ o.detail }}</li>
@@ -42,10 +46,12 @@
 import { computed, ref } from 'vue'
 import { Gauge, Globe, Wallet } from 'lucide-vue-next'
 import { answerLabel, stepRows, usd } from '../../../workspace/agentChat.js'
+import ShimmerButton from '../../fx/ShimmerButton.vue'
 const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean })
 const emit = defineEmits(['answer'])
 const cap = ref(props.card.max_spend_usd?.suggested ?? '')
 const steps = computed(() => stepRows(props.card.steps))
+const isPrimary = (o, i) => i === 0 && o.value !== 'stop' && o.value !== 'skip'
 const details = computed(() => (props.card.options || []).filter((o) => o.detail && props.card.kind === 'spend'))
 const capInvalid = computed(() => {
   if (!props.card.max_spend_usd || cap.value === '' || cap.value == null) return false

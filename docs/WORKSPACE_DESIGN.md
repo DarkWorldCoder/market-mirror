@@ -12,7 +12,44 @@ The local app opens directly into conversation. It uses Vue 3, the actual 21st.d
 
 ## Tokens and structure
 
-`frontend/src/assets/design-system.css` maps semantic component tokens to the workspace palette. `workspace.css` owns shell geometry and light/dark colors. The main surfaces are a quiet navigation rail, experiment overview, report conversation, and audience/activity inspector. Data tables retain every row through pagination or scrolling.
+`frontend/src/assets/design-system.css` is the only file with raw colour token values. It sets one light and one dark set on the page root, the shell (`.ws`), portalled dialogs and menus (`.ws-overlay`) and the sign-in page (`.mm-auth`): surfaces (`--bg`, `--panel`, `--panel-2`, `--line`), text (`--text`, `--muted`), one gold accent (`--accent`, `--accent-2`, `--primary-foreground`), `--ring`, verdict pairs (`--yes`/`--yes-bg`, `--maybe`/`--maybe-bg`, `--no`/`--no-bg`, each passing 4.5:1 on both panels and on its own fill), `--warm`, `--data` and twelve segment colours (`--seg-1` to `--seg-12`). It also maps them to the Tailwind and shadcn names (`bg-primary`, `text-muted-foreground`, `bg-yes-bg` and so on). `workspace.css`, `workspace-theme.css` and `workspace-features.css` hold layout and decoration and read the tokens; they must not declare tokens of their own.
+
+Type uses seven rem steps with a 12 px minimum: `text-caption` 12, `text-label` 13, `text-body` 14, `text-lead` 16, `text-title` 18, `text-section` 22 and `text-page` 28 (plain CSS reads `var(--text-caption)` and so on). Panel and card titles use the title step; plain CSS can name the role with `var(--text-panel-title)`, `var(--text-section-title)` and `var(--text-page-title)`. Spacing follows Tailwind's 4 px scale with 2 px half steps up to 16 px. Controls have an 8 px radius, cards 12 px, pills are fully round. There is one focus ring: a 2 px `--ring` outline with a 2 px gap (the `focus-ring` utility in components, a global rule elsewhere); only rows inside clipping scroll areas draw it inset. Small controls get a 44 px hit area on touch screens (`touch-target`). In `cn()` use the merge helper in `components/ui/utils.js`, which knows the type scale.
+
+The main surfaces are a quiet navigation rail, experiment overview, report conversation, and audience/activity inspector. Data tables retain every row through pagination or scrolling.
+
+## Components
+
+The kit lives in `frontend/src/components/ui` (shadcn-vue on reka-ui, added with the CLI in `frontend/components.json`). Use it for new markup instead of hand-made controls; old class names still work while pages move over.
+
+| Component | Use it for |
+|---|---|
+| `PageHeader` | The top of every page: the `h1`, one line of description, an optional breadcrumb and the actions. One default (primary) button per page, on the right. |
+| `PageContainer` | The page body. `width="wide"` (1280 px) for dashboards, tables and reports, `width="narrow"` (880 px) for lists, settings and forms. |
+| `Button` | Every action. `default` for the one primary action, `outline` or `secondary` beside it, `ghost` for toolbar and row icons, `destructive` for delete, `link` for inline text actions. Sizes `sm` 32 px, `default` 36 px, `lg` 40 px, `icon`, `icon-sm` and `icon-lg`. An icon-only button needs an `aria-label` and a Tooltip. |
+| `Badge` | Short status: `yes`, `maybe` and `no` for verdicts, `simulated` for simulated numbers, `secondary` or `outline` for neutral tags. |
+| `Tabs` | Switching views of the same thing. `variant="line"` for page-level tabs, the default pill inside cards and dialogs, `orientation="vertical"` for settings sections. Arrow keys, Home and End come built in. |
+| `ToggleGroup` | Filters and modes that stay on the same view (verdict chips, map layers, basemap). Not for navigation. |
+| `Table` | Rows of records with columns (run index, compare, people). Numbers right-aligned with tabular figures. A table wider than its box scrolls and becomes focusable. |
+| `WorkspacePager` (`Pagination`) | Long lists. Keeps every row reachable; a group, not a landmark, so it can sit above and below a list. |
+| `Skeleton` / `LoadingSkeleton` | Loading. Show the shape of what is coming, never "0" or "No results" while data loads. `LoadingSkeleton` adds the status label for screen readers. |
+| `Spinner` | A single control that is busy (a button while it saves). |
+| `Empty` | A list or page with nothing in it: what it is, why it is empty and the one action that fills it. |
+| `Alert` | Inline messages: `destructive` for errors (always with a way out, such as Retry), `warning` for caveats, `success`, and the default for notes. Not for transient confirmations. |
+| `Toaster` (Sonner) | Short confirmations that need no action ("Copied", "Saved"). Mount one `Toaster` in the shell; call `toast()` from `vue-sonner`. |
+| `Tooltip` | Names for icon-only buttons and the full text of clamped titles. Never the only place for important information. Keep `InfoHint` (a Popover) for longer help. |
+| `DropdownMenu` | Row and account actions (rename, move, delete), and controls that overflow on phones. |
+| `Sheet` | Side panels: the phone navigation drawer, filters at 390 px, a person's details. Focus is trapped and returned. |
+| `Breadcrumb` | Where a nested page sits (Reports > run), with the full name in a Tooltip when it is cut. |
+| `NativeSelect` | Plain filters with a few options. |
+| `Select` | A styled pick-one where options need disabling or extra text (the compare pickers). |
+| `Combobox` | Pick one from many with search (people, places). |
+| `Switch` | On/off settings that apply at once. |
+| `Checkbox` | Picking items in a list (people to compare) or a setting saved with a form. |
+| `Collapsible` | Sections that open in place ("9 runs did not finish", saved replies, "Show all"). Carries `aria-expanded`. |
+| `Field` | Form rows: label, control, description and error together, with `aria-invalid` on the control. |
+| `Kbd` | Keyboard shortcuts in text and menus. |
+| `Card`, `Dialog`, `Popover`, `Command`, `Input`, `Label`, `Avatar` | As before: cards for grouped content, dialogs for focused tasks, popovers for small anchored panels, Command for the `/` menu and search. |
 
 ## Data behavior
 

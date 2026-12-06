@@ -46,16 +46,18 @@ def test_mcp_setup_needs_the_setup_token(client):
 def test_mcp_setup_uses_real_paths_and_no_secrets(client, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-live-secret-value-1234567890")
     data = client.get("/api/workspace/mcp-setup", headers=H).json["data"]
-    server = setup.ROOT / "plugin" / "skills" / "market-mirror" / "scripts" / "mcp_server.py"
+    from app.services.workspace_mcp_setup import _stable_root
+    root = _stable_root(setup.ROOT)
+    server = root / "plugin" / "skills" / "market-mirror" / "scripts" / "mcp_server.py"
     assert data["server_path"] == str(server)
     assert data["server_found"] is True
-    assert data["home"] == str(setup.ROOT)
+    assert data["home"] == str(root)
     ids = [c["id"] for c in data["clients"]]
     assert ids == ["claude-desktop", "claude-code", "cursor", "vscode", "codex", "other"]
     desktop = json.loads(next(c for c in data["clients"] if c["id"] == "claude-desktop")["snippet"])
     entry = desktop["mcpServers"]["market-mirror"]
     assert entry["args"] == [str(server)]
-    assert entry["env"] == {"MARKET_MIRROR_HOME": str(setup.ROOT)}
+    assert entry["env"] == {"MARKET_MIRROR_HOME": str(root)}
     vscode = json.loads(next(c for c in data["clients"] if c["id"] == "vscode")["snippet"])
     assert vscode["servers"]["market-mirror"]["type"] == "stdio"
     code = next(c for c in data["clients"] if c["id"] == "claude-code")["snippet"]
@@ -295,3 +297,37 @@ def test_key_check_needs_the_setup_token(client, provider):
     calls, _ = provider
     assert client.post("/api/workspace/settings/test", json={"provider": "openai", "api_key": "sk"}).status_code == 403
     assert not calls
+
+
+def test_mcp_setup_display_hides_the_home_folder_but_copy_keeps_it(client, monkeypatch):
+    from pathlib import Path
+    from app.services import workspace_mcp_setup as mcp
+    home = str(mcp._stable_root(Path(setup.ROOT)).parent)
+    monkeypatch.setattr(mcp.Path, "home", classmethod(lambda cls: Path(home)))
+    data = client.get("/api/workspace/mcp-setup", headers=H).json["data"]
+    desktop = next(c for c in data["clients"] if c["id"] == "claude-desktop")
+    assert home in desktop["snippet"]
+    assert home not in desktop["display"] and "~" in desktop["display"]
+    assert json.loads(desktop["display"])["mcpServers"]["market-mirror"]["env"]["MARKET_MIRROR_HOME"].startswith("~")
+    assert home not in data["home_display"] and home not in data["server_path_display"]
+    assert home not in data["http"]["start_display"]
+
+
+def test_masking_matches_whole_folder_names_only():
+    from app.services.workspace_mcp_setup import _masked
+    assert _masked('"/home/ann/x" "/home/anna/y" "/home/ann"', "/home/ann") == '"~/x" "/home/anna/y" "~"'
+    assert _masked('"C:\\\\Users\\\\ann\\\\x"', "C:\\Users\\ann") == '"~\\\\x"'
+
+
+def test_setup_points_at_the_main_checkout_not_a_worktree(tmp_path):
+    from app.services.workspace_mcp_setup import SERVER_REL, _stable_root
+    main = tmp_path / "repo"
+    (main / SERVER_REL).parent.mkdir(parents=True)
+    (main / SERVER_REL).write_text("")
+    worktree = main / ".claude" / "worktrees" / "agent-x"
+    worktree.mkdir(parents=True)
+    assert _stable_root(worktree) == main
+    lonely = tmp_path / "other" / ".claude" / "worktrees" / "y"
+    lonely.mkdir(parents=True)
+    assert _stable_root(lonely) == lonely
+    assert _stable_root(main) == main
