@@ -105,7 +105,7 @@ defineExpose({ reload: () => load(true) })
 </script>
 
 <template>
-  <section class="bp-enable" :class="{ compact }" :aria-labelledby="compact ? undefined : `${id}-title`" :aria-label="compact ? 'Browser preview' : undefined">
+  <section class="bp-enable" :class="{ compact }" :aria-labelledby="compact ? undefined : `${id}-title`">
     <header v-if="!compact" class="bp-enable-head">
       <Globe :size="17" aria-hidden="true" />
       <h3 :id="`${id}-title`">{{ status?.ready || finished ? 'Browser preview is ready' : 'Browser preview is not set up' }}</h3>
