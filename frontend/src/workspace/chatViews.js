@@ -282,3 +282,12 @@ export function slashView(view, rest = '', { runs = [], run = '' } = {}) {
   }
   return { ...viewSpec(base), ...(CHAT_VIEWS[view]?.kind === 'run' && !target ? { needsRun: true } : {}) }
 }
+
+/**
+ * A message that asks simulated people something or runs a focus group ("Ask Ishita (simulated person 368) from …:",
+ * "Run a focus group with simulated buyers from … about …"). These go to the chat agent, which shows the cost first.
+ */
+export function asksPeople(text) {
+  const t = String(text || '').trim()
+  return /^run a focus group\b/i.test(t) || /^ask\b[^\n]{0,240}\b(?:simulated (?:person|people|buyers?)|buyers?|personas?|customers?)\b/i.test(t)
+}

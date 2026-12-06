@@ -56,7 +56,7 @@ const statusText = computed(() => {
 .agent-tool-body { padding: 0 12px 10px; }
 .agent-tool-body h4 { margin: 10px 0 4px; font-size: 11px; font-weight: 550; color: var(--muted); }
 .agent-tool-body pre { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--panel-2); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.agent-tool-error { margin-top: 8px; color: #c2410c; line-height: 1.6; }
+.agent-tool-error { margin-top: 8px; color: color-mix(in srgb, #c2410c 55%, var(--text)); line-height: 1.6; }
 .spin { animation: agent-spin 1.4s linear infinite; }
 @keyframes agent-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

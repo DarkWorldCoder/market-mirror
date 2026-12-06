@@ -197,6 +197,7 @@ import { evidencePrompt, funnelAnswer, localRunIntent, messageRun, nextStepChips
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
 import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
+import { asksPeople } from '../../workspace/chatViews.js' // [chat-inline]
 import { runLink } from '../../router/index.js'
 import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
@@ -725,6 +726,9 @@ async function send(text, options = {}) {
   const feature = named(text)
   if (feature) { selectFeature(feature); return }
  }
+ // [chat-inline] asking simulated people or running a focus group always goes to the chat agent (which shows the
+ // cost first), never to a saved-file shortcut that happens to match a word like "pricing" in the question
+ if (!options.chip && asksPeople(text)) options = { ...options, chip: { kind: 'agent' } }
  const retried = options.retryId ? messages.value.at(-1) : null
  if (options.retryId && (retried?.id !== options.retryId || retried.role !== 'user')) return
  const previewUrl = retried?.previewUrl || options.previewUrl

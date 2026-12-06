@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CHAT_VIEWS, INSIGHT_PANELS, filterWords, localViewIntent, runNamed, slashView, splitSlash, viewIntro, viewSpec, viewTab } from '../chatViews.js'
+import { CHAT_VIEWS, INSIGHT_PANELS, asksPeople, filterWords, localViewIntent, runNamed, slashView, splitSlash, viewIntro, viewSpec, viewTab } from '../chatViews.js'
 import { featureCatalog, searchFeatures } from '../featureCatalog.js'
 import { seedFilters, buildPeople } from '../peopleExplorer.js'
 import { RUN_CARD_TABS } from '../runCard.js'
@@ -149,4 +149,10 @@ test('the all-experiments overview opens from plain requests and /experiments, f
   assert.equal(f.cost, 'free')
   assert.ok(f.aliases.includes('overview'))
   assert.match(viewIntro({ view: 'experiments' }), /no model call/)
+})
+
+test('asking simulated people or running a focus group is recognised, so it goes to the agent', () => {
+  for (const t of ['Ask Ishita Deshmukh (simulated person 368) from Fitloop: what is the thing you like?', 'Ask one of the simulated buyers from Fitloop: would you pay $9?',
+    'Run a focus group with simulated buyers from Fitloop about whether $9 a month feels fair. Show me the cost before anything runs.', 'ask the personas about pricing']) assert.equal(asksPeople(t), true, t)
+  for (const t of ['show the pricing', 'what would people pay?', 'Ask about my results', 'show the people']) assert.equal(asksPeople(t), false, t)
 })
