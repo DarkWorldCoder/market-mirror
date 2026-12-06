@@ -74,6 +74,20 @@ def test_context_resolution_open_named_last_two_and_ambiguous():
     assert route("show results", runs=EV_RUNS[:1])["arguments"]["run"] == "fitloop_market_3000"
 
 
+def test_request_words_in_run_names_do_not_name_the_run():
+    runs = [{"name": "csca_meta_results", "title": "CSCA meta results"}, *EV_RUNS]
+    assert route("show results", runs=runs)["kind"] == "clarify"           # not "the run called ...results"
+    assert route("show results of csca_meta_results", runs=runs)["arguments"]["run"] == "csca_meta_results"
+
+
+def test_shared_card_label_prefers_the_open_run():
+    runs = [{"name": "market3000_mixed", "title": "Fitloop, one 3,000-person market: 1,000 people each"},
+            {"name": "market3000_attempt1", "title": "Fitloop, one 3,000-person market: first attempt"}]
+    text = "Ask Ishita (simulated person 368) from Fitloop, one 3,000-person market: what do you like?"
+    assert route(text, runs=runs, open_run="market3000_attempt1")["arguments"]["run"] == "market3000_attempt1"
+    assert route(text, runs=runs)["arguments"]["message"] == "what do you like?"
+
+
 def test_shortlist_comes_from_the_registry_at_runtime_including_future_tools():
     assert "run_query" not in T.all_tools()           # added by another branch, not here yet
     sl = R.shortlist("how many women in kenya said no", reg())

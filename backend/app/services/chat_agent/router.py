@@ -215,9 +215,14 @@ def shortlist(text: str, reg: Dict[str, Dict[str, Any]], *, k: int = SHORTLIST, 
 # ---------------------------------------------------------------------------------------------------- runs
 
 
+# words in run names that are also request words ("csca_meta_results" is not named by "show results")
+RUN_GENERIC = frozenset(("run", "runs", "test", "tests", "experiment", "simulation", "one", "market", "person", "people", "check",
+                         "results", "result", "report", "reports", "mixed", "small", "full", "fast", "launch", "ads", "meta"))
+
+
 def _run_terms(r: Dict[str, Any]) -> List[str]:
     return [t for t in re.findall(r"[a-z0-9]+", fold(f"{r.get('name', '')} {r.get('title') or ''}"))
-            if t not in _STOP and t not in ("run", "test", "experiment", "simulation", "one", "market", "person", "people")]
+            if t not in _STOP and t not in RUN_GENERIC and t not in V.VOCAB]
 
 
 def match_runs(text: str, runs: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], int]]:
@@ -241,11 +246,17 @@ def match_runs(text: str, runs: List[Dict[str, Any]]) -> List[Tuple[Dict[str, An
     return sorted(out, key=lambda x: -x[1])
 
 
-def run_by_label(label: str, runs: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The run behind a shortened card label ("Fitloop, one 3,000-person mar…")."""
+def run_by_label(label: str, runs: List[Dict[str, Any]], prefer: Sequence[Optional[str]] = ()) -> Optional[Dict[str, Any]]:
+    """The run behind a shortened card label ("Fitloop, one 3,000-person mar…"). Card labels cut a title at its first
+    colon, so two runs can share one; the run open in the chat (or in context) wins among those that fit."""
     lab = fold(label).strip().rstrip("…").rstrip(".").strip()
     if not lab:
         return None
+    by_name = {r.get("name"): r for r in runs}
+    for name in prefer:
+        r = by_name.get(name)
+        if r and any(c and (c == lab or c.startswith(lab)) for c in (fold(str(r.get("title") or "")), fold(str(name)))):
+            return r
     for r in runs:
         for cand in (r.get("title"), r.get("name")):
             c = fold(str(cand or ""))
@@ -478,7 +489,8 @@ def direct_ask(text: str, runs: List[Dict[str, Any]], *, open_run: Optional[str]
     by_name = {r.get("name"): r for r in runs}
     m = ASK_DRAFT.match(text or "")
     if m:
-        run = run_by_label(m.group("label"), runs) or by_name.get(open_run) or by_name.get(ctx.get("run"))
+        run = run_by_label(m.group("label"), runs, prefer=(open_run, ctx.get("run"))) or by_name.get(open_run) \
+            or by_name.get(ctx.get("run"))
         person = {"id": int(m.group("id")), "name": m.group("name").strip()[:120]}
         return {"kind": "direct", "tool": "ask_buyers", "arguments": ask_call(person, run, m.group("q")),
                 "label": f"Asked {person['name']}", "why": "your message names the person and the run",
@@ -516,8 +528,17 @@ def is_multi_step(text: str) -> bool:
 
 def _clarify(question: str, names: List[str], runs: List[Dict[str, Any]], resume: Dict[str, Any]) -> Dict[str, Any]:
     titles = {r.get("name"): r for r in runs}
-    opts = [{"value": n, "label": (titles.get(n) or {}).get("title") or n,
-             "detail": f"{(titles.get(n) or {}).get('people') or '?'} simulated people"} for n in names[:MAX_PICKER]]
+
+    def short(n):            # the card label the chat already uses: the title up to its first colon or bracket
+        title = str((titles.get(n) or {}).get("title") or n)
+        return (re.split(r"[:(]", title)[0].strip() or title)[:60]
+    labels = [short(n) for n in names[:MAX_PICKER]]
+    opts = []
+    for n, label in zip(names[:MAX_PICKER], labels):
+        people = (titles.get(n) or {}).get("people")
+        if labels.count(label) > 1:          # two runs share a short title: tell them apart
+            label += f" · {people} people" if people else f" · {n}"
+        opts.append({"value": n, "label": label, "detail": f"{people or '?'} simulated people"})
     return {"kind": "clarify", "question": question, "options": opts, "resume": resume, "why": "several saved runs fit"}
 
 
@@ -772,7 +793,8 @@ def routed_message(call: Dict[str, Any], result: Any, runs: List[Dict[str, Any]]
                 msg = msg[:-1] + f", in {f['country']}."
             chips = {"results": ["Who said no?", "Compare with last run", "What should I test next?"],
                      "objections": ["Objections by country", "Ask the buyers about price", "What should I test next?"]}
-            return msg, chips.get(intent or "", ["Show results", "Who said no?"])
+            shown = fold(call.get("label") or "")
+            return msg, [c for c in chips.get(intent or "", ["Show results", "Who said no?"]) if fold(c) != shown]
         return (f"{VIEW_TITLES.get(view, 'View')}.", [])
     return (f"{call.get('label') or guides.title(name)}: done.", [])
 

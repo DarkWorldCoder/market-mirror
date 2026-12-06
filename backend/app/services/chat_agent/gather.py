@@ -165,6 +165,7 @@ def guess_product(*, runs: List[Dict[str, Any]], project: Optional[Dict[str, Any
     for r in runs or []:
         title = str(r.get("title") or r.get("name") or "")
         name = re.split(r"[,:(\-–]| v\d", title)[0].strip()
+        name = re.sub(r"\s+(launch|test|check|run|market|simulation|study|mixed|population)\b.*$", "", name, flags=re.I).strip()
         if name:
             return name[:120]
     return None
@@ -306,8 +307,12 @@ def step(state: Dict[str, Any], reply: Optional[str], *, runs, profile) -> Dict[
     """Advance one turn. Returns {kind: ask, message, chips} | {kind: form, fields} | {kind: done, goal, budget}."""
     defaults = smart_defaults(runs, profile)
     if reply is not None:
-        if V.is_phrase(reply, FORM_WORDS):
+        if V.is_phrase(reply, V.CONTINUE):
+            reply = None                     # "continue" is not an answer: ask the open question again
+            state["rounds"] = max(0, int(state.get("rounds") or 0) - 1)
+        elif V.is_phrase(reply, FORM_WORDS):
             return {"kind": "form", "fields": form_fields(state, defaults)}
+    if reply is not None:
         if V.is_phrase(reply, V.DEFAULTS) or re.search(r"\b(use|go with) (the )?defaults?\b", fold(reply)):
             use_defaults(state, defaults)
         elif fold(reply).strip() in ("something else", "no", "nope", "other"):
