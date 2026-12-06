@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><ShieldCheck :size="16" aria-hidden="true" />How much to trust these results</h2><p>Each run gets a grade from A to D based on what it recorded: how many people answered, repeat runs, and checks against real answers.</p></div></div>
+    <div class="ovi-head"><div><h2 :id="headingId"><ShieldCheck :size="16" aria-hidden="true" />How much to trust these results</h2></div><InfoHint label="How runs are graded">Each run gets a grade from A to D based on what it recorded: how many people answered, repeat runs, and checks against real answers. Locking a forecast before real results arrive lets you keep an honest score, misses included.</InfoHint></div>
     <p v-if="!trust.graded && !trust.calibrated && !forecasts.locked" class="ovi-empty">No run has results to grade yet.</p>
     <template v-else>
       <ul v-if="trust.graded" class="ovi-grades" aria-label="Runs per evidence grade">
@@ -21,7 +21,7 @@
       </ul>
       <div class="ovi-ledger">
         <h3>Locked forecasts</h3>
-        <p v-if="!forecasts.locked" class="ovi-note">No forecasts locked yet. Locking one before real results arrive lets you keep an honest score, misses included.</p>
+        <p v-if="!forecasts.locked" class="ovi-note">No forecasts locked yet.</p>
         <template v-else>
           <p class="ovi-note">{{ forecasts.locked }} locked · {{ forecasts.scored }} scored<template v-if="forecasts.checks"> · {{ forecasts.hits }} of {{ forecasts.checks }} checks hit</template></p>
           <ul class="ovi-ledger-list" aria-label="Locked forecasts, newest first">
@@ -38,11 +38,12 @@
 </template>
 
 <script setup>
-import { computed, useId } from 'vue'
 import ChatRunLink from '../chat/ChatRunLink.vue'
+import { computed, useId } from 'vue'
 import { CircleCheck, CircleDashed, CircleX, Clock, Info, ShieldCheck } from 'lucide-vue-next'
 import { gradeCounts, gradeText, outcomeText, trustNudge } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ trust: { type: Object, required: true }, forecasts: { type: Object, required: true }, totalRuns: { type: Number, default: 0 }, runs: { type: Array, default: () => [] } })
 const headingId = `ovi-trust-heading-${useId()}`
@@ -61,7 +62,7 @@ function summary(e) {
 </script>
 
 <style scoped>
-/* in the chat a run link is a button (ChatRunLink): the same look as the page's link */
+/* [chat-inline] in the chat a run link is a button (ChatRunLink): the same look as the page's link */
 .ovi-trust-runs .chat-run-link { flex: 1; min-width: 0; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .ovi-trust-runs .chat-run-link:hover, .ovi-ledger-list .chat-run-link:hover { color: var(--accent); }
 .ovi-ledger-list .chat-run-link { display: block; font-weight: 550; text-align: left; overflow-wrap: anywhere; }

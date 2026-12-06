@@ -13,8 +13,11 @@ import { signedIn } from './workspace/account'
 
 const app = createApp(App)
 
-// One locale for every number, currency and date in the shell.
-watch(i18n.global.locale, setFormatLocale, { immediate: true })
+// One locale for every number, currency and date in the shell, and the page language for screen readers.
+watch(i18n.global.locale, (locale) => {
+  setFormatLocale(locale)
+  document.documentElement.lang = locale || 'en'
+}, { immediate: true })
 
 app.use(router)
 app.use(i18n)

@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><MessageSquareWarning :size="16" aria-hidden="true" />What stops people across all experiments</h2><p>The reasons simulated people gave for not taking the offer, merged across runs.</p></div></div>
+    <div class="ovi-head"><div><h2 :id="headingId"><MessageSquareWarning :size="16" aria-hidden="true" />What stops people across all experiments</h2></div><InfoHint label="How objections are counted">The reasons simulated people gave for not taking the offer, merged across runs. Counts are simulated people; the same people can appear in more than one run.</InfoHint></div>
     <p v-if="!rows.length" class="ovi-empty">No objections recorded yet. They appear once a run includes a buyer survey.</p>
     <template v-else>
       <ol class="ovi-bars" :aria-label="`Top ${rows.length} objections across runs`">
@@ -9,7 +9,6 @@
           <div class="ovi-bar" aria-hidden="true"><span :style="{ width: widths[i] + '%' }"></span></div>
         </li>
       </ol>
-      <p class="ovi-note">Counts are simulated people. The same people can appear in more than one run.</p>
     </template>
   </section>
 </template>
@@ -19,6 +18,7 @@ import { computed, useId } from 'vue'
 import { MessageSquareWarning } from 'lucide-vue-next'
 import { barWidths } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ objections: { type: Array, default: () => [] } })
 const headingId = `ovi-obj-heading-${useId()}`

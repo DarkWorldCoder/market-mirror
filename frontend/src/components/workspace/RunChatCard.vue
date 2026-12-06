@@ -8,12 +8,12 @@
           <span class="rcc-kicker"><FileChartColumn :size="13" aria-hidden="true" />Saved run<template v-if="stats.folder && stats.folder !== stats.title"> · <code>{{ stats.folder }}</code></template><template v-if="status.label"> · {{ status.label }}</template></span>
           <h3 :title="stats.title || name">{{ stats.title || name }}</h3>
         </div>
-        <span v-if="stats.decision" class="dw-decision rcc-verdict" :class="stats.tone">Simulated verdict: <b>{{ stats.decisionLabel }}</b></span>
+        <span v-if="stats.decision" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Verdict: </span><VerdictBadge :decision="stats.decision" :label="stats.decisionLabel" size="sm" /></span>
         <span v-else class="dw-decision rcc-verdict">No verdict saved</span>
       </header>
       <p v-if="stats.summary" class="rcc-summary">{{ stats.summary }}</p>
       <ul v-if="stats.numbers.length" class="rcc-numbers" aria-label="Key numbers, simulated">
-        <li v-for="n in stats.numbers" :key="n.key"><b>{{ n.value }}</b><span>{{ n.label }}</span><small>{{ n.note ? `${n.note} · ` : '' }}simulated</small></li>
+        <li v-for="n in stats.numbers" :key="n.key"><b>{{ n.value }}</b><span>{{ n.label }}</span><small v-if="n.note">{{ n.note }}</small></li>
       </ul>
 
       <p v-if="error" class="rcc-error rcc-inline-error" role="alert">{{ error }}</p>
@@ -51,7 +51,6 @@
             <p v-else-if="activity.error" class="rcc-error" role="alert">{{ activity.error }} <button type="button" class="rcc-link" @click="loadActivity">Try again</button></p>
             <template v-else-if="activity.loaded">
               <RunActivity :timeline="activity.timeline" :panel="activity.panel" :agents="activity.agents" :index="activity.index" :theme="theme" />
-              <p class="rcc-note">Recorded actions from the simulation. Saved results do not mean anything is running now.</p>
             </template>
           </template>
 
@@ -64,7 +63,7 @@
             <LoadingSkeleton v-if="brain.loading" :lines="4" label="Loading the brain response" />
             <p v-else-if="brain.error" class="rcc-error" role="alert">{{ brain.error }} <button type="button" class="rcc-link" @click="loadBrain">Try again</button></p>
             <BrainResponseSection v-else-if="brainReady" :brain="brain.data" :feed="brain.feed" :theme="theme" />
-            <p v-else-if="brain.loaded" class="rcc-empty">This run saved no brain response. It is an optional research add-on (TRIBE v2) that runs on your own server.</p>
+            <p v-else-if="brain.loaded" class="rcc-empty rcc-empty-row"><span>This run saved no brain response.</span><InfoHint :theme="theme" label="About the brain response">An optional research add-on (TRIBE v2) that runs on your own server.</InfoHint></p>
           </template>
         </div>
       </template>
@@ -81,7 +80,6 @@
             <button v-if="signedIn && canEdit && inWorkspace === false" type="button" :disabled="indexBusy" @click="addToWorkspace"><span>Add to this workspace</span></button>
             <button v-else-if="signedIn && canEdit && inWorkspace" type="button" :disabled="indexBusy" @click="removeFromWorkspace"><span>Remove from this workspace</span></button>
             <template v-if="choices.length">
-              <p>Compare side by side. Free, no model call.</p>
               <button v-for="c in choices" :key="c.name" type="button" @click="moreOpen = false; compareWith(c.name)"><span>{{ c.title }}</span><small v-if="c.decision" class="dw-decision" :class="decisionTone(c.decision)">{{ decisionText(c.decision) }}</small></button>
             </template>
           </PopoverContent>
@@ -93,7 +91,6 @@
         <Popover v-model:open="compareOpen">
           <PopoverTrigger as-child><button type="button" :disabled="!choices.length" :title="choices.length ? 'Compare side by side, free' : 'Save a second run to compare'"><GitCompare :size="15" aria-hidden="true" />Compare with…</button></PopoverTrigger>
           <PopoverContent class="ws-overlay rcc-compare-menu" :data-theme="theme" align="start">
-            <p>Compare side by side. Free, no model call.</p>
             <button v-for="c in choices" :key="c.name" type="button" @click="compareWith(c.name)"><span>{{ c.title }}</span><small v-if="c.decision" class="dw-decision" :class="decisionTone(c.decision)">{{ decisionText(c.decision) }}</small></button>
           </PopoverContent>
         </Popover>
@@ -103,7 +100,6 @@
         <RouterLink :to="fullPageLink"><ExternalLink :size="15" aria-hidden="true" />Open full page</RouterLink>
         <button v-if="downloadFile" type="button" :disabled="downloading" @click="save"><Download :size="15" aria-hidden="true" />{{ downloading ? 'Downloading…' : 'Download report' }}</button>
       </footer>
-      <p class="rcc-note rcc-foot">Asking a person and focus groups use model calls. You see the cost and approve it first.</p>
     </template>
   </section>
 </template>
@@ -113,6 +109,7 @@ import { RouterLink } from 'vue-router'
 import { Download, Ellipsis, ExternalLink, FileChartColumn, GitCompare, Link2, MessageCircleQuestion, UsersRound } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '../ui/popover'
 import LoadingSkeleton from './LoadingSkeleton.vue'
+import VerdictBadge from '../fx/VerdictBadge.vue'
 import ReadableReport from './ReadableReport.vue'
 import { api, download } from '../../workspace/api.js'
 import { canEdit, signedIn } from '../../workspace/account.js'
@@ -120,6 +117,8 @@ import { presentReport } from '../../workspace/reportPresentation.js'
 import { decisionText, decisionTone } from '../../workspace/compareRuns.js'
 import { brainRows } from '../../workspace/brainResponse.js'
 import { cardTabs, compareChoices, fullPageTab, hasFeed, loadProblem, moveTab, queryForTab, reportDownloadFile, resultsFile, runCardStats, savedStatus, tabForView } from '../../workspace/runCard.js'
+import { runPageLink } from '../../router/links.js'
+import InfoHint from './InfoHint.vue'
 // each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
 const lazy = (loader, label) => defineAsyncComponent({
   loader, delay: 120,
@@ -140,7 +139,7 @@ const inWorkspace = ref(null)
 const indexBusy = ref(false)
 async function copyLink() {
   try {
-    await navigator.clipboard.writeText(new URL(`/workspace/runs/${encodeURIComponent(props.name)}`, location.origin).toString())
+    await navigator.clipboard.writeText(new URL(runPageLink(props.name), location.origin).toString())
     copiedLink.value = true
     setTimeout(() => { copiedLink.value = false }, 2000)
   } catch { /* the browser refused the clipboard */ }
@@ -211,7 +210,7 @@ const spendHint = 'Uses model calls. You see the cost and approve it first.'
 
 const stats = computed(() => runCardStats(detail.value, { index: savedIndex.value }))
 const status = computed(() => savedStatus(detail.value))
-const fullPageLink = computed(() => ({ path: `/workspace/runs/${props.name}`, query: queryForTab({}, fullPageTab(tab.value)) }))
+const fullPageLink = computed(() => ({ path: runPageLink(props.name), query: queryForTab({}, fullPageTab(tab.value)) }))
 const tabs = computed(() => cardTabs(detail.value?.files, tab.value))
 const brainReady = computed(() => brainRows(brain.data, brain.feed).length > 0)
 const choices = computed(() => compareChoices(props.runs, props.name))
@@ -363,16 +362,17 @@ async function save() {
 .run-chat-card > .ws-skeleton, .run-chat-card > .rcc-error { padding: 18px; }
 .rcc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 18px 0; }
 .rcc-title { min-width: 0; }
-.rcc-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550; color: var(--muted); }
+.rcc-kicker { display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); font-weight: 550; color: var(--muted); }
 .rcc-title h3 { margin: 4px 0 0; font-size: 15px; font-weight: 600; line-height: 1.4; letter-spacing: -.1px; overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
-.rcc-verdict { flex-shrink: 0; margin-top: 2px; font-size: 11.5px; font-weight: 550; line-height: 1.7; padding: 1px 10px; white-space: nowrap; }
+.rcc-verdict { flex-shrink: 0; margin-top: 2px; font-size: var(--text-caption); font-weight: 550; line-height: 1.7; padding: 1px 10px; white-space: nowrap; }
 .rcc-verdict b { font-weight: 700; }
+.rcc-verdict-badge { padding: 0; line-height: 1; }
 .rcc-summary { margin: 8px 18px 0; font-size: 13px; line-height: 1.6; color: var(--text); }
 .rcc-numbers { list-style: none; margin: 12px 0 0; padding: 0 18px; display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .rcc-numbers li { display: grid; gap: 1px; padding: 9px 12px; border-radius: 11px; background: var(--panel-2); min-width: 0; }
 .rcc-numbers b { font-size: 17px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rcc-numbers span { font-size: 12px; color: var(--text); }
-.rcc-numbers small { font-size: 11px; color: var(--warm); }
+.rcc-numbers small { font-size: var(--text-caption); color: var(--warm); }
 /* line tabs, the same look as the run page; the first tab's text lines up with the title above */
 .rcc-tabs { display: flex; flex-wrap: nowrap; gap: 20px; margin-top: 14px; padding: 0 18px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
 .rcc-tabs::-webkit-scrollbar { display: none; }
@@ -380,11 +380,9 @@ async function save() {
 .rcc-tabs [role='tab']:hover { color: var(--text); }
 .rcc-tabs [role='tab'][aria-selected='true'] { color: var(--text); font-weight: 600; }
 .rcc-tabs [role='tab'][aria-selected='true']::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.rcc-tabs [role='tab']:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
-.rcc-kicker code { font-size: 11px; color: var(--muted); }
+.rcc-kicker code { font-size: var(--text-caption); color: var(--muted); }
 .rcc-inline-error { margin: 10px 18px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--no) 40%, var(--line)); border-radius: 10px; background: color-mix(in srgb, var(--no) 7%, var(--panel)); }
 .rcc-panel { padding: 16px 18px; min-width: 0; max-height: 640px; overflow: auto; overscroll-behavior: contain; }
-.rcc-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .rcc-panel :deep(.report-browser) { margin-top: 12px; }
 .rcc-audience { margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; }
 .rcc-panel :deep(.social-feed-platform), .rcc-panel :deep(.social-feed-card) { padding: 0; }
@@ -393,7 +391,7 @@ async function save() {
 .rcc-link:hover { text-decoration: underline; }
 .rcc-empty { margin: 0; padding: 18px; border: 1px dashed var(--line); border-radius: 12px; color: var(--muted); font-size: 12.5px; line-height: 1.6; text-align: center; }
 .rcc-error { margin: 0; font-size: 12.5px; color: var(--text); }
-.rcc-note { margin: 12px 0 0; font-size: 11px; line-height: 1.6; color: var(--muted); }
+.rcc-note { margin: 12px 0 0; font-size: var(--text-caption); line-height: 1.6; color: var(--muted); }
 .rcc-actions { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 18px 0; border-top: 1px solid var(--line); }
 .rcc-actions > button, .rcc-actions > a { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 500; text-decoration: none; cursor: pointer; white-space: nowrap; }
 .rcc-actions > button:hover:not(:disabled), .rcc-actions > a:hover { background: var(--panel-2); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
@@ -401,7 +399,7 @@ async function save() {
 .rcc-actions svg { color: var(--muted); flex-shrink: 0; }
 .rcc-foot { padding: 0 18px 14px; margin-top: 8px; }
 :global(.rcc-compare-menu.ws-overlay) { width: 300px !important; max-width: calc(100vw - 32px); padding: 6px !important; background: var(--panel) !important; color: var(--text) !important; border-color: var(--line) !important; border-radius: 12px !important; }
-:global(.rcc-compare-menu > p) { margin: 4px 8px 6px; font-size: 11px; color: var(--muted); }
+:global(.rcc-compare-menu > p) { margin: 4px 8px 6px; font-size: var(--text-caption); color: var(--muted); }
 :global(.rcc-compare-menu > button > span:has(svg)) { display: inline-flex; align-items: center; gap: 8px; }
 :global(.rcc-compare-menu > button:disabled) { opacity: .5; cursor: not-allowed; }
 :global(.rcc-compare-menu > button) { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
@@ -421,4 +419,9 @@ async function save() {
   .rcc-actions > .rcc-more-btn { grid-column: 1 / -1; }
   .rcc-foot { padding: 0 14px 14px; }
 }
+.rcc-actions { padding-bottom: 14px; }
+.rcc-empty-row { display: flex; align-items: center; gap: 6px; }
+/* the shared ring, drawn inside where the tab row clips its edges */
+.rcc-tabs [role='tab']:focus-visible { outline-offset: -2px; border-radius: 6px; }
+.rcc-panel:focus-visible { outline-offset: -2px; }
 </style>

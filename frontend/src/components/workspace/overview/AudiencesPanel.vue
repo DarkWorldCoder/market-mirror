@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><UsersRound :size="16" aria-hidden="true" />Audiences you keep testing</h2><p>Groups of simulated people that came up in the most runs, with the share who said they would take the offer.</p></div></div>
+    <div class="ovi-head"><div><h2 :id="headingId"><UsersRound :size="16" aria-hidden="true" />Audiences you keep testing</h2></div><InfoHint label="How audiences are counted">Groups of simulated people that came up in the most runs, with the share who said they would take the offer. Bars show how many runs included the group. Rates are weighted by group size.</InfoHint></div>
     <p v-if="!rows.length" class="ovi-empty">No audience groups recorded yet.</p>
     <template v-else>
       <ol class="ovi-bars" :aria-label="`${rows.length} audience groups, most frequent first`">
@@ -10,7 +10,6 @@
           <small class="ovi-bar-meta">In {{ row.runs }} {{ plural(row.runs, { one: 'run', other: 'runs' }) }} · {{ number(row.people) }} simulated {{ plural(row.people, { one: 'person', other: 'people' }) }}</small>
         </li>
       </ol>
-      <p class="ovi-note">Bars show how many runs included the group. Rates are simulated and weighted by group size.</p>
     </template>
   </section>
 </template>
@@ -20,6 +19,7 @@ import { computed, useId } from 'vue'
 import { UsersRound } from 'lucide-vue-next'
 import { barWidths, pct } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ segments: { type: Array, default: () => [] } })
 const headingId = `ovi-aud-heading-${useId()}`

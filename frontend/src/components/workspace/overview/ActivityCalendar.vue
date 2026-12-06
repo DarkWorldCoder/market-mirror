@@ -1,7 +1,7 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
     <div class="ovi-head">
-      <div><h2 :id="headingId"><CalendarDays :size="16" aria-hidden="true" />When you ran experiments</h2><p>Saved runs per day over the last six months. Pick a day to see its runs in the table below.</p></div>
+      <div><h2 :id="headingId"><CalendarDays :size="16" aria-hidden="true" />When you ran experiments</h2></div><InfoHint label="About this calendar">Saved runs per day over the last six months. Pick a day to see its runs in the table below.</InfoHint>
       <button v-if="selected" type="button" class="ovi-chip" @click="$emit('select-day', '')"><X :size="13" aria-hidden="true" />Clear day</button>
     </div>
     <p v-if="!cal.shown" class="ovi-empty">No runs in the last six months<template v-if="cal.earlier">; {{ cal.earlier }} older {{ plural(cal.earlier, { one: 'run is', other: 'runs are' }) }} still in the table</template>.</p>
@@ -30,6 +30,7 @@ import { computed, nextTick, ref, useId, watch } from 'vue'
 import { CalendarDays, X } from 'lucide-vue-next'
 import { calendarWeeks, dayLabel } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
+import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ activity: { type: Array, default: () => [] }, selected: { type: String, default: '' } })
 const headingId = `ovi-cal-heading-${useId()}`
