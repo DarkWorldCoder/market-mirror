@@ -11,6 +11,7 @@
       <template v-else-if="c.type === 'artifact'">
         <AgentViewCard v-if="c.kind === 'view'" :artifact="c" :runs="runs" :theme="theme" @action="(a) => emit('run-action', a)" @loaded="(d) => emit('run-loaded', d)" />
         <ResultsCard v-else-if="c.kind === 'results'" :artifact="c" @open="(run) => emit('open-run', run)" />
+        <RunIndexCard v-else-if="c.kind === 'run_index'" :card="c" :theme="theme" /><!-- [run-index] -->
       </template>
     </template>
     <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
@@ -32,6 +33,8 @@ import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import PendingAnswer from '../chat/PendingAnswer.vue'
 import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStatus.js'
+import { defineAsyncComponent } from 'vue'
+const RunIndexCard = defineAsyncComponent(() => import('../results/RunIndexCard.vue')) // [run-index]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' } })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)
