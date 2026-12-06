@@ -3,11 +3,11 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
-// the colour tokens live in design-system.css (light on :root/.ws, dark on [data-theme='dark'])
+// the colour tokens live in design-system.css (light on .ws and overlays, dark on [data-theme='dark'])
 const tokens = read('../../assets/design-system.css')
 const cards = read('../../components/workspace/agent/agent-cards.css')
 const features = read('../../assets/workspace-features.css')
-const LIGHT = ':root, .ws, .ws-overlay, .mm-auth {'
+const LIGHT = '.ws, .ws-overlay, .mm-auth, .ws-light {'
 const DARK = ".ws[data-theme='dark']"
 
 // Value of a custom property inside the first block whose selector matches `selector`.

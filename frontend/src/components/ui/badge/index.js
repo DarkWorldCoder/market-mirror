@@ -2,8 +2,8 @@ import { cva } from "class-variance-authority";
 
 export { default as Badge } from "./Badge.vue";
 
-// Status and verdict pills: default (accent), secondary (neutral), outline, destructive, the verdict set yes / maybe /
-// no (text and fill pairs that pass 4.5:1 in light and dark) and simulated for the "Simulated" label.
+// Status and verdict pills: default (accent), secondary (neutral), outline, destructive and the verdict set yes / maybe /
+// no (text and fill pairs that pass 4.5:1 in light and dark). The workspace shows no "Simulated" chips.
 export const badgeVariants = cva(
   "focus-ring inline-flex w-fit shrink-0 items-center justify-center gap-1 overflow-hidden whitespace-nowrap rounded-full border px-2 py-0.5 text-caption font-medium transition-[color,background-color] [&>svg]:pointer-events-none [&>svg]:size-3",
   {
@@ -16,7 +16,6 @@ export const badgeVariants = cva(
         yes: "border-transparent bg-yes-bg text-yes",
         maybe: "border-transparent bg-maybe-bg text-maybe",
         no: "border-transparent bg-no-bg text-no",
-        simulated: "border-warm/50 bg-transparent text-warm",
       },
     },
     defaultVariants: { variant: "default" },
