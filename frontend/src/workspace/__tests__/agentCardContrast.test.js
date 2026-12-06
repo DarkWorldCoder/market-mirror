@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
-// theme tokens live in the design system (assets/design-system.css)
-const css = read('../../assets/design-system.css')
+// the colour tokens live in design-system.css (light on .ws and overlays, dark on [data-theme='dark'])
+const tokens = read('../../assets/design-system.css')
 const cards = read('../../components/workspace/agent/agent-cards.css')
 const features = read('../../assets/workspace-features.css')
+const LIGHT = '.ws, .ws-overlay, .mm-auth, .ws-light {'
+const DARK = ".ws[data-theme='dark']"
 
 // Value of a custom property inside the first block whose selector matches `selector`.
 function token(source, selector, name) {
@@ -35,24 +37,23 @@ const primaryText = (theme) => {
   assert.ok(rule, 'primary button rule not found')
   const color = rule[1].match(/(?:^|;|\s)color:\s*([^;]+)/)[1].trim()
   const v = color.match(/^var\(--([\w-]+)\)$/)
-  if (v) return token(css, theme, v[1])
+  if (v) return token(tokens, theme, v[1])
   return color === 'white' ? '#ffffff' : color
 }
 
 test('primary agent card buttons keep 4.5:1 text contrast in dark mode', () => {
-  const dark = primaryText(".ws[data-theme='dark']")
-  const accent = token(css, ".ws[data-theme='dark']", 'accent')
+  const dark = primaryText(DARK)
+  const accent = token(tokens, DARK, 'accent')
   const ratio = contrast(dark, accent)
   assert.ok(ratio >= 4.5, `dark primary button text contrast ${ratio.toFixed(2)}:1 is below 4.5:1`)
-  assert.equal(primaryText(':root, .ws,'), '#ffffff', 'light mode primary button text should stay white')
+  assert.equal(primaryText(LIGHT), '#ffffff', 'light mode primary button text should stay white')
 })
 
 test('project dialog submit keeps 4.5:1 text contrast in dark mode', () => {
-  const overlay = ".ws-overlay[data-theme='dark']"
   const rule = features.match(/\.ws-overlay(?:\[data-theme='dark'\])? \.direct-project-actions button\[type='submit'\][^{]*\{([^}]*)\}/)
   assert.ok(rule, 'project dialog submit rule not found')
   const v = rule[1].match(/color:\s*var\(--([\w-]+)\)/)
   assert.ok(v, 'project dialog submit text should use a theme token')
-  const ratio = contrast(token(css, overlay, v[1]), token(css, overlay, 'accent'))
+  const ratio = contrast(token(tokens, DARK, v[1]), token(tokens, DARK, 'accent'))
   assert.ok(ratio >= 4.5, `dark project submit text contrast ${ratio.toFixed(2)}:1 is below 4.5:1`)
 })

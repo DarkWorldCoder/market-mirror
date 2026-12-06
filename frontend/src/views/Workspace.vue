@@ -148,8 +148,8 @@
         <dl class="ws-shortcut-list"><div v-for="k in shortcuts" :key="k.what"><dt><kbd v-for="x in k.keys" :key="x">{{ x }}</kbd></dt><dd>{{ k.what }}</dd></div></dl>
       </DialogContent>
     </Dialog>
-    <!-- the one toast host for the workspace (kit Sonner); call toast() from vue-sonner anywhere in the shell -->
-    <Toaster :theme="theme" position="bottom-right" close-button />
+    <!-- One toaster for the shell: toast() from vue-sonner shows short confirmations such as Copied or Saved. -->
+    <Toaster :theme="theme" position="bottom-right" />
   </div>
 </template>
 
@@ -610,6 +610,8 @@ onMounted(() => {
   refreshTimer = setInterval(refreshVisible, 15000)
 })
 onUnmounted(() => {
+  // The theme on <html> is for portalled workspace overlays; pages outside the shell start without it.
+  delete document.documentElement.dataset.theme
   systemTheme?.removeEventListener?.('change', onSystemTheme)
   window.removeEventListener('mm-account-changed', onAccountChanged)
   window.removeEventListener('mm-workspace-renamed', onAccountChanged)

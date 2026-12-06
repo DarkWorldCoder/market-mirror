@@ -8,12 +8,14 @@
 
 /* ============================================================================================================
    Design tokens: the only place in the app with raw colour values for the workspace, its dialogs and sign-in.
-   Light is the default; dark applies when the page root, the shell (.ws), a portalled overlay (.ws-overlay) or the
-   sign-in page (.mm-auth) carries data-theme="dark". Workspace.vue mirrors the theme onto <html>, so portalled
-   reka-ui content (menus, tooltips, sheets, toasts) picks the right set without a class of its own.
+   They are set on the shell (.ws), portalled overlays (.ws-overlay) and the sign-in page (.mm-auth) only, never on
+   :root, so pages outside the workspace keep their own fallbacks. Light is the default; dark applies when that
+   element carries data-theme="dark" or, for an overlay without a theme of its own, when <html> does (Workspace.vue
+   mirrors the theme onto <html> while it is mounted). The kit's portalled content (tooltips, menus, selects,
+   sheets, combobox lists) carries .ws-overlay itself.
    Text pairs pass 4.5:1 on --panel, --panel-2 and --bg; verdict text also passes on its own --*-bg fill.
    ============================================================================================================ */
-:root, .ws, .ws-overlay, .mm-auth {
+.ws, .ws-overlay, .mm-auth, .ws-light {
   /* surfaces */
   --bg: #eef0fb;
   --panel: #ffffff;
@@ -35,7 +37,7 @@
   --no: #9e444e;
   --no-bg: #f8e6e8;
   --destructive-foreground: #ffffff;
-  --warm: #a55c32;
+  --warm: #9a5228;
   --data: #4b5563;
   /* 12 segment colours for charts, maps and legends (fills and marks, not body text) */
   --seg-1: #3b6fb6; --seg-2: #d2691e; --seg-3: #2e8b74; --seg-4: #b5487a; --seg-5: #7a68c9; --seg-6: #8a7a12;
@@ -46,7 +48,7 @@
   --shadow: 0 2px 5px rgb(57 54 100 / 2%), 0 14px 45px rgb(74 72 122 / 5%);
   --radius: 12px;
 }
-:root[data-theme='dark'], .ws[data-theme='dark'], .ws-overlay[data-theme='dark'], .mm-auth[data-theme='dark'],
+.ws[data-theme='dark'], .ws-overlay[data-theme='dark'], .mm-auth[data-theme='dark'],
 :root[data-theme='dark'] .ws-overlay:not([data-theme='light']) {
   --bg: #202335;
   --panel: #292d42;
@@ -137,7 +139,7 @@
 @utility touch-target {
   position: relative;
   @media (pointer: coarse) {
-    &::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+    &::before { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
   }
 }
 
@@ -147,7 +149,9 @@
   .ws input, .ws textarea, .ws select, .ws-overlay input, .ws-overlay textarea, .ws-overlay select { border: 0 solid var(--line); font: inherit; color: inherit; background-color: transparent; }
   .ws a, .ws-overlay a { color: inherit; text-decoration: none; }
   .ws code, .ws-overlay code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.92em; }
-  :where(.ws, .ws-overlay, .mm-auth) :focus-visible, :where(.ws-overlay):focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  html, body { font-family: 'Geist', ui-sans-serif, system-ui, sans-serif; }
+  .ws-overlay { color: var(--text); }
+  :where(.ws, .ws-overlay, .mm-auth, [data-slot]) :focus-visible, :where(.ws-overlay):focus-visible { outline: 2px solid var(--ring, currentColor); outline-offset: 2px; }
   [data-slot] { border-color: var(--line); }
   /* kit components also render in portals outside .ws: give their controls and lists the same reset */
   :where(button, input, textarea, select)[data-slot], :where([data-slot]) :where(button, input, textarea, select) { background-color: transparent; border: 0 solid var(--line); font: inherit; color: inherit; }
@@ -156,7 +160,6 @@
 }
 
 .ws, .ws-overlay, .mm-auth, .workflow-app { font-family: 'Geist', ui-sans-serif, system-ui, sans-serif; font-optical-sizing: auto; -webkit-font-smoothing: antialiased; }
-.ws-overlay { color: var(--text); }
 
 @media (prefers-reduced-motion: reduce) {
   [data-slot] { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

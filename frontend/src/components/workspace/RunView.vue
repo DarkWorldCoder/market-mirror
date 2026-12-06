@@ -208,7 +208,7 @@ const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loadi
 import { api, download, openHtml } from '../../workspace/api.js'
 import InfoHint from './InfoHint.vue'
 import {
-  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
+  answerChartHeight, barsHeight, creativesOption, decisionText, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })

@@ -265,7 +265,7 @@
 }
 @media (pointer: coarse) {
   .ws .direct-chat :is(.direct-composer-options > button, .an-composer-toolbar button) { position: relative; }
-  .ws .direct-chat :is(.direct-composer-options > button, .an-composer-toolbar button)::after { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
+  .ws .direct-chat :is(.direct-composer-options > button, .an-composer-toolbar button)::before { content: ''; position: absolute; left: 50%; top: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translate(-50%, -50%); }
 }
 
 /* Sidebar labels use the same readable contrast as navigation text. */
@@ -293,3 +293,7 @@ html:has(.ws[data-theme='dark']) { background: #212438; }
   .ws .ws-side .ws-search-sticky { animation: ws-search-stuck linear both; animation-timeline: scroll(nearest block); animation-range: 0 8px; }
 }
 @keyframes ws-search-stuck { from { background: transparent; } to { background: var(--bg); } }
+
+/* The guided setup (/start, /workflows/:id) has no dark styles yet, so in a dark shell it stays a light page on its
+   own rounded surface (.ws-light keeps the light tokens) instead of dark text on the dark canvas. */
+.ws[data-theme='dark'] .workflow-app.in-shell { background: var(--panel); border-radius: 12px; }
