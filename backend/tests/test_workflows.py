@@ -345,3 +345,47 @@ def test_job_and_appeal_results_say_what_they_measure(client):
     assert r["metric_label"] == "Mean simulated chance of giving" and "to give" in r["verdict"]
     assert r["variants"][1]["mean"] == 0.3 and r["variants"][0]["moved_by"] == ["One family's story"]
     assert "Where the money goes" in r["variants"][0]["objections"]
+
+
+def test_three_versions_run_and_pick_the_top_two_gap(client):
+    """The chat form allows two to four ideas; every person sees each version and the lead is read off the top two."""
+    c, fake, _ = client
+    three = {**INPUTS, "variants": [*INPUTS["variants"], {"text": "Train at home before work."}]}
+    record = new(c, three)
+    assert [v["label"] for v in record["inputs"]["variants"]] == ["Version A", "Version B", "Version C"]
+    quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
+    assert quote["later_calls"] == 4 * 3 and quote["usd_per_call"] == w.USD_PER_CALL
+    assert quote["rough_usd"] == round(quote["estimated_calls"] * w.USD_PER_CALL, 2)
+    assert quote["rough_usd_total"] == round((quote["estimated_calls"] + 12) * w.USD_PER_CALL, 2)
+    assert not fake.calls
+    record = approve(c, record, "prepare")
+    assert data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))["remaining_items"] == 12
+    record = approve(c, record, "test")
+    assert record["stages"]["test"]["status"] == "completed" and len(record["exposures"]) == 12
+    result = w.result(record)
+    assert result["verdict"].startswith("Version B") and result["what_differed"].startswith("The top two versions")
+    assert "Version C: Train at home before work." in result["worksheet"]
+
+
+@pytest.mark.parametrize("variants", [[{"text": "Only one"}], [{"text": str(i)} for i in range(5)]])
+def test_variant_count_is_two_to_four(client, variants):
+    c, _, _ = client
+    assert c.post("/api/workflows", json={"inputs": {**INPUTS, "variants": variants}}).status_code == 400
+
+
+def test_duplicate_among_three_versions_is_refused_before_spend(client):
+    c, fake, _ = client
+    record = new(c, {**INPUTS, "variants": [*INPUTS["variants"], {"text": "Workouts that fit your day."}]})
+    assert c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}).status_code == 400
+    assert not fake.calls
+
+
+def test_source_url_returns_title_and_description_without_model_calls(client, monkeypatch):
+    c, fake, _ = client
+    from app.services import cro_and_sparring
+    monkeypatch.setattr(cro_and_sparring, "fetch_url_snapshot", lambda url: {
+        "url": url, "title": "Fitloop | Run your first 5k", "meta_description": "A running app for beginners.",
+        "h1": "Start running today", "text": "Fitloop helps beginners run."})
+    page = data(c.post("/api/workflows/source", json={"url": "https://fitloop.app"}))
+    assert page["title"] == "Fitloop | Run your first 5k" and page["description"] == "A running app for beginners."
+    assert page["h1"] == "Start running today" and page["text"] == "Fitloop helps beginners run." and not fake.calls

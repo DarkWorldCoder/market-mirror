@@ -97,6 +97,19 @@ def integer(value, low, high, label):
     return value
 
 
+MIN_VARIANTS, MAX_VARIANTS, LETTERS = 2, 4, "ABCD"
+# A rough planning price per model call (about one claude-haiku-4-5 call), the same default as the MCP server.
+USD_PER_CALL = 0.005
+
+
+def usd_per_call():
+    try:
+        value = float(os.environ.get("MARKET_MIRROR_USD_PER_CALL", USD_PER_CALL))
+    except ValueError:
+        return USD_PER_CALL
+    return value if math.isfinite(value) and value > 0 else USD_PER_CALL
+
+
 def normalize(data):
     if not isinstance(data, dict):
         raise ValueError("inputs must be an object")
@@ -104,8 +117,9 @@ def normalize(data):
     if not isinstance(recipe, str) or recipe not in IDS:
         raise ValueError("Choose a supported recipe")
     variants = data.get("variants", [{"text": ""}, {"text": ""}])
-    if not isinstance(variants, list) or len(variants) != 2 or not all(isinstance(v, dict) for v in variants):
-        raise ValueError("Provide exactly two variants")
+    if not isinstance(variants, list) or not MIN_VARIANTS <= len(variants) <= MAX_VARIANTS \
+            or not all(isinstance(v, dict) for v in variants):
+        raise ValueError(f"Provide {MIN_VARIANTS} to {MAX_VARIANTS} variants")
     amount = data.get("ad_budget")
     if amount is not None and (isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount) or amount < 0):
         raise ValueError("Advertising budget must be a nonnegative number")
@@ -118,7 +132,7 @@ def normalize(data):
             "seed": integer(data.get("seed", 7), 0, 1000000, "Seed"), "seeds": 1,
             "ad_budget": amount, "currency": text(data, "currency", 8) or "USD",
             "claim_evidence": text(data, "claim_evidence", 4000),
-            "variants": [{"id": f"v{i+1}", "label": text(v, "label", 80) or f"Version {'AB'[i]}",
+            "variants": [{"id": f"v{i+1}", "label": text(v, "label", 80) or f"Version {LETTERS[i]}",
                           "text": text(v, "text", 8000)} for i, v in enumerate(variants)]}
 
 
@@ -127,9 +141,10 @@ def validate_ready(inputs):
         if not inputs[key]:
             raise ValueError(f"Add {key.replace('_', ' ')} before preparing the audience")
     if any(not v["text"] for v in inputs["variants"]):
-        raise ValueError("Add both variants before preparing the audience")
-    if inputs["variants"][0]["text"] == inputs["variants"][1]["text"]:
-        raise ValueError("The variants are identical. Change one to make a comparison.")
+        raise ValueError("Add every variant before preparing the audience")
+    texts = [v["text"] for v in inputs["variants"]]
+    if len(set(texts)) < len(texts):
+        raise ValueError("Two variants are identical. Change one to make a comparison.")
     if any(CLAIM.search(v["text"]) for v in inputs["variants"]) and not inputs["claim_evidence"]:
         raise ValueError("Add the source for customer, testimonial, guarantee or cancellation claims, or remove those claims")
     if inputs["recipe"] in ("saas", "ecommerce") and not inputs["facts"]:
@@ -265,19 +280,27 @@ def estimate(wid, phase):
             raise Conflict("Finish preparing and reviewing the audience first")
         if record["provider"]["fingerprint"] != current["fingerprint"]:
             raise Conflict("Provider settings changed. Create a new comparison to prepare a compatible audience.")
+    arms = len(record["inputs"]["variants"])
+    per_exposure = 2 if record["inputs"]["recipe"] in ("email", "landing") else 1
     remaining = max(0, record["inputs"]["people"] - len(record["people"])) if phase == "prepare" else \
-        len(record["people"]) * 2 - len(record["exposures"])
+        len(record["people"]) * arms - len(record["exposures"])
     # Preparation writes compact cards in batches of five. Recipe engines may
     # make auxiliary calls and retry malformed answers: this is a disclosed
     # planning allowance, not a dollar quote or a promise to use every call.
-    expected = math.ceil(remaining / 5) if phase == "prepare" else remaining * (2 if record["inputs"]["recipe"] in ("email", "landing") else 1)
+    expected = math.ceil(remaining / 5) if phase == "prepare" else remaining * per_exposure
     planned = expected * 3
     used = record["stages"].get(phase, {}).get("calls_used", 0)
+    # The comparison is approved separately after the people are reviewed; its size is shown up front.
+    later = record["inputs"]["people"] * arms * per_exposure if phase == "prepare" else 0
+    price = usd_per_call()
     return {"phase": phase, "digest": fingerprint(record, phase, current), "provider": current,
             "remaining_items": remaining, "calls_used": used, "suggested_call_limit": min(1000, max(1, used + planned)),
             "estimated_calls": expected, "retry_allowance": planned, "cost_usd": None, "cost_basis": "unavailable",
             "explanation": "Cost unavailable: model pricing and prompt lengths vary. Set a total model-call limit for this stage, including retries. SDK retries are disabled; provider-internal billing may differ.",
-            "ad_budget": record["inputs"]["ad_budget"], "ad_budget_note": "Planning context only; no advertising spend or publishing."}
+            "ad_budget": record["inputs"]["ad_budget"], "ad_budget_note": "Planning context only; no advertising spend or publishing.",
+            "later_calls": later, "usd_per_call": price, "rough_usd": round(expected * price, 2),
+            "rough_usd_total": round((expected + later) * price, 2),
+            "rough_usd_high": round((planned + later * 3) * price, 2)}
 
 
 def approve(wid, phase, supplied_digest, limit, retry=False):
@@ -375,10 +398,11 @@ def run(wid, phase, task_id):
                         with locked(wid) as record:
                             record["failed_exposures"] = errors
                             save(record)
-                    tm.update_task(task_id, progress=int(95 * len(record["exposures"]) / (len(record["people"]) * 2)),
-                                   message=f"{len(record['exposures'])} of {len(record['people']) * 2} exposures saved")
+                    total = len(record["people"]) * len(inputs["variants"])
+                    tm.update_task(task_id, progress=int(95 * len(record["exposures"]) / total),
+                                   message=f"{len(record['exposures'])} of {total} exposures saved")
                     if get(wid)["stages"][phase]["calls_used"] >= get(wid)["stages"][phase]["call_limit"]:
-                        if len(record["exposures"]) < len(record["people"]) * 2:
+                        if len(record["exposures"]) < total:
                             raise engine.CallLimitReached("Model-call limit reached. Saved exposures are preserved; increase the limit and retry remaining work.")
             if errors:
                 raise RuntimeError(f"{len(errors)} exposures did not return usable answers. Saved answers are preserved; check the provider and retry remaining exposures.")
@@ -405,8 +429,9 @@ def run(wid, phase, task_id):
 def default_worksheet(record):
     i = record["inputs"]
     return (f"# Real-world test: {i['name']}\n\nHypothesis: [What could be clearer?]\n\n"
-            f"Audience: {i['audience']} — {i['country']}\n\nVersion A: {i['variants'][0]['text']}\n\n"
-            f"Version B: {i['variants'][1]['text']}\n\nHold fixed: offer, audience, channel and timing.\n\n"
+            f"Audience: {i['audience']} — {i['country']}\n\n"
+            + "".join(f"Version {LETTERS[n]}: {v['text']}\n\n" for n, v in enumerate(i["variants"]))
+            + "Hold fixed: offer, audience, channel and timing.\n\n"
             "Method: randomly assign real participants to one version.\nPrimary measure: [Choose before testing]\n"
             "Sample and stopping rule: [Choose before testing]\nBudget and owner: [Add]\n"
             "Observed results: [Add real counts, dates and source]\nDecision: [Keep, change or investigate]\n\n"
@@ -437,13 +462,15 @@ def result(record):
     complete = record["stages"].get("test", {}).get("status") == "completed"
     means = [g["mean"] for g in groups]
     comparable = complete and all(m is not None for m in means)
-    gap = abs(means[0] - means[1]) if comparable else None
-    # A small descriptive difference is inconclusive, not a significance test.
-    lead = groups[0 if means[0] > means[1] else 1]["label"] if comparable and gap > 0.05 else None
+    # With more than two versions the gap is between the top two; a small descriptive gap is inconclusive.
+    order = sorted(range(len(groups)), key=lambda n: means[n], reverse=True) if comparable else []
+    gap = means[order[0]] - means[order[1]] if comparable else None
+    lead = groups[order[0]]["label"] if comparable and gap > 0.05 else None
     objections = [value for group in groups for value in group["objections"]]
     next_action = (f"Investigate this simulated concern first: “{objections[0][:180]}”. Check whether the relevant factual detail is missing from the copy; change only that detail, then test with real people.") if objections else \
         "Ask real participants to explain each version in their own words. Investigate missing or confusing details before choosing a version."
-    what_differed = (f"The two versions differ by {gap * 100:.1f} percentage points in this simulation's descriptive score.") if comparable else \
+    pair = "The top two versions" if len(groups) > 2 else "The two versions"
+    what_differed = (f"{pair} differ by {gap * 100:.1f} percentage points in this simulation's descriptive score.") if comparable else \
         "The comparison is incomplete or lacks comparable scores. Review the saved evidence and remaining work."
     # ads, saas, ecommerce and regional all use the ad scorer (workflow_engine.test_one reads p_click).
     metrics = {"ads": "Mean simulated click likelihood", "saas": "Mean simulated click likelihood",
