@@ -321,7 +321,7 @@ button.ovi-cal-cell:hover { border-color: var(--text); }
 @media (max-width: 760px) {
   .ws .ws-run > .ws-tabs button { min-height: 44px !important; }
   .ws .direct-chat .direct-messages .direct-followups button { min-height: 40px; }
-  .ws .direct-chat .direct-messages .direct-message-actions button { min-height: 36px; }
+  .ws .direct-chat .direct-messages .direct-message-actions button { min-width: 40px; min-height: 40px; }
   .ws .ws-side .ws-history a, .ws .ws-side .ws-nav a, .ws .ws-side .ws-nav button { min-height: 40px; }
 }
 /* dialogs and popovers render outside .ws: give them the workspace palette, so the accent, tab underline and

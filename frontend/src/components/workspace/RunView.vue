@@ -77,7 +77,7 @@
           <ArtifactExplorer :name="name" :files="detail.files || []" :theme="theme" />
 
           <details class="ws-run-questions" :open="askOpen || undefined" @toggle="askOpen = $event.target.open"><summary><ChevronRight :size="16" class="run-step-chevron" aria-hidden="true" />Ask about this experiment</summary>
-          <div class="ws-chat" aria-live="polite">
+          <div class="ws-chat">
             <div v-for="(m, i) in messages" :key="i" class="ws-msg" :class="{ me: m.role === 'user' }">
               <small>{{ m.role === 'user' ? 'You' : m.who || 'MarketMirror' }}<span v-if="m.role !== 'user' && m.simulated" class="ws-run-sim">Simulated</span></small>{{ m.text }}
               <ol v-if="m.transcript" class="ws-run-transcript">
@@ -91,6 +91,7 @@
             </div>
             <p v-if="busy" class="ws-note">Thinking…</p>
           </div>
+          <p class="sr-only" role="status" aria-live="polite">{{ lastAnnouncement }}</p>
 
           <div class="ws-dock">
             <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
@@ -142,6 +143,7 @@
                 <button class="ws-send" :disabled="!draft.trim() || busy" aria-label="Send" @click="ask(draft)">↑</button>
               </div>
               <p class="ws-note">{{ modeNote }}</p>
+              <span class="ws-sr-only" aria-live="polite">{{ modeAnnounce }}</span>
             </div>
           </div>
           </details>
@@ -181,7 +183,9 @@ import ArtifactExplorer from './ArtifactExplorer.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import BrainResponseSection from './BrainResponseSection.vue'
 import LandingAnalysis from './LandingAnalysis.vue'
+import { announcementFor } from '../../workspace/chatAnnounce.js'
 import { brainRows } from '../../workspace/brainResponse.js'
+import { modeIndexFromShortcut } from '../../workspace/runModeShortcut.js'
 import { funnelRows, pricingText, reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { hasFeed, loadProblem, queryForTab, reportDownloadFile, runCardStats, runHeading, savedStatus } from '../../workspace/runCard.js'
 // each tab's view loads on first use: a skeleton while its code arrives, a plain message if it cannot load
@@ -199,7 +203,7 @@ const PeopleExplorer = lazy(() => import('./PeopleExplorer.vue'), 'Loading the s
 const SocialFeedPlatform = lazy(() => import('./SocialFeedPlatform.vue'), 'Loading the social feed')
 import { api, download, openHtml } from '../../workspace/api.js'
 import {
-  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption
+  answerChartHeight, barsHeight, creativesOption, decisionText, decisionTone, intentOption, localAnswer, objectionsOption, palette, peopleOption, peopleRows, segmentsOption, showsIntentStep
 } from '../../workspace/charts.js'
 
 const props = defineProps({ name: { type: String, required: true }, theme: { type: String, default: 'light' } })
@@ -230,6 +234,13 @@ watch(() => [tab.value, !!detail.value], ([id]) => nextTick(() => {
   else if (right + pad > row.scrollLeft + row.clientWidth) row.scrollLeft = right + pad - row.clientWidth
 }), { immediate: true })
 const messages = ref([]), draft = ref(''), busy = ref(false), focused = ref(false), active = ref(0)
+// the only text in the chat's live region: one short line per new message, never a transcript.
+// A role=status region speaks only when its text changes, so every other message ends in a
+// no-break space: two identical replies in a row still differ and are both spoken.
+const lastAnnouncement = computed(() => {
+  const said = announcementFor(messages.value[messages.value.length - 1])
+  return said && messages.value.length % 2 === 0 ? `${said} ` : said
+})
 const mode = ref('run'), personId = ref(null), scroller = ref(null)
 const modes = [
   { id: 'run', label: 'From the results', title: 'Answers from the saved files; no model call' },
@@ -237,7 +248,7 @@ const modes = [
   { id: 'report', label: 'Report agent', title: 'One or more model calls to your provider' },
   { id: 'focus', label: 'Focus group', title: 'About 4 model calls per person per question' }
 ]
-const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false)
+const groupSize = ref(5), groupSegment = ref(''), askOpen = ref(false), modeAnnounce = ref('')
 const downloading = ref(false), opening = ref(false)
 
 const storeKey = computed(() => `mm-chat-${props.name}`)
@@ -310,9 +321,14 @@ function refreshVisibleRun() {
 }
 function onVisible() { if (!document.hidden && detail.value && status.value.poll) load(true) }
 function onModeKey(e) {
-  if (!e.altKey || !/^[1-4]$/.test(e.key)) return
+  const index = modeIndexFromShortcut(e, tab.value)
+  if (index < 0) return
   e.preventDefault()
-  mode.value = modes[Number(e.key) - 1].id
+  mode.value = modes[index].id
+  askOpen.value = true
+  // clear first, then set on the next tick, so pressing the same shortcut again still changes the live region
+  modeAnnounce.value = ''
+  nextTick(() => { modeAnnounce.value = `Chat mode: ${modes[index].label}` })
 }
 onMounted(() => {
   refreshTimer = setInterval(refreshVisibleRun, 8000)
@@ -417,7 +433,8 @@ const steps = computed(() => {
   const out = [first]
   if (feed.value) out.push({ id: 'feed', title: 'Ads scrolled in realistic feeds', chart: creativesOption(feed.value), chartTitle: 'Expected click-through per ad', open: true })
   if (mk.value) {
-    out.push({ id: 'intent', title: 'Buyer survey answered', chart: intentOption(mk.value), chartTitle: 'Purchase intent', open: true })
+    const intent = intentOption(mk.value)
+    if (showsIntentStep(mk.value, intent)) out.push({ id: 'intent', title: 'Buyer survey answered', chart: intent, chartTitle: 'Purchase intent', open: true })
     const seg = segmentsOption(mk.value)
     if (seg) out.push({ id: 'segments', title: 'Which audience to target', chart: seg, chartTitle: 'Would convert by segment', height: barsHeight(mk.value.by_segment.length), text: mk.value.segment_shrink?.note, open: true })
     const obj = objectionsOption(mk.value)
