@@ -311,6 +311,32 @@ Guarded PNG screenshot for an opaque observation session; frame=0 or1, expires a
 
 Returns: image/png
 
+### `GET /api/workspace/browser/support`
+
+Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install.
+
+Returns: {ready,package,chromium,sandbox,problem,reason,command,download_mb,install:{allowed,reason},install_job}
+
+### `POST /api/workspace/browser/support/install`
+
+Queue the browser preview install job (fixed uv steps, one at a time); this computer with the setup token or a team workspace owner; off with MM_ALLOW_BROWSER_INSTALL=0.
+
+Request body:
+
+```json
+{
+  "confirm": true
+}
+```
+
+Returns: {job_id,started,ready,progress}
+
+### `GET /api/workspace/browser/support/install/{job_id}`
+
+Progress of the browser preview install: state, step, percent, output lines, error and the final readiness.
+
+Returns: {job_id,state,progress,step,steps,label,lines,error,status}
+
 ### `GET /api/workspace/local-models`
 
 Explicit bounded loopback-only installed-model discovery; refresh=1 refreshes cache, hosted workers skip unconfigured defaults.
