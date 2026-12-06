@@ -89,12 +89,12 @@ def test_shared_card_label_prefers_the_open_run():
 
 
 def test_shortlist_comes_from_the_registry_at_runtime_including_future_tools():
-    assert "run_query" not in T.all_tools()           # added by another branch, not here yet
     sl = R.shortlist("how many women in kenya said no", reg())
     assert "run_query" in [s["tool"] for s in sl[:5]]
     sl = R.shortlist("what should i test next", reg())
     assert sl[0]["tool"] == "advise"
-    sl = R.shortlist("what should i test next", reg(extra=()))      # without the advisor branch
+    # without the advisor branch; [fix→agent-routing] all_tools already has advise once that branch is merged
+    sl = R.shortlist("what should i test next", R.registry([t for t in T.all_tools() if t not in FUTURE]))
     assert sl[0]["tool"] == "ideas" and all(s["tool"] != "advise" for s in sl)
     mock = R.registry(["open_view", "brand_new_tool"])                # an unknown tool ranks on its schema text
     assert R.registry(["brand_new_tool"])["brand_new_tool"]["text"].startswith("brand new tool")
