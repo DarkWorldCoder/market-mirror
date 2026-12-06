@@ -165,6 +165,7 @@ export function browserClient(request) {
     status: (refresh = false) => request(`/api/workspace/browser/support${refresh ? '?refresh=1' : ''}`),
     install: () => request('/api/workspace/browser/support/install', { method: 'POST', body: { confirm: true } }),
     progress: jobId => request(`/api/workspace/browser/support/install/${encodeURIComponent(jobId)}`),
+    cancel: jobId => request(`/api/workspace/browser/support/install/${encodeURIComponent(jobId)}/cancel`, { method: 'POST', body: {} }),
     observe: (url, viewport, signal) => request('/api/workspace/browser/observe', {
       method: 'POST', body: { url, viewport: viewportOf(viewport).id }, signal,
     }),
@@ -178,3 +179,9 @@ export function downloadText(mb) {
 }
 
 export const INSTALL_DONE = new Set(['succeeded', 'failed', 'cancelled'])
+
+// What the install card does once the install succeeds. In chat it offers "Try the page again", because resending a
+// chat message can call a model; the browser panel retakes its own snapshot at once, which never does.
+export function afterInstall(autoRetry) {
+  return autoRetry ? 'retry' : 'offer'
+}
