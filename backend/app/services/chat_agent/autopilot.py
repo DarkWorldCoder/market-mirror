@@ -148,9 +148,9 @@ def _result_note(tool: str, result: Any) -> str:
         if isinstance(result.get(key), str) and result[key].strip():
             return _short(result[key], 160)
     if result.get("decision"):
-        return f"Simulated verdict: {result['decision']}."
+        return f"Verdict: {result['decision']}."
     if result.get("people"):
-        return f"{result['people']} simulated people."
+        return f"{result['people']} people."
     return "Finished."
 
 
@@ -1548,8 +1548,7 @@ class Autopilot:
         heading = {DONE: "Autopilot finished.", STOPPED: "Autopilot stopped.", FAILED: "Autopilot could not finish."}[status]
         lines = [f"**{heading}**", ""]
         if verdict:
-            lines.append(f"**Simulated verdict:** {verdict}" + (f" ({people} simulated people)" if people else "")
-                         + ". Simulated buyers point to a direction; they are not a measurement.")
+            lines.append(f"**Verdict:** {verdict}" + (f" ({people} people)" if people else "") + ".")
         if did:
             lines += ["", "**What it did**"] + [f"- {d}" for d in did]
         lines += ["", f"**What it spent:** about {_money(spent)}" + (f" of your {_money(cap)} cap." if cap is not None else ".")]
