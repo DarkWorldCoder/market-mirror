@@ -61,7 +61,7 @@
                 <div><h4>{{ selectedRow.name || `Person ${selected}` }}</h4><small>{{ [selectedRow.segment, selectedPlace].filter(Boolean).join(' · ') }}</small></div>
                 <button ref="closeBtn" type="button" class="gm-x" aria-label="Close" title="Close (Esc)" @click.stop="closeCard"><X :size="15" aria-hidden="true" /></button>
               </header>
-              <p v-if="selectedVerdict" class="gm-verdict" :class="selectedVerdict"><i class="wfm-swatch" :class="VERDICT_SHAPES[selectedVerdict]" :style="{ '--sw': VERDICT_COLORS[selectedVerdict] }" aria-hidden="true"></i>Would buy: {{ { yes: 'yes', maybe: 'maybe', no: 'no' }[selectedVerdict] }}</p>
+              <p v-if="selectedVerdict" class="gm-verdict"><span>Would they buy?</span><VerdictChip :verdict="selectedVerdict" /></p>
               <blockquote v-if="selectedQuote">“{{ selectedQuote }}”</blockquote>
               <div class="gm-actions">
                 <button type="button" @click="zoomToSelected"><Navigation :size="14" aria-hidden="true" />Zoom here</button>
@@ -177,6 +177,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, w
 import { Brain, Heart, IdCard, Layers, List, Map as MapIcon, MapPin, MessageCircle, Moon, Navigation, Pause, Play, Repeat2, Satellite, Search, SlidersHorizontal, UserRound, UsersRound, X } from 'lucide-vue-next'
 import EChart from './EChart.vue'
 import InfoHint from './InfoHint.vue'
+import VerdictChip from './VerdictChip.vue'
 import RealWorldMap from './RealWorldMap.vue'
 import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
@@ -503,7 +504,6 @@ onBeforeUnmount(() => { clearInterval(timer); sizeObserver?.disconnect() })
 .gm-card header small { color: var(--muted); font-size: 12px; }
 .gm-dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; flex: none; }
 .gm-verdict { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 600; }
-.gm-verdict.yes { color: var(--yes); } .gm-verdict.maybe { color: var(--maybe); } .gm-verdict.no { color: var(--no); }
 .gm-verdict small { font-weight: 400; color: var(--muted); margin-left: 4px; }
 .gm-card blockquote { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); border-left: 3px solid var(--line); padding-left: 9px; }
 .gm-actions { display: flex; gap: 6px; flex-wrap: wrap; }

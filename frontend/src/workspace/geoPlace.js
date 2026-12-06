@@ -51,6 +51,8 @@ export function segmentPalette(segments) {
 export const VERDICT_COLORS = { yes: '#0072b2', maybe: '#e69f00', no: '#cc79a7', none: '#8a8f94' }
 export const VERDICT_SHAPES = { yes: 'solid', maybe: 'half', no: 'ring', none: 'solid' }
 export const VERDICT_LABELS = { yes: 'Would buy', maybe: 'Maybe', no: 'Would not', none: 'Not asked' }
+/** A saved would-buy answer ("Yes", "maybe", "NO") as yes | maybe | no, or '' when it is none of those. */
+export const verdictKey = (v) => { const k = String(v ?? '').trim().toLowerCase(); return k === 'yes' || k === 'maybe' || k === 'no' ? k : '' }
 
 /** "#ab8834" -> "#17181a" or "#ffffff", whichever reads better on it (WCAG contrast). */
 export function readableOn(hex) {

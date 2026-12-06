@@ -16,7 +16,7 @@
             <ComboboxItem v-for="p in g.items" :key="p.agent_id" :value="String(p.agent_id)" class="pp-item" :text-value="p.name || `Person ${p.agent_id}`">
               <span class="pp-name">{{ p.name || `Person ${p.agent_id}` }}</span>
               <span class="pp-where">{{ [p.city, p.country].filter(Boolean).join(', ') || 'No place saved' }}</span>
-              <span v-if="verdicts[String(p.agent_id)]" class="pp-verdict" :class="verdicts[String(p.agent_id)]">{{ VERDICT_LABELS[verdicts[String(p.agent_id)]] }}</span>
+              <VerdictChip v-if="verdicts[String(p.agent_id)]" class="pp-verdict" :verdict="verdicts[String(p.agent_id)]" />
               <ComboboxItemIndicator class="pp-check"><Check :size="14" aria-hidden="true" /></ComboboxItemIndicator>
             </ComboboxItem>
           </ComboboxGroup>
@@ -32,7 +32,8 @@
 import { computed, ref, useId, watch } from 'vue'
 import { ComboboxAnchor, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxItemIndicator, ComboboxLabel, ComboboxRoot, ComboboxTrigger, ComboboxViewport } from 'reka-ui'
 import { Check, ChevronDown, Search } from 'lucide-vue-next'
-import { VERDICT_LABELS, searchPeople, segmentPalette } from '../../workspace/geoPlace'
+import VerdictChip from './VerdictChip.vue'
+import { searchPeople, segmentPalette } from '../../workspace/geoPlace'
 
 const props = defineProps({
   people: { type: Array, default: () => [] },
@@ -85,10 +86,7 @@ function onFocus(e) { e.target?.select?.() }
 .pp :deep(.pp-item[data-state='checked'] .pp-name) { font-weight: 700; }
 .pp :deep(.pp-name) { grid-area: name; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp :deep(.pp-where) { grid-area: where; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pp :deep(.pp-verdict) { grid-area: verdict; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
-.pp :deep(.pp-verdict.yes) { color: var(--yes); }
-.pp :deep(.pp-verdict.maybe) { color: var(--maybe); }
-.pp :deep(.pp-verdict.no) { color: var(--no); }
+.pp :deep(.pp-verdict) { grid-area: verdict; }
 .pp :deep(.pp-check) { grid-area: check; color: var(--accent, #25785d); }
 @media (pointer: coarse) { .pp :deep(.pp-item) { min-height: 44px; } }
 </style>
