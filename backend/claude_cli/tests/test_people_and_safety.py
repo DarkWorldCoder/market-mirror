@@ -268,5 +268,19 @@ class NullSafetyTests(unittest.TestCase):
         self.assertIn("dashboard: skipped", err.getvalue())
 
 
+class PostMockTests(unittest.TestCase):
+    def test_reddit_handle_strips_only_literal_prefix(self):
+        cases = [
+            ("ubuntu", "u/ubuntu"),
+            ("u/acme", "u/acme"),
+            ("uu/brand", "u/uu/brand"),
+            ("u/ubuntu", "u/ubuntu"),
+        ]
+        for page, expected in cases:
+            with self.subTest(page=page):
+                html = feed_view.post_mock({"platform": "reddit", "page": page, "text": "hello"}, {})
+                self.assertIn(f">{expected} · ", html)
+
+
 if __name__ == "__main__":
     unittest.main()

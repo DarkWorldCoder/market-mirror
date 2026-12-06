@@ -134,7 +134,7 @@ body = json.dumps({"kind": "video", "filename": "sintel.mp4", "async": True,
 job = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:7860/predict", data=body, headers=headers)).read())["job"]
 while True:
     state = json.loads(urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:7860/jobs/" + job, headers=headers)).read())
-    if state["status"] != "running":
+    if state["status"] not in ("queued", "running"):
         break
     time.sleep(5)
 if state["status"] != "done":

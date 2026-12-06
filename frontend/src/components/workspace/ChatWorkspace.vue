@@ -27,7 +27,7 @@
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
-          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
@@ -45,7 +45,7 @@
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
           <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
-          <div v-if="m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
+          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
           <AdviceCard v-if="m.advice" :run="m.advice.run || ''" :scope="m.advice.scope || 'auto'" :busy="busy" @act="(i) => adviceAct(i, m.advice.run)" /><!-- [advisor] -->
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length && !m.agent?.chips?.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
@@ -55,13 +55,15 @@
           <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
           <div v-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
         </article>
-        <section v-if="busy" class="direct-live" aria-label="Live request activity">
-          <RequestActivity :events="liveEvents" :busy="busy" :mode="answerMode" />
+        <section v-if="busy && !agentAnswering" class="direct-live" aria-label="Live request activity">
+          <!-- [chat-inline] one pending state: the header and a status line (an agent turn shows its own, in its message) -->
+          <PendingAnswer header :status="pendingStatus({ mode: answerMode, events: liveEvents, run: selectedRun })" :steps="activitySteps(liveEvents)" />
           <BrowserObservation :theme="theme" v-for="observation in liveBrowsers" :key="observation.session_id" :observation="observation" />
           <ConnectedResult v-for="(result,i) in liveTools" :key="i" :result="result" :theme="theme" />
         </section>
       </div>
     </div>
+    <p class="direct-announce" role="status" aria-live="polite">{{ announcement }}</p>
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
@@ -152,7 +154,8 @@ import RunContextPicker from './RunContextPicker.vue'
 import ChatToolPicker from './ChatToolPicker.vue'
 import ChatModePicker from './ChatModePicker.vue'
 import ConnectedResult from './ConnectedResult.vue'
-import RequestActivity from './RequestActivity.vue'
+import PendingAnswer from './chat/PendingAnswer.vue' // [chat-inline]
+import { activitySteps, pendingStatus } from '../../workspace/pendingStatus.js' // [chat-inline]
 import BrowserObservation from './BrowserObservation.vue'
 import BrowserActivity from './BrowserActivity.vue'
 const RunAudienceCard = defineAsyncComponent(() => import('./RunAudienceCard.vue'))
@@ -179,22 +182,37 @@ import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
 import { buildConversationContext } from '../../workspace/conversationContext'
+import { spokenAnswer } from '../../workspace/spokenAnswer'
 import TeamPresence from './TeamPresence.vue'
 import { cloudAccount, cloudSyncError, retryCloudSync, postTeamNote } from '../../workspace/cloud'
 import { streamChat } from '../../workspace/chatStream'
 import { api, authHeaders, token } from '../../workspace/api.js'
 import { chatFilename } from '../../workspace/chatFilename.js'
+import { chatExportLabel, escapeMarkdownLabel } from '../../workspace/chatExportLabel.js'
 import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
-import { canEdit, signedIn } from '../../workspace/account.js'
+import { account, canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
 import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
+import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
+// Announce a finished answer once (on the busy true-to-false change), never each streamed update.
+const announcement = ref('')
+watch(busy, async (now, was) => {
+  if (now || !was) return
+  const last = messages.value.at(-1)
+  if (last?.role !== 'assistant' || last.failed || last.stopped || last.agent?.status === 'error' || !last.content) return
+  const line = `MarketMirror answered: ${spokenAnswer(last.content)}`
+  // Clear first so an identical answer still changes the region and is announced again.
+  announcement.value = ''
+  await nextTick()
+  announcement.value = line
+})
 const connected = computed(() => !!token() || (signedIn.value && canEdit.value)), settingsLink = computed(() => `/setup#t=${encodeURIComponent(token())}`)
 const connectionsTab = ref('data')
 const composer = ref(null), runPicker = ref(null), connectionsOpen = ref(false), modelOptions = ref([]), selectedModel = ref(''), modelsLoading = ref(false)
@@ -206,6 +224,8 @@ const { copiedMessage, copyMessage } = useChatCopyFeedback(() => {
 const retainedContext = computed(() => buildConversationContext(messages.value, context.value, undefined, selectedPage.value))
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
+// [chat-inline] the agent's reply message is on screen and shows its own pending line
+const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
 const runDetails = ref({})
 function rememberRun(detail) { if (detail?.name) runDetails.value[detail.name] = detail }
@@ -271,7 +291,7 @@ function retryAnswer(m) {
 function exportChat() {
   const title = stored().find((c) => c.id === conversationId.value)?.title || messages.value.find((m) => m.role === 'user')?.content?.slice(0, 80) || 'MarketMirror chat'
   const lines = [`# ${title}`, '', '_Answers about simulated buyers are simulated. Check decisions with real people before you spend._', '']
-  for (const m of messages.value) if (m.content) lines.push(`**${m.role === 'user' ? 'You' : 'MarketMirror'}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
+  for (const m of messages.value) if (m.content) lines.push(`**${escapeMarkdownLabel(chatExportLabel(m, account.value.account?.id || cloudAccount.value?.account?.id))}**${m.created ? ` · ${fullTime(m.created)}` : ''}`, '', String(m.content), '')
   const url = URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' }))
   const a = Object.assign(document.createElement('a'), { href: url, download: chatFilename(String(title)) })
   a.click()
@@ -849,7 +869,7 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
 }
-function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else settingsOpen.value = true }
+function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
 // [advisor] begin: /advise shows the advice card from saved files (no model call); its buttons fill the box or go to
 // the chat agent through runCardAction, which asks for approval before anything spends
@@ -864,7 +884,7 @@ async function showAdvice(rest = '') {
 }
 function adviceAct(item, run) { const a = chipRunAction(item, run); if (a) runCardAction(a) }
 // [advisor] end
-function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } ticket++; controller?.abort(); busy.value = false; persist() }
+function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return
  if (files.some(file => file.size > 5 * 1024 * 1024)) { error.value = 'Choose documents smaller than 5 MB each.'; event.target.value = ''; return }
@@ -962,7 +982,7 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 </style>
 
 <style scoped>
-.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}
+.direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}.direct-announce{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 </style>
 
 <style scoped>.direct-run-list>button{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer}.direct-run-list>button span{min-width:0}.direct-run-list>button b{overflow-wrap:anywhere}</style>

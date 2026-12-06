@@ -16,7 +16,7 @@
       </template>
     </template>
     <SuggestionChips v-if="turn.status === 'complete' && turn.chips?.length" :chips="turn.chips" :busy="busy" @chip="(c) => advisorAct(c, c.run)" /><!-- [advisor] -->
-    <LoadingSkeleton v-if="turn.status === 'working' && !turn.cards.length" class="agent-turn-skeleton" :lines="2" label="Working on your answer" />
+    <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
       <p><CircleAlert :size="15" aria-hidden="true" />{{ turn.error.message }}</p>
       <div v-if="turn.error.actions?.length" class="agent-actions">
@@ -33,13 +33,14 @@ import MissingInputsCard from './MissingInputsCard.vue'
 import AudienceDesignCard from './AudienceDesignCard.vue'
 import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
-import LoadingSkeleton from '../LoadingSkeleton.vue'
+import PendingAnswer from '../chat/PendingAnswer.vue'
+import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStatus.js'
 import AdviceCard from '../advisor/AdviceCard.vue' // [advisor]
 import SuggestionChips from '../advisor/SuggestionChips.vue' // [advisor]
 import { chipRunAction } from '../../../workspace/advisor.js' // [advisor]
 import { defineAsyncComponent } from 'vue'
 const RunIndexCard = defineAsyncComponent(() => import('../results/RunIndexCard.vue')) // [run-index]
-const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean })
+const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' } })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)
 function answeredLabel(c) {
@@ -57,5 +58,5 @@ function advisorAct(item, run) { const a = chipRunAction(item, run); if (a) emit
 .agent-turn-note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); margin: 6px 0; }
 .agent-turn-error p { display: flex; gap: 8px; align-items: flex-start; }
 .agent-turn-error svg { color: #c2410c; flex-shrink: 0; margin-top: 3px; }
-.agent-turn-skeleton { max-width: 420px; }
+.agent-turn-pending { margin: 6px 0; }
 </style>

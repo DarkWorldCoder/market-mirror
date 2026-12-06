@@ -68,6 +68,15 @@ else
   echo "uv is not installed and backend/.venv is missing; run bash install.sh first" >&2
   exit 1
 fi
+# Keep the previous log (server.out.1 is the newest, up to MIROFISH_LOG_KEEP old logs) so a crash stays readable after a restart.
+KEEP="${MIROFISH_LOG_KEEP:-5}"
+if [ -s "$LOG" ]; then
+  for ((i = KEEP; i >= 1; i--)); do
+    [ -e "$LOG.$i" ] || continue
+    if [ "$i" -ge "$KEEP" ]; then rm -f "$LOG.$i"; else mv -f "$LOG.$i" "$LOG.$((i + 1))"; fi
+  done
+  [ "$KEEP" -ge 1 ] && mv -f "$LOG" "$LOG.1"
+fi
 EXTRA_ENV=()
 [ -n "$ENV_FILE" ] && EXTRA_ENV+=("MIROFISH_ENV_FILE=$ENV_FILE")
 [ -n "$UPLOAD_DIR" ] && EXTRA_ENV+=("MIROFISH_UPLOAD_DIR=$UPLOAD_DIR")

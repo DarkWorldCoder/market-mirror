@@ -92,7 +92,7 @@ def post_mock(cr: Dict[str, Any], m: Dict[str, Any]) -> str:
         up, down = reactions.get("upvote", 0), reactions.get("downvote", 0)
         return (f'<div class="pm pm-rd"><div class="pm-rdvote"><span>▲</span>'
                 f'<b data-count="score" data-final="{up - down}">{up - down}</b><span>▼</span></div><div class="pm-rdbody">'
-                f'<div class="pm-muted">u/{_e(page.lstrip("u/"))} · <span class="pm-promo">Promoted</span></div>'
+                f'<div class="pm-muted">u/{_e(page.removeprefix("u/"))} · <span class="pm-promo">Promoted</span></div>'
                 f'<div class="pm-rdt">{head or _e(_t(cr.get("text"), 120))}</div>'
                 f'<div class="pm-rdtext">{text if head else ""}</div>{_media(cr)}'
                 f'<div class="pm-rdbtn">{cta}</div>'
