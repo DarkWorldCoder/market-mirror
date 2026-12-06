@@ -1119,7 +1119,7 @@ Returns: feed_test.json
 
 Models and engine commit a run records in run_manifest.json (no keys or endpoints).
 
-Returns: {models: [{provider, model}], engine: {commit, local_changes}, at}
+Returns: {models: [{provider, model}], engine: {commit, local_changes}, effort, at}
 
 ### `POST /api/simulation/questionnaire`
 
