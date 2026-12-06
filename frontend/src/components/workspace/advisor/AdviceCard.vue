@@ -42,7 +42,7 @@
       </div>
 
       <div v-if="worked.length || didnt.length" class="advice-cols">
-        <section v-if="worked.length" class="advice-sec" :aria-labelledby="`${headingId}-w`">
+        <div v-if="worked.length" role="group" class="advice-sec" :aria-labelledby="`${headingId}-w`">
           <h4 :id="`${headingId}-w`"><ThumbsUp :size="14" aria-hidden="true" />What worked</h4>
           <ol class="advice-list">
             <li v-for="w in worked" :key="w.area + w.title">
@@ -51,8 +51,8 @@
               <span class="advice-detail">{{ w.detail }}</span>
             </li>
           </ol>
-        </section>
-        <section v-if="didnt.length" class="advice-sec" :aria-labelledby="`${headingId}-d`">
+        </div>
+        <div v-if="didnt.length" role="group" class="advice-sec" :aria-labelledby="`${headingId}-d`">
           <h4 :id="`${headingId}-d`"><ThumbsDown :size="14" aria-hidden="true" />What didn't</h4>
           <ol class="advice-list">
             <li v-for="d in didnt" :key="d.area + d.title">
@@ -61,39 +61,39 @@
               <span class="advice-detail">{{ d.detail }}<template v-if="d.reasons?.length"> {{ d.reasons.join(' · ') }}</template></span>
             </li>
           </ol>
-        </section>
+        </div>
       </div>
 
-      <section v-if="workspace" class="advice-sec" :aria-labelledby="`${headingId}-x`">
+      <div v-if="workspace" role="group" class="advice-sec" :aria-labelledby="`${headingId}-x`">
         <h4 :id="`${headingId}-x`"><Layers :size="14" aria-hidden="true" />Across {{ data.runs }} runs</h4>
         <ul class="advice-plain">
           <li v-for="r in acrossLines" :key="r">{{ r }}</li>
         </ul>
-      </section>
+      </div>
 
-      <section v-if="ideas.length" class="advice-sec" :aria-labelledby="`${headingId}-i`">
+      <div v-if="ideas.length" role="group" class="advice-sec" :aria-labelledby="`${headingId}-i`">
         <h4 :id="`${headingId}-i`"><Sparkles :size="14" aria-hidden="true" />Other ideas</h4>
         <ol class="advice-ideas">
           <li v-for="i in ideas" :key="i.id">
             <div class="advice-idea-text"><b>{{ i.title }}</b><span class="advice-detail">{{ i.why }}</span></div>
-            <button type="button" :class="['advice-cost', i.cost]" :disabled="busy" :title="chipTitle(i)" :aria-label="`${i.title}: ${costText(i)}`" @click="emit('act', i)">{{ costText(i) }}</button>
+            <button type="button" :class="['advice-cost', i.cost]" :data-action="chipAction(i)" :disabled="busy" :title="chipTitle(i)" :aria-label="`${i.title}: ${costText(i)}`" @click="emit('act', i)">{{ costText(i) }}</button>
           </li>
         </ol>
-      </section>
+      </div>
 
-      <section v-if="check" class="advice-sec" :aria-labelledby="`${headingId}-r`">
+      <div v-if="check" role="group" class="advice-sec" :aria-labelledby="`${headingId}-r`">
         <h4 :id="`${headingId}-r`"><UsersRound :size="14" aria-hidden="true" />Check with real people</h4>
         <p v-if="check.people_needed" class="advice-detail">Ask about <b>{{ check.people_needed.toLocaleString('en-US') }} people</b><template v-if="check.who">: {{ check.who }}</template>.</p>
         <ol v-if="check.questions?.length" class="advice-plain">
           <li v-for="q in check.questions.slice(0, 4)" :key="q.question">{{ q.question }}</li>
         </ol>
         <p v-if="check.triage" class="advice-detail">Real A/B test: {{ check.triage.test_for_real.join(' vs ') }}<template v-if="check.triage.n_per_arm">, about {{ check.triage.n_per_arm.toLocaleString('en-US') }} per arm</template><template v-if="check.triage.days">, {{ check.triage.days }} days</template>.</p>
-      </section>
+      </div>
 
-      <section v-if="trust.length || grade" class="advice-sec advice-trust" :aria-labelledby="`${headingId}-c`">
+      <div v-if="trust.length || grade" role="group" class="advice-sec advice-trust" :aria-labelledby="`${headingId}-c`">
         <h4 :id="`${headingId}-c`"><ShieldQuestion :size="14" aria-hidden="true" />Confidence<span v-if="grade" class="advice-grade">Evidence {{ grade }}<template v-if="GRADE_TEXT[grade]">: {{ GRADE_TEXT[grade].toLowerCase() }}</template></span></h4>
         <ul v-if="trust.length" class="advice-plain"><li v-for="t in trust" :key="t">{{ t }}</li></ul>
-      </section>
+      </div>
 
       <div v-if="canExplain" class="advice-actions advice-foot">
         <button type="button" :disabled="busy" title="Uses one model call. You see the cost and approve it first." @click="emit('act', explainIdea)">Explain in plain words <small>Asks first</small></button>
@@ -103,7 +103,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CircleAlert, FlaskConical, Layers, Lightbulb, ShieldQuestion, Sparkles, ThumbsDown, ThumbsUp, UsersRound } from 'lucide-vue-next'
 import FxEmptyState from '../../fx/FxEmptyState.vue'
 import ShimmerSkeleton from '../../fx/ShimmerSkeleton.vue'
@@ -119,7 +119,7 @@ const props = defineProps({
   autopilot: Boolean
 })
 const emit = defineEmits(['act', 'autopilot', 'loaded'])
-const headingId = `advice-${useId()}`
+const headingId = `advice-${++adviceSeq}` // unique per card: two cards in one chat never share heading ids
 const fetched = ref(null), loading = ref(false), error = ref('')
 let controller = null
 
@@ -176,6 +176,9 @@ onMounted(load)
 watch(() => [props.run, props.scope], load)
 onBeforeUnmount(() => controller?.abort())
 </script>
+<script>
+let adviceSeq = 0
+</script>
 
 <style scoped>
 .advice { margin: 12px 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); font-size: 13px; line-height: 1.55; max-width: 100%; overflow-wrap: anywhere; }
@@ -194,7 +197,7 @@ onBeforeUnmount(() => controller?.abort())
 .advice-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .advice-actions button, .advice-error button, .advice :deep(.fx-empty__actions) button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; min-height: 36px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; font-weight: 550; cursor: pointer; }
 .advice-actions button small, .advice :deep(.fx-empty__actions) button small { font-size: 11px; font-weight: 500; opacity: .85; }
-.advice button.advice-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent, #fff); }
+.advice button.advice-primary { background: var(--accent); border-color: var(--accent); color: var(--primary-foreground, #fff); }
 .advice button:disabled { opacity: .55; cursor: not-allowed; }
 .advice button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .advice-cols { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }

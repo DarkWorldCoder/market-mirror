@@ -5,7 +5,7 @@
 -->
 <template>
   <div v-if="items.length" class="advice-chips" role="group" aria-label="Suggested next steps">
-    <button v-for="c in items" :key="c.id" type="button" :class="['advice-chip', c.cost]" :disabled="busy" :title="chipTitle(c)" @click="emit('chip', c)">
+    <button v-for="c in items" :key="c.id" type="button" :class="['advice-chip', c.cost]" :data-action="c.action" :disabled="busy" :title="chipTitle(c)" @click="emit('chip', c)">
       <span>{{ c.label }}</span><small>{{ c.cost === 'spend' ? 'Asks first' : 'Free' }}</small>
     </button>
   </div>

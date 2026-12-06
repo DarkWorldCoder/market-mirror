@@ -408,7 +408,7 @@ async function openModelPicker() { await loadModels(); await nextTick(); if (mod
 function pickFeature(feature) {
   const slash = splitSlash(draft.value)
   const typed = slash && (feature.command === slash.command || feature.aliases?.some(alias => `/${alias}` === slash.command))
-  selectFeature(feature, typed && feature.view ? slash.rest : '')
+  selectFeature(feature, typed && (feature.view || feature.action === 'advise') ? slash.rest : '') // [advisor] /advise keeps its words too
 }
 function selectFeature(feature, rest = '') {
   setDraft(''); skillsDismissed.value = true
