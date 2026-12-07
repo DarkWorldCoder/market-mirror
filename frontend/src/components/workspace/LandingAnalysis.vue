@@ -2,7 +2,7 @@
   <section class="la" :class="{ compact }" :aria-labelledby="`${uid}-title`">
     <header class="la-head">
       <component :is="h" :id="`${uid}-title`" class="la-title"><PanelTop :size="16" aria-hidden="true" />Landing page analysis</component>
-      <span class="la-sim">Simulated</span>
+      <span class="la-head-end"><InfoHint v-if="a.hasData" label="About this analysis">{{ lede }}</InfoHint></span>
     </header>
 
     <LoadingSkeleton v-if="loading" :lines="4" label="Loading the landing page results" />
@@ -12,17 +12,14 @@
     <div v-else-if="!a.hasData" class="la-empty">
       <p>This run has no landing page results yet. A landing or website test sends the simulated buyers from the ad to your page and records where they leave and why.</p>
       <button type="button" class="la-chip" @click="prompt(landingTestPrompt(run), false)"><Globe :size="14" aria-hidden="true" />Test a landing page</button>
-      <p class="la-note">This only fills in the chat box. Nothing runs until you send it and approve the cost.</p>
     </div>
 
     <template v-else>
-      <p class="la-lede">{{ lede }}</p>
       <p v-if="error" class="la-note" role="status">{{ error }}</p>
 
       <!-- 1. Funnel -->
       <section v-for="f in funnels" :key="f.id" class="la-block" :aria-labelledby="`${uid}-${f.id}`">
-        <component :is="h2" :id="`${uid}-${f.id}`" class="la-sub"><Filter :size="14" aria-hidden="true" />{{ f.title }}</component>
-        <p v-if="f.lede" class="la-note">{{ f.lede }}</p>
+        <div class="la-subrow"><component :is="h2" :id="`${uid}-${f.id}`" class="la-sub"><Filter :size="14" aria-hidden="true" />{{ f.title }}</component><InfoHint v-if="f.lede || f.data.basis || f.small" label="How this funnel is counted">{{ [f.lede, f.data.basis, f.small].filter(Boolean).join(' ') }}</InfoHint></div>
         <ol class="la-funnel" :aria-label="`${f.title}, simulated counts`">
           <li v-for="(s, i) in f.data.steps" :key="s.key" :class="{ first: i === 0 }">
             <span class="la-step">{{ s.label }}</span>
@@ -34,12 +31,11 @@
             <small v-else-if="f.data.ordered" class="la-drop">start</small>
           </li>
         </ol>
-        <p class="la-note">{{ [f.data.basis, f.small, 'Simulated, not real visitors.'].filter(Boolean).join(' ') }}</p>
       </section>
 
       <!-- 2. Where and why people left -->
       <section v-for="c in causeBlocks" :key="c.id" class="la-block" :aria-labelledby="`${uid}-${c.id}`">
-        <component :is="h2" :id="`${uid}-${c.id}`" class="la-sub"><LogOut :size="14" aria-hidden="true" />{{ c.title }}</component>
+        <div class="la-subrow"><component :is="h2" :id="`${uid}-${c.id}`" class="la-sub"><LogOut :size="14" aria-hidden="true" />{{ c.title }}</component><InfoHint v-if="c.data.note" label="How reasons are grouped">{{ c.data.note }}</InfoHint></div>
         <ul v-if="c.data.stages.length" class="la-stages" aria-label="Where they left">
           <li v-for="st in c.data.stages" :key="st.key"><b>{{ fmt(st.n) }}</b> {{ st.label.toLowerCase() }}</li>
         </ul>
@@ -58,12 +54,11 @@
             <p v-for="e in cause.events" :key="e" class="la-event">Recorded: {{ e }}</p>
           </li>
         </ol>
-        <p class="la-note">{{ c.data.note }}</p>
       </section>
 
       <!-- 3. Per-ad comparison -->
       <section v-if="a.ads" class="la-block" :aria-labelledby="`${uid}-ads`">
-        <component :is="h2" :id="`${uid}-ads`" class="la-sub"><Megaphone :size="14" aria-hidden="true" />Which ad sent the people who went furthest</component>
+        <div class="la-subrow"><component :is="h2" :id="`${uid}-ads`" class="la-sub"><Megaphone :size="14" aria-hidden="true" />Which ad sent the people who went furthest</component><InfoHint v-if="a.ads.note" label="How ads are compared">{{ a.ads.note }}</InfoHint></div>
         <p class="la-lead-text"><Award v-if="a.ads.leader" :size="14" aria-hidden="true" />{{ a.ads.leaderText }}</p>
         <ul class="la-ads">
           <li v-for="r in a.ads.rows" :key="r.id" :class="{ leader: r.id === a.ads.leader }">
@@ -77,14 +72,13 @@
             </dl>
           </li>
         </ul>
-        <p class="la-note">{{ a.ads.note }}</p>
       </section>
 
       <!-- 4. Section by section -->
       <section v-if="outlines.length" class="la-block" :aria-labelledby="`${uid}-outline`">
         <component :is="h2" :id="`${uid}-outline`" class="la-sub"><LayoutList :size="14" aria-hidden="true" />Section by section</component>
         <div v-for="o in outlines" :key="o.id" class="la-outline-wrap">
-          <p class="la-outline-title">{{ o.title }}</p>
+          <div class="la-subrow"><p class="la-outline-title">{{ o.title }}</p><InfoHint v-if="o.note" label="How sections are measured">{{ o.note }}</InfoHint></div>
           <ol class="la-outline">
             <li v-for="s in o.sections" :key="s.key">
               <div class="la-out-head">
@@ -98,14 +92,12 @@
               <p v-if="s.warning" class="la-out-detail muted">Lab note: {{ s.warning }}</p>
             </li>
           </ol>
-          <p class="la-note">{{ o.note }}</p>
         </div>
       </section>
 
       <!-- 5. What to fix first -->
       <section v-if="a.fixes.length" class="la-block" :aria-labelledby="`${uid}-fixes`">
-        <component :is="h2" :id="`${uid}-fixes`" class="la-sub"><Wrench :size="14" aria-hidden="true" />What to fix first</component>
-        <p class="la-note">Ordered by the size of each saved estimate. The estimates use different measures, so treat the order as rough. All simulated.</p>
+        <div class="la-subrow"><component :is="h2" :id="`${uid}-fixes`" class="la-sub"><Wrench :size="14" aria-hidden="true" />What to fix first</component><InfoHint label="How fixes are ordered">Ordered by the size of each saved estimate. The estimates use different measures, so treat the order as rough. {{ askNote }}</InfoHint></div>
         <ol class="la-fixes">
           <li v-for="(f, i) in shownFixes" :key="f.id">
             <div class="la-fix-head">
@@ -120,7 +112,7 @@
             <p v-if="f.estimate" class="la-est" :class="f.good === true ? 'good' : f.good === false ? 'bad' : ''">
               <TrendingUp v-if="f.estimate.direction === 'up'" :size="14" aria-hidden="true" />
               <TrendingDown v-else-if="f.estimate.direction === 'down'" :size="14" aria-hidden="true" />
-              <span>Expected: {{ f.estimate.text }}<template v-if="f.good === true"> (better)</template><template v-else-if="f.good === false"> (worse)</template> · simulated estimate</span>
+              <span>Expected: {{ f.estimate.text }}<template v-if="f.good === true"> (better)</template><template v-else-if="f.good === false"> (worse)</template></span>
             </p>
             <p v-else class="la-est">No size estimate saved for this one.</p>
             <ul class="la-evidence">
@@ -131,7 +123,6 @@
           </li>
         </ol>
         <button v-if="a.fixes.length > fixLimit" type="button" class="la-more" :aria-expanded="allFixes" @click="allFixes = !allFixes">{{ allFixes ? 'Show fewer' : `Show ${a.fixes.length - fixLimit} more` }}</button>
-        <p class="la-note">{{ askNote }}</p>
       </section>
     </template>
   </section>
@@ -144,6 +135,7 @@ import { Award, Filter, Globe, LayoutList, LogOut, Megaphone, MessageSquarePlus,
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api.js'
 import { fixPrompt, landingAnalysis, landingTestPrompt } from '../../workspace/landingAnalysis.js'
+import InfoHint from './InfoHint.vue'
 
 const props = defineProps({
   name: { type: String, required: true },
@@ -263,3 +255,10 @@ function prompt(text, send) {
   else router.push({ path: '/', query: { prompt: text } })
 }
 </script>
+
+<style scoped>
+.la-head-end { display: inline-flex; align-items: center; gap: 6px; }
+.la-subrow { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.la-subrow > :first-child { margin-bottom: 0; }
+.la-subrow { margin-bottom: 10px; }
+</style>

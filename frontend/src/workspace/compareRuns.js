@@ -311,13 +311,19 @@ export function compareSections(A, B) {
 /** One plain sentence on which way the two runs point. */
 export function compareVerdict(A, B) {
   if (!A || !B) return ''
-  const ta = displayTitle(A.title || A.name), tb = displayTitle(B.title || B.name)
+  // Short titles can collide ("X: free week" and "X: paid trial"); fall back to the full title, then to A / B.
+  const shortOf = (r) => displayTitle(r.title || r.name)
+  const fullOf = (r) => String(r.title || r.name || '').trim()
+  const sameShort = shortOf(A) === shortOf(B)
+  const sameFull = fullOf(A) === fullOf(B)
+  const nameOf = (r, label) => (!sameShort ? shortOf(r) : !sameFull ? fullOf(r) : label)
+  const ta = nameOf(A, 'A'), tb = nameOf(B, 'B')
   const gap = wouldBuyGap(A, B)
   const da = decisionText(A.decision), db = decisionText(B.decision)
   const decisions = da && db ? (da === db ? `both say ${da}` : `${ta} says ${da} and ${tb} says ${db}`) : ''
   if (gap && gap.lead !== null) {
     const [w, l] = gap.lead === 0 ? [A, B] : [B, A]
-    return `${displayTitle(w.title || w.name)} leans ahead: ${round1(w.mk.overall.convert_yes)}% would buy against ${round1(l.mk.overall.convert_yes)}%${decisions ? `, and ${decisions}` : ''}.`
+    return `${nameOf(w, gap.lead === 0 ? 'A' : 'B')} leans ahead: ${round1(w.mk.overall.convert_yes)}% would buy against ${round1(l.mk.overall.convert_yes)}%${decisions ? `, and ${decisions}` : ''}.`
   }
   if (gap) return `Neither run is clearly ahead on would buy${decisions ? `; ${decisions}` : ''}.`
   const surveyed = [A, B].filter((r) => num(r.mk?.overall?.convert_yes) !== null)

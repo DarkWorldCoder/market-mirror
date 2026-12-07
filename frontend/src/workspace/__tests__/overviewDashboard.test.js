@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import {
-  decisionChartOption, decisionClass, decisionLabel, exportPlan, isUnfinished, normalizedDecision, runsLine, unfinishedText
+  decisionChartOption, decisionClass, decisionLabel, exportPlan, isLiveRun, isUnfinished, normalizedDecision, runsLine, unfinishedText
 } from '../overviewInsights.js'
 
 const colors = { text: '#111', muted: '#666', line: '#ddd', accent: '#a80', data: '#456', yes: '#080', maybe: '#a70', no: '#c00' }
@@ -49,8 +49,19 @@ test('a saved running status reads as unfinished, never as live (OV5)', () => {
   assert.equal(isUnfinished({ status: 'running' }), true)
   assert.equal(isUnfinished({ status: 'completed' }), false)
   assert.equal(isUnfinished({}), false)
-  assert.equal(unfinishedText({ status: 'in_progress' }), 'Last saved: in progress')
+  assert.equal(unfinishedText({ status: 'pending' }), 'Last saved: pending')
   assert.equal(unfinishedText({}), '')
+})
+
+test('the overview running label uses the run card rule: live only when fresh or on the backend (OV5)', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z')
+  const fresh = { status: 'running', updated_at: '2026-12-04T11:55:00Z' }
+  const old = { status: 'in_progress', updated_at: '2026-12-03T11:55:00Z' }
+  assert.equal(unfinishedText(fresh, now), 'Running now')
+  assert.equal(isLiveRun(fresh, now), true)
+  assert.equal(unfinishedText(old, now), 'Not running now')
+  assert.equal(isLiveRun(old, now), false)
+  assert.equal(unfinishedText({ ...old, simulation_on_backend: true }, now), 'Running now')
 })
 
 test('the export button says how many runs it writes and the file name shows a filter (#712)', () => {

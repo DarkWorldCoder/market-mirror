@@ -18,16 +18,16 @@ test('Show all buttons in a readable report expose their state and reset per rep
 
 test('report categories are tabs, not pressed buttons styled as tabs (RE2)', () => {
   const source = read('ArtifactExplorer.vue')
-  assert.match(source, /<TabsList class="artifact-categories"/)
+  assert.match(source, /<TabsList variant="line" class="artifact-categories"/)
   assert.doesNotMatch(source, /workspace-modal-tabs/)
   assert.doesNotMatch(source, /<nav[^>]*artifact-categories/)
 })
 
 test('compare is a real table with row groups, without ARIA roles on divs (CO3)', () => {
   const source = read('CompareRuns.vue')
-  assert.match(source, /<table class="compare-table">/)
-  assert.match(source, /<th scope="rowgroup" colspan="3">/)
-  assert.match(source, /<th scope="row">/)
+  assert.match(source, /<Table class="compare-table">/)
+  assert.match(source, /<TableHead scope="rowgroup" colspan="3"/)
+  assert.match(source, /<TableHead scope="row"/)
   assert.doesNotMatch(source, /role="(table|row|rowheader|cell|columnheader)"/)
   assert.doesNotMatch(source, /aria-level/)
 })
@@ -46,7 +46,7 @@ test('compare shows loading, error and empty only for what the list request retu
   const source = read('CompareRuns.vue')
   assert.match(source, /<LoadingSkeleton v-if="listState === 'loading'/)
   assert.match(source, /v-else-if="listState === 'error'[^"]*" class="compare-alert" role="alert"/)
-  assert.match(source, /v-else-if="listState === 'empty'[^"]*" class="compare-empty big"/)
+  assert.match(source, /v-else-if="listState === 'empty'[^"]*" class="compare-fx-empty"/)
   assert.match(source, /listLoading: \{ type: Boolean/)
   assert.match(source, /listError: \{ type: String/)
 })

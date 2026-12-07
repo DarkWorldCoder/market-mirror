@@ -53,6 +53,9 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(facts["Simulated people"], "2 invented people, 1 built from real customer records")
         self.assertIn("claude-haiku-4-5 (claude)", facts["Model and access"])
         self.assertIn("abcdef123456 with local changes", facts["Repeat this run"])
+        self.assertNotIn("reasoning effort", facts["Repeat this run"])
+        with_effort = {**BUNDLE, "run_manifest": {"provenance": {**BUNDLE["run_manifest"]["provenance"], "effort": "medium"}}}
+        self.assertIn("; reasoning effort medium", dict(disclosure.facts(with_effort))["Repeat this run"])
         self.assertIn("approved explicitly", facts["Human review"])
         self.assertEqual(facts["Dates"], "23 Nov 2026, 10:00 to 23 Nov 2026, 10:20")
         older = dict(disclosure.facts({"config": {"persona_index": [
@@ -62,6 +65,30 @@ class DisclosureTests(unittest.TestCase):
         md = disclosure.markdown(BUNDLE)
         self.assertIn("not a poll or a survey of real people", md)
         self.assertIn("AAPOR", md)
+
+    def test_fit_check_row_shows_flags_and_spend_decision(self):
+        flagged = {"run_manifest": {"fit_check": {"fit": "caution", "warnings": [
+            {"code": "small_segments", "text": "1 of 2 segments have fewer than 10 people (Nurses)."},
+            {"code": "audience_unavailable", "text": "not read"}]},
+            "provenance": {"spend_approved": True}}}
+        self.assertEqual(dict(disclosure.facts(flagged))["Fit for this question"],
+                         "Flags raised (caution): 1 of 2 segments have fewer than 10 people (Nurses). "
+                         "Spend was approved, so the run went ahead.")
+        self.assertEqual(dict(disclosure.facts({"run_manifest": {"fit_check": {"fit": "good", "warnings": []}}}))
+                         ["Fit for this question"], "Passed: no known weak spots for this test")
+        self.assertEqual(dict(disclosure.facts({"run_manifest": {}}))["Fit for this question"], "Not checked")
+
+    def test_fit_check_row_not_approved_and_audience_unavailable(self):
+        not_approved = {"run_manifest": {"fit_check": {"fit": "caution", "warnings": [
+            {"code": "small_segments", "text": "1 of 2 segments have fewer than 10 people (Nurses)."}]},
+            "provenance": {"spend_approved": False}}}
+        self.assertEqual(dict(disclosure.facts(not_approved))["Fit for this question"],
+                         "Flags raised (caution): 1 of 2 segments have fewer than 10 people (Nurses). "
+                         "Spend was not approved, so no paid step ran.")
+        only_audience = {"run_manifest": {"fit_check": {"fit": "good", "warnings": [
+            {"code": "audience_unavailable", "text": "not read"}]}}}
+        self.assertEqual(dict(disclosure.facts(only_audience))["Fit for this question"],
+                         "Not assessed: the audience could not be read, so no weak spots were checked")
 
     def test_missing_facts_say_so(self):
         facts = dict(disclosure.facts({"run_manifest": {}}))
@@ -92,6 +119,34 @@ class ProvenanceTests(unittest.TestCase):
         state = {}
         mirofish.record_provenance(Old(), state)
         self.assertEqual(state["provenance"]["models"], [])
+
+    def test_effort_comes_from_the_backend_then_this_shell(self):
+        class Client:
+            def __init__(self, effort):
+                self.effort = effort
+
+            def data(self, method, path, **kw):
+                out = {"models": [], "engine": {}, "at": "now"}
+                if self.effort is not None:
+                    out["effort"] = self.effort
+                return out
+
+        with mock.patch.dict(os.environ, {"MM_CLAUDE_EFFORT": "high"}):
+            state = {}
+            mirofish.record_provenance(Client("medium"), state)
+            self.assertEqual(state["provenance"]["effort"], "medium")      # the server's value wins
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # older backend: this shell's value
+            self.assertEqual(state["provenance"]["effort"], "high")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MM_CLAUDE_EFFORT", None)
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # unset means low
+            self.assertEqual(state["provenance"]["effort"], "low")
+        with mock.patch.dict(os.environ, {"MM_CLAUDE_EFFORT": "  "}):
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # empty sends no effort: model default
+            self.assertEqual(state["provenance"]["effort"], "model default")
 
 
 if __name__ == "__main__":

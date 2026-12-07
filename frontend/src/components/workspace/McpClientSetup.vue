@@ -14,7 +14,7 @@
     </div>
     <template v-else>
       <div v-if="!setup.server_found" class="cs-alert" role="alert"><CircleAlert :size="16" aria-hidden="true" /><span>The MCP server file was not found at <code class="mm-path">{{ setup.server_path_display || setup.server_path }}</code>. The setup below will not work until it is there.</span></div>
-      <TabsRoot v-model="active" activation-mode="automatic">
+      <Tabs v-model="active" activation-mode="automatic">
         <TabsList class="cs-tabs" aria-label="AI app">
           <TabsTrigger v-for="c in setup.clients" :key="c.id" :value="c.id" class="cs-tab">{{ c.label }}</TabsTrigger>
         </TabsList>
@@ -23,7 +23,7 @@
           <figure class="mm-code cs-code"><pre tabindex="0" :aria-label="`${c.label} setup`"><code>{{ c.display || c.snippet }}</code></pre><Button variant="outline" size="sm" @click="copy(c.snippet, c.id)"><Check v-if="copied === c.id" /><Copy v-else />{{ copied === c.id ? 'Copied' : 'Copy' }}</Button></figure>
           <p class="mm-conn-help cs-after">This starts MarketMirror from <code class="mm-path">{{ setup.home_display || setup.home }}</code> each time the app needs it. <span v-if="(c.display || c.snippet) !== c.snippet">Your home folder shows as ~ here; Copy puts in the full path the app needs.</span></p>
         </TabsContent>
-      </TabsRoot>
+      </Tabs>
       <details class="mm-advanced mm-http">
         <summary><ChevronRight aria-hidden="true" />Connect over HTTP instead</summary>
         <div>
@@ -44,7 +44,7 @@
 
 <script setup>
 import { ref, watch } from 'vue'
-import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { Check, ChevronRight, CircleAlert, Copy } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import LoadingSkeleton from './LoadingSkeleton.vue'
@@ -90,13 +90,10 @@ load()
 .cs-tab:hover { color: var(--text); }
 .cs-tab[data-state='active'] { color: var(--text); font-weight: 600; }
 .cs-tab[data-state='active']::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
-.cs-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 6px; }
-.cs-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (pointer: coarse) { .cs-tab { min-height: 44px; } }
 
 /* Code blocks: long paths wrap instead of hiding off the side, and the block takes focus so a keyboard can scroll it. */
 .cs-code pre { white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
-.cs-code pre:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 10px; }
 .cs-after { margin-top: 10px; }
 .cs-step { margin: 0; }
 @media (max-width: 520px) {
