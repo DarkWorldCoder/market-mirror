@@ -45,6 +45,7 @@
         <McpClientSetup />
       </TabsContent>
     </Tabs>
+    <BrowserSupportRow />
     <WorkspaceSettings v-model:open="settingsOpen" initial-tab="models" :theme="theme" @saved="loadSummary" />
   </div>
 </template>
@@ -59,6 +60,7 @@ import BrandIcon from '../BrandIcon.vue'
 import McpServers from './McpServers.vue'
 import McpClientSetup from './McpClientSetup.vue'
 import WorkspaceSettings from './WorkspaceSettings.vue'
+import BrowserSupportRow from './browser/BrowserSupportRow.vue'
 import { api } from '../../workspace/api.js'
 import { connectionsSummary, connectorStatus } from '../../workspace/connections.js'
 import InfoHint from './InfoHint.vue'
