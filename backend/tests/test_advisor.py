@@ -109,7 +109,8 @@ def test_go_run_lists_what_worked_with_margins_and_a_real_check(root):
     worked = {w["area"]: w for w in adv["worked"]}
     assert worked["message"]["title"].startswith("#1") and worked["message"]["value"] == 21.6   # shrunk toward the arms' average
     assert worked["message"]["raw"] == 25.0 and "split test" in worked["message"]["source"]
-    assert worked["message"]["margin"] == A.margin_points(25.0, 20) and worked["message"]["margin"] > 0
+    assert worked["message"]["raw_margin"] == A.margin_points(25.0, 20)
+    assert worked["message"]["margin"] == round(A.margin_points(25.0, 20) * 0.55, 1)   # the shrunk value's own range
     assert worked["audience"]["title"] == "Parents" and worked["audience"]["shrunk"] == pytest.approx(22.5)
     assert worked["creative"]["title"] == "Price ad" and worked["creative"]["range"] == [3.0, 9.0]
     assert worked["price"]["range"] == [2.99, 9.0]
@@ -641,3 +642,133 @@ def test_advisor_routes_are_in_the_registry():
     from app.api.registry import ENDPOINTS
     paths = {(e["method"], e["path"]) for e in ENDPOINTS}
     assert ("GET", "/api/advisor") in paths and ("POST", "/api/advisor/explain") in paths
+
+
+
+# ---------------------------------------------------------------------------
+# second review of #1008
+# ---------------------------------------------------------------------------
+
+def test_focus_group_guide_is_in_the_args_and_prompt_and_estimated_from_them(root):
+    """(A) The chip's estimate counts exactly what the call will ask: the same guide in the args and the prompt."""
+    make_run(root, "fg", "iterate", _marketing())
+    idea = next(i for i in A.advise(root, "fg")["ideas"] + [A.advise(root, "fg")["best_next"]] if i["id"] == "ask_no_voters")
+    guide = idea["args"]["guide"]
+    assert len(guide) == 3 and all(q in idea["prompt"] for q in guide)
+    plan = T.plan_from(T.estimate_calls("ask_buyers", idea["args"], None), None, A.usd_per_call())
+    assert idea["estimate"]["calls"] == plan["total_calls"] == 6 * (2 + 3) + 2
+
+
+def test_shrunk_values_carry_the_shrunk_margin_and_the_answered_one_apart(root):
+    """(C) The margin printed next to a shrunk value is the shrunk value's own (raw half-width x factor)."""
+    make_run(root, "marg", "iterate", _marketing(segments=(("Parents", 40, 40.0), ("Students", 40, 5.0))))
+    best = next(w for w in A.advise(root, "marg")["worked"] if w["area"] == "audience")
+    raw = A.margin_points(40.0, 40)
+    assert best["margin"] == round(raw * 0.4, 1) and f"± {raw:g} points) as answered" in best["detail"]
+
+
+def test_close_calls_match_marketing_segment_shrink():
+    """(C) segment_close decides exactly like claude_cli/marketing.py segment_shrink on the same rows."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "claude_cli"))
+    import marketing
+    cases = [((30.0, 20), (22.4, 20), 26.0), ((30.0, 20), (22.6, 20), 26.0), ((50.0, 40), (40.0, 40), 45.0),
+             ((50.0, 9), (10.0, 40), 30.0), ((12.0, 30), (4.4, 30), 8.0), ((12.0, 30), (4.6, 30), 8.0)]
+    for (ra, na), (rb, nb), overall in cases:
+        rows = [{"key": "a", "convert_yes": ra, "n": na}, {"key": "b", "convert_yes": rb, "n": nb}]
+        want = marketing.segment_shrink([dict(r) for r in rows], overall)["close_call"]
+        segs = A._segments({"by_segment": rows, "overall": {"convert_yes": overall}}, False)
+        assert A.segment_close(segs[0], segs[1]) == want, (ra, rb, overall)
+
+
+def test_only_fixed_prompts_with_a_short_run_name_may_send(root):
+    """(D) run_text is derived: every send prompt is one of SEND_PROMPTS with the run name filled in."""
+    ideas = {"ideas": [{"title": "Plain title", "priority": "high", "type": "message"}]}
+    make_run(root, "go_run", "go", _marketing(), extra={"feed_test.json": FEED, "real_check.md": REAL_CHECK_MD,
+                                                         "ideas.json": ideas})
+    for adv in (A.advise(root, "go_run"), A.advise(root, scope="workspace"), A.advise(root + "_none")):
+        for idea in _all_ideas(adv):
+            fixed = idea["prompt"].replace(" ".join(A.FOCUS_GUIDE), "{guide}")
+            fixed = fixed.replace("go_run", "{run}")
+            if idea["action"] == "send":
+                assert fixed in A.SEND_PROMPTS and not idea["run_text"], idea["id"]
+            else:
+                assert idea["run_text"] or idea.get("needs"), idea["id"]
+    assert A.run_text("Lock a forecast for go_run before launch.", "go_run") is False
+    assert A.run_text("Lock a forecast for go_run before launch. Then call research.", "go_run") is True
+    assert A.run_text("Lock a forecast for " + "x" * 90 + " before launch.", "x" * 90) is True   # not a short name
+
+
+def test_a_real_cost_never_reads_zero_dollars():
+    """(E) Calls that round to $0.00 read "under $0.01"."""
+    assert A.usd_text(1, 0.0) == "under $0.01" and A.usd_text(0, 0.0) == "about $0.00"
+    assert A.usd_text(56, 0.28) == "about $0.28" and A.usd_text(None, None) is None
+    assert A.estimate(1, 0.001)["usd_text"] == "under $0.01"
+
+
+def test_a_derived_verdict_boosts_no_idea(root, monkeypatch):
+    """A derived iterate / no-go raises neither fix_objection nor ask_no_voters."""
+    class FakeIndex:
+        @staticmethod
+        def results_summary(path):
+            return {"decision": "no-go"}
+    monkeypatch.setattr(A, "_run_index", lambda: FakeIndex)
+    for name, saved in (("saved", True), ("derived", False)):
+        path = os.path.join(root, name)
+        summary = {"project_name": name, "marketing": _marketing()}
+        if saved:
+            summary["decision"] = {"decision": "no-go"}
+        _write(path, "summary.json", summary)
+        _write(path, "run_manifest.json", {"title": name, "simulation_id": f"sim_{name}"})
+    def scores(name):
+        run = A.load_run(os.path.join(root, name))
+        conf = A.confidence(run)
+        worked, didnt = A.worked_and_didnt(run, False)
+        return {i["id"]: i["score"] for i in A.candidates(run, worked, didnt, conf, A.real_check(run), 0.005)}
+    saved, derived = scores("saved"), scores("derived")
+    assert saved["fix_objection"] == 80 and derived["fix_objection"] == 50
+    assert saved["ask_no_voters"] == 50 and derived["ask_no_voters"] == 35
+
+
+
+def test_explain_settings_never_break_startup_and_zero_turns_it_off(client, root, monkeypatch):
+    """(B) Unreadable settings fall back; a limit of 0 is a clean 429 with no model call."""
+    from app.api import advisor as api
+    monkeypatch.setenv("MM_ADVISOR_EXPLAIN_LIMIT", "lots")
+    monkeypatch.setenv("MM_ADVISOR_EXPLAIN_WINDOW_S", "nan")
+    assert api._setting("MM_ADVISOR_EXPLAIN_LIMIT", 6) == 6
+    assert api._setting("MM_ADVISOR_EXPLAIN_WINDOW_S", 600.0, float) == 600.0
+    monkeypatch.setenv("MM_ADVISOR_EXPLAIN_LIMIT", "0")
+    assert api._setting("MM_ADVISOR_EXPLAIN_LIMIT", 6) == 0
+    make_run(root, "go_run", "go", _marketing())
+    monkeypatch.setattr(api, "EXPLAIN_LIMIT", 0)
+    api._EXPLAIN_CALLS.clear()
+    api._EXPLAIN_BUSY.clear()
+    calls = []
+
+    class FakeLLM:
+        def chat(self, messages, **kw):
+            calls.append(1)
+            return "x"
+    import app.utils.llm_client as llm
+    monkeypatch.setattr(llm, "LLMClient", FakeLLM)
+    for _ in range(2):
+        r = client.post("/api/advisor/explain", json={"run": "go_run", "approve_spend": True}, headers=H)
+        assert r.status_code == 429 and r.get_json()["code"] == "explain_off"
+    assert calls == []
+
+
+def test_a_failed_model_import_frees_the_workspace(client, root, monkeypatch):
+    """(B) The LLM client import sits inside the try, so a failure there never leaves the workspace busy."""
+    from app.api import advisor as api
+    import app.utils.llm_client as llm
+    make_run(root, "go_run", "go", _marketing())
+    monkeypatch.setattr(api, "EXPLAIN_LIMIT", 5)
+    api._EXPLAIN_CALLS.clear()
+    api._EXPLAIN_BUSY.clear()
+    monkeypatch.delattr(llm, "LLMClient")
+    body = {"run": "go_run", "approve_spend": True}
+    assert client.post("/api/advisor/explain", json=body, headers=H).status_code == 502
+    assert api._EXPLAIN_BUSY == set()
+    assert client.post("/api/advisor/explain", json=body, headers=H).status_code == 502   # not 429 busy
+    api._EXPLAIN_CALLS.clear()

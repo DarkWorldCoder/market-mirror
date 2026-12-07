@@ -103,3 +103,10 @@ test('a short confidence list keeps the real-check, coverage and derived lines f
   assert.match(got[1], /represent less well/)
   assert.equal(got.length, 4)
 })
+
+test('a real cost never reads $0.00', () => {
+  assert.equal(costText({ cost: 'spend', estimate: { calls: 2, usd: 0 } }), 'Asks first · under $0.01')
+  assert.equal(costText({ cost: 'spend', estimate: { calls: 2, usd: 0.004 } }), 'Asks first · under $0.01')
+  assert.equal(costText({ cost: 'spend', estimate: { calls: 0, usd: 0 } }), 'Asks first · about $0.00')
+  assert.equal(costText({ cost: 'spend', estimate: { calls: null, usd: null } }), 'Asks first')
+})

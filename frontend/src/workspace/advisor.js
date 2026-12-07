@@ -46,8 +46,11 @@ export function chipRunAction(chip, fallbackRun = '') {
 export function costText(item) {
   if (!item) return ''
   if (item.cost !== 'spend') return 'Free'
-  const usd = item.estimate?.usd
-  return typeof usd === 'number' && Number.isFinite(usd) ? `Asks first · about $${usd.toFixed(2)}` : 'Asks first'
+  const usd = item.estimate?.usd, calls = item.estimate?.calls
+  if (typeof usd !== 'number' || !Number.isFinite(usd)) return 'Asks first'
+  // a real cost never reads $0.00: calls that round to nothing read "under $0.01"
+  if (Number(calls) > 0 && usd < 0.01) return 'Asks first · under $0.01'
+  return `Asks first · about $${usd.toFixed(2)}`
 }
 
 export function chipTitle(chip) {

@@ -30,8 +30,26 @@ from .runs import runs_root
 advisor_bp = Blueprint("advisor", __name__)
 logger = get_logger("mirofish.api.advisor")
 
-EXPLAIN_LIMIT = int(os.environ.get("MM_ADVISOR_EXPLAIN_LIMIT") or 6)
-EXPLAIN_WINDOW_S = float(os.environ.get("MM_ADVISOR_EXPLAIN_WINDOW_S") or 600)
+def _setting(name: str, default: float, cast=int):
+    """A number from the environment; anything unreadable falls back to the default instead of stopping the app at
+    import (like chat_agent._turn_limit)."""
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        value = cast(raw)
+    except ValueError:
+        logger.warning("%s=%r is not a number; using %s", name, raw, default)
+        return default
+    if cast is float and (value != value or value in (float("inf"), float("-inf"))):
+        logger.warning("%s=%r is not a finite number; using %s", name, raw, default)
+        return default
+    return value
+
+
+# 0 or less turns explanations off (every request gets a clean 429); the window is at least one second
+EXPLAIN_LIMIT = _setting("MM_ADVISOR_EXPLAIN_LIMIT", 6)
+EXPLAIN_WINDOW_S = max(1.0, _setting("MM_ADVISOR_EXPLAIN_WINDOW_S", 600.0, float))
 _EXPLAIN_LOCK = threading.Lock()
 _EXPLAIN_CALLS: Dict[str, Deque[float]] = {}
 _EXPLAIN_BUSY: set = set()
@@ -39,6 +57,8 @@ _EXPLAIN_BUSY: set = set()
 
 def _take_slot(workspace: str, now: float):
     """(ok, retry_after_s): one explain per workspace at a time, EXPLAIN_LIMIT per EXPLAIN_WINDOW_S."""
+    if EXPLAIN_LIMIT <= 0:
+        return False, None                     # explanations are switched off on this server
     with _EXPLAIN_LOCK:
         calls = _EXPLAIN_CALLS.setdefault(workspace, deque())
         while calls and now - calls[0] >= EXPLAIN_WINDOW_S:
@@ -104,11 +124,14 @@ def explain():
                     code="approval_needed", estimate=est)
     workspace = auth.workspace_id()
     allowed, retry = _take_slot(workspace, time.monotonic())
+    if not allowed and retry is None:
+        return fail("Plain-words explanations are switched off on this server (MM_ADVISOR_EXPLAIN_LIMIT). The advice "
+                    "card itself is unchanged.", 429, code="explain_off")
     if not allowed:
-        return fail(f"Explanations are limited to {EXPLAIN_LIMIT} every {int(EXPLAIN_WINDOW_S // 60)} minutes per "
-                    f"workspace, one at a time. Try again in {retry} s.", 429, code="rate_limited", retry_after=retry)
-    from ..utils.llm_client import LLMClient
+        return fail(f"Explanations are limited to {EXPLAIN_LIMIT} every {max(1, int(EXPLAIN_WINDOW_S // 60))} minutes "
+                    f"per workspace, one at a time. Try again in {retry} s.", 429, code="rate_limited", retry_after=retry)
     try:
+        from ..utils.llm_client import LLMClient     # inside the try: a failed import still frees the slot
         text = LLMClient().chat(advisor.explain_messages(advice), temperature=0.3, max_tokens=700)
     except Exception as e:  # noqa: BLE001 - the provider's message never reaches the user verbatim
         logger.warning("advisor explain failed: %s", type(e).__name__)
