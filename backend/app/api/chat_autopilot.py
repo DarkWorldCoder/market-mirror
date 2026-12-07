@@ -115,3 +115,9 @@ def stop(plan_id):
 @chat_autopilot_bp.post(BASE + "/<plan_id>/change")
 def change(plan_id):
     return _action(plan_id, lambda pid, v: A.service().change(pid, v, workspace=auth.workspace_id(), user=auth.user_id()))
+
+
+@chat_autopilot_bp.post(BASE + "/<plan_id>/lift-cap")
+def lift_cap(plan_id):
+    """An editor lifts the spending cap a stopped plan still holds (the app asks to confirm first)."""
+    return _action(plan_id, lambda pid, v: A.service().lift_cap(pid, workspace=auth.workspace_id(), user=auth.user_id()))

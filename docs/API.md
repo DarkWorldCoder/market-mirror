@@ -285,6 +285,12 @@ Stop for good: cancels the queue job and the running tool job, stops new model c
 
 Returns: plan (status stopped)
 
+### `POST /api/workspace/autopilot/plans/{plan_id}/lift-cap`
+
+Editor: lift the spending cap a stopped plan still holds because a stopped job does not end (the app asks to confirm first). What was spent under it is booked from the ledger, then the cap is disarmed.
+
+Returns: plan (caps_held 0)
+
 ### `POST /api/workspace/autopilot/plans/{plan_id}/change`
 
 Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  approvePlan, autopilotOn, capError, changePlan, changeSteps, createPlan, defaultCap, editableSteps, getPlan,
+  approvePlan, autopilotOn, liftCap, capError, changePlan, changeSteps, createPlan, defaultCap, editableSteps, getPlan,
   inputCard, isEnded, listPlans, mergePoll, meter, money, pauseOptions, planIntro, planTotals, pollDelay, resumePlan,
   setAutopilot, statusLabel, stepCost, stepLabel, stepLine, stopPlan, submitInputs, pausePlan
 } from '../autopilot.js'
@@ -149,4 +149,16 @@ test('a step with an approved fallback says so on its visible line', () => {
   assert.equal(stepLine({ cost: 'spend', estimate: { calls: 3, usd: 0.03 }, people: 12, fallback: '{"run": "b"}', why: 'Hear the buyers.' }),
     '~3 model calls, about $0.03 · 12 people · Has a fallback · Hear the buyers.')
   assert.equal(stepLine({ cost: 'free', why: 'Read the verdict.' }), 'Read the verdict.')
+})
+
+test("lifting a stopped plan's cap posts to its lift-cap action", async () => {
+  const calls = []
+  await liftCap('apl_0123456789abcdef0123', async (url, options) => { calls.push([options.method, url]); return {} })
+  assert.deepEqual(calls, [['POST', '/api/workspace/autopilot/plans/apl_0123456789abcdef0123/lift-cap']])
+})
+
+test('a stopped plan that still holds a cap keeps being polled, so "Lift the cap" can appear', () => {
+  assert.equal(pollDelay({ status: 'stopped', caps_held: 1 }), 6000)
+  assert.equal(pollDelay({ status: 'stopped', caps_held: 0 }), null)
+  assert.equal(pollDelay({ status: 'done' }), null)
 })

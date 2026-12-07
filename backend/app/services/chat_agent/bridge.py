@@ -222,68 +222,173 @@ class Executor:
                         "status": str(meta.get("status") or "running"), "owner": owner, "pid": pid})
         return out
 
+    @staticmethod
+    def _meta_path(job_id: str) -> str:
+        return os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
+
+    def _meta(self, job_id: str) -> Dict[str, Any]:
+        try:
+            with open(self._meta_path(job_id), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _command_of(pid: int) -> Optional[str]:
+        """The command line of a process: "" when no such process runs, None when it cannot be told."""
+        if os.path.isdir("/proc/self"):                      # Linux
+            try:
+                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
+                    return f.read().decode("utf-8", "replace").replace("\0", " ")
+            except FileNotFoundError:
+                return ""
+            except OSError:
+                return None
+        if os.name == "nt":                                   # no safe check here: never read as gone
+            return None
+        try:                                                  # macOS and other Unix: ps
+            import subprocess
+            out = subprocess.run(["ps", "-o", "command=", "-p", str(int(pid))], capture_output=True, text=True,
+                                 timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            out = None
+        if out is not None:
+            return out.stdout.strip() if out.returncode == 0 else ""
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            return ""
+        except OSError:
+            return None
+        return None                                           # it runs, but whose process it is cannot be told
+
     def job_alive(self, job_id: str, pid: Optional[int] = None) -> Optional[bool]:
-        """Whether a background job's worker still runs: True, False, or None when it cannot be told (no pid)."""
+        """Whether a background job's worker still runs: True, False (confirmed gone), or None when it cannot be
+        told. Callers treat None as still running wherever a cap would be lifted or a step run again."""
         if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{10}", job_id):
             return False
         proc = (self.m.JOBS.get(job_id) or {}).get("proc")
         if proc is not None:
             return proc.poll() is None
+        meta = self._meta(job_id)
         if not pid:
-            meta = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
-            try:
-                with open(meta, encoding="utf-8") as f:
-                    pid = json.load(f).get("pid")
-            except (OSError, ValueError, AttributeError):
-                pid = None
+            pid = meta.get("pid")
+        # the worker's own last word (done, or failed with its exit code) proves it ended; the app's "cancelled"
+        # does not, since the app writes that itself
+        finished = meta.get("status") == "done" or (meta.get("status") == "failed" and "exit_code" in meta)
         if not isinstance(pid, int) or pid <= 0:
-            return None
-        try:
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                cmd = f.read().decode("utf-8", "replace")
-        except FileNotFoundError:
+            return False if finished else None
+        cmd = self._command_of(pid)
+        if cmd is None:
+            return False if finished else None
+        if cmd == "":
             return False
-        except OSError:
-            return None
         return "job_worker.py" in cmd and job_id in cmd
 
-    def cancel_job(self, job_id: str, pid: Optional[int] = None) -> bool:
-        """Stop a background job and the engine under it (SIGTERM to its process group) and record it as cancelled.
-        A pid saved before a restart is only signalled while it still runs this job's worker."""
+    def _signal_job(self, job_id: str, pid: Optional[int], sig) -> bool:
+        """Signal a job's process group, only while that pid still runs this job's worker."""
+        pid = self.job_pid(job_id) or pid
+        if not pid or not hasattr(os, "killpg"):
+            return False
+        cmd = self._command_of(int(pid))
+        ours = bool(cmd) and "job_worker.py" in cmd and job_id in cmd
+        if cmd is None:
+            ours = job_id in self.m.JOBS        # cannot read the command: only a job this process started
+        if not ours:
+            return False
+        try:
+            os.killpg(int(pid), sig)
+            return True
+        except OSError:
+            return False
+
+    def cancel_job(self, job_id: str, pid: Optional[int] = None, wait_s: float = 3.0) -> bool:
+        """Stop a background job and the engine under it (SIGTERM to its process group). It is recorded as
+        cancelled only once its worker is confirmed gone; True then, False while it may still run."""
         import signal
         import time as _time
         if not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{10}", job_id):
             return False
-        pid = self.job_pid(job_id) or pid
-        stopped = False
-        if pid and hasattr(os, "killpg"):
+        pid = self.job_pid(job_id) or pid or self._meta(job_id).get("pid")
+        self._signal_job(job_id, pid, signal.SIGTERM)
+        end = _time.monotonic() + max(0.0, wait_s)
+        alive = self.job_alive(job_id, pid)
+        while alive is not False and _time.monotonic() < end:
+            _time.sleep(0.1)
+            alive = self.job_alive(job_id, pid)
+        if alive is not False:
+            return False
+        self._mark_cancelled(job_id)
+        return True
+
+    def kill_job(self, job_id: str, pid: Optional[int] = None) -> bool:
+        """SIGKILL a job's process group (after SIGTERM did not stop it)."""
+        import signal
+        return self._signal_job(job_id, pid or self._meta(job_id).get("pid"), getattr(signal, "SIGKILL", signal.SIGTERM))
+
+    def _mark_cancelled(self, job_id: str) -> None:
+        import time as _time
+        data = self._meta(job_id)
+        if data.get("status") == "running":
+            data.update(status="cancelled", finished=_time.time(),
+                        elapsed_s=round(_time.time() - float(data.get("started") or _time.time()), 2))
+            tmp = self._meta_path(job_id) + ".tmp"
             try:
-                with open(f"/proc/{int(pid)}/cmdline", "rb") as f:
-                    cmd = f.read().decode("utf-8", "replace")
-                ours = "job_worker.py" in cmd and job_id in cmd
-            except OSError:
-                ours = job_id in self.m.JOBS        # no /proc (macOS): only a job this process started
-            if ours:
-                try:
-                    os.killpg(int(pid), signal.SIGTERM)
-                    stopped = True
-                except OSError:
-                    pass
-        meta = os.path.join(os.path.expanduser("~"), ".market-mirror", "jobs", f"{job_id}.json")
-        try:
-            with open(meta, encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict) and data.get("status") == "running":
-                data.update(status="cancelled", finished=_time.time(),
-                            elapsed_s=round(_time.time() - float(data.get("started") or _time.time()), 2))
-                tmp = meta + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(data, f)
-                os.replace(tmp, meta)
-                stopped = True
-        except (OSError, ValueError):
+                os.replace(tmp, self._meta_path(job_id))
+            except OSError:
+                pass
+
+    # ---- the backend work a market test's CLI queued ----------------------------------------------
+    @staticmethod
+    def _owned_jobs(owner: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Queue jobs tagged with exactly this owner (the CLI an Autopilot step ran sends it on every request)."""
+        from ... import jobs
+        tag = jobs.owner_tag(owner)
+        return jobs.store().list(tag=tag, limit=500) if tag else []
+
+    @staticmethod
+    def _owned_simulations(rows: List[Dict[str, Any]]) -> List[str]:
+        """The simulations those jobs worked on (their subject), never one found by folder or name."""
+        sims = {r.get("subject") for r in rows
+                if str(r.get("kind") or "").startswith(("simulation_", "market_", "report_")) and r.get("subject")}
+        return sorted(str(x) for x in sims if str(x).startswith("sim_"))
+
+    def stop_simulation(self, owner: Optional[Dict[str, Any]]) -> None:
+        """Stop the backend work one Autopilot step's job queued: its tagged queue jobs and the OASIS runs of the
+        simulations those jobs belong to. Slow (a run can take seconds to stop): never call it inside a write."""
+        from ... import jobs
+        rows = self._owned_jobs(owner)
+        for row in rows:
+            if row.get("status") in ("queued", "running", "needs_approval"):
+                try:
+                    jobs.cancel(row["job_id"])
+                except Exception:  # noqa: BLE001 - one job that cannot be cancelled must not stop the rest
+                    pass
+        try:
+            from ..simulation_runner import SimulationRunner
+            running = set(SimulationRunner.get_running_simulations())
+            for sim in self._owned_simulations(rows):
+                if sim in running:
+                    SimulationRunner.stop_simulation(sim)
+        except Exception:  # noqa: BLE001
             pass
-        return stopped
+
+    def simulation_busy(self, owner: Optional[Dict[str, Any]]) -> bool:
+        """Whether that backend work still runs (a tagged queue job, or an OASIS run of its simulations)."""
+        rows = self._owned_jobs(owner)
+        if any(r.get("status") in ("queued", "running") for r in rows):
+            return True
+        sims = self._owned_simulations(rows)
+        if not sims:
+            return False
+        try:
+            from ..simulation_runner import SimulationRunner
+            return bool(set(sims) & set(SimulationRunner.get_running_simulations()))
+        except Exception:  # noqa: BLE001
+            return False
 
     # ---- estimates ------------------------------------------------------------
     def runs(self) -> List[Dict[str, Any]]:

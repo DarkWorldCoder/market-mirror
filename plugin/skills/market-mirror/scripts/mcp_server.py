@@ -99,8 +99,11 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
     with open(meta_path, "w", encoding="utf-8") as f:
         json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
+    env = None
+    if "owner" in meta:              # the CLI tags the backend jobs it queues with it (header X-MM-Job-Owner)
+        env = {**os.environ, "MM_JOB_OWNER": json.dumps(meta["owner"], sort_keys=True, separators=(",", ":"))}
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     JOBS[jid] = {"id": jid, "label": label, "args": args, "proc": proc, "log": log_path, "out": out_path,
                  "started": started, "meta": meta_path}
     return {"job_id": jid, "label": label, "status": "running",
