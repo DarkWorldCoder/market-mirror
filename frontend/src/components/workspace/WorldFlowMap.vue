@@ -45,7 +45,7 @@
                 <span><b>{{ sg.title }}</b><small>{{ sg.sub }}</small></span>
               </li>
             </ul>
-            <div v-if="panelOpen" id="wfm-layers-panel" class="wfm-panel" role="group" aria-label="Colour and glow" @keydown.esc.stop="panelOpen = false">
+            <div v-if="panelOpen" id="wfm-layers-panel" class="wfm-panel" role="group" aria-label="Colour and glow" @keydown.esc.stop.prevent="panelOpen = false">
               <p>Colour people by</p>
               <div class="wfm-seg" role="group" aria-label="Colour people by">
                 <button type="button" :aria-pressed="colorBy === 'segment'" @click="colorBy = 'segment'">Segment</button>
@@ -55,13 +55,13 @@
             </div>
             <!-- on a narrow map the card moves below the map, so it is never clipped or covers the map -->
             <Teleport v-else-if="cardVisible" :to="`#${cardSlot}`" :disabled="!narrow" defer>
-            <article class="gm-card" :class="{ below: narrow }" aria-label="Selected person" @keydown.esc.stop="closeCard">
+            <article class="gm-card" :class="{ below: narrow }" aria-label="Selected person" @keydown.esc.stop.prevent="closeCard">
               <header>
                 <span class="gm-dot" :style="{ background: pointColor(selectedRow) }" aria-hidden="true"></span>
                 <div><h4>{{ selectedRow.name || `Person ${selected}` }}</h4><small>{{ [selectedRow.segment, selectedPlace].filter(Boolean).join(' · ') }}</small></div>
                 <button ref="closeBtn" type="button" class="gm-x" aria-label="Close" title="Close (Esc)" @click.stop="closeCard"><X :size="15" aria-hidden="true" /></button>
               </header>
-              <p v-if="selectedVerdict" class="gm-verdict" :class="selectedVerdict"><i class="wfm-swatch" :class="VERDICT_SHAPES[selectedVerdict]" :style="{ '--sw': VERDICT_COLORS[selectedVerdict] }" aria-hidden="true"></i>Would buy: {{ { yes: 'yes', maybe: 'maybe', no: 'no' }[selectedVerdict] }}</p>
+              <p v-if="selectedVerdict" class="gm-verdict"><span>Would they buy?</span><VerdictChip :verdict="selectedVerdict" /></p>
               <blockquote v-if="selectedQuote">“{{ selectedQuote }}”</blockquote>
               <div class="gm-actions">
                 <button type="button" @click="zoomToSelected"><Navigation :size="14" aria-hidden="true" />Zoom here</button>
@@ -177,6 +177,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, useId, w
 import { Brain, Heart, IdCard, Layers, List, Map as MapIcon, MapPin, MessageCircle, Moon, Navigation, Pause, Play, Repeat2, Satellite, Search, SlidersHorizontal, UserRound, UsersRound, X } from 'lucide-vue-next'
 import EChart from './EChart.vue'
 import InfoHint from './InfoHint.vue'
+import VerdictChip from './VerdictChip.vue'
 import RealWorldMap from './RealWorldMap.vue'
 import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
@@ -348,15 +349,34 @@ const card = personCard(() => props.selected)
 const cardVisible = computed(() => !!selectedRow.value && card.isOpen.value)
 const cardOpen = computed(() => cardVisible.value && !panelOpen.value)
 const rootEl = ref(null), closeBtn = ref(null), narrow = ref(false), cardSlot = `wfm-card-${useId()}`
-function choose(id) { card.open(); emit('select', id) }
+// where focus was when a person was chosen (a list row, a feed post, the search box), to go back there on close
+let returnFocus = null
+function choose(id) {
+  returnFocus = typeof document !== 'undefined' ? document.activeElement : null
+  card.open()
+  emit('select', id)
+}
 function closeCard() {
   card.close()
   emit('select', '')
-  // keep keyboard focus on the map rather than losing it with the removed card
-  nextTick(() => rootEl.value?.querySelector('.rwm-canvas')?.focus({ preventScroll: true }))
+  const back = returnFocus
+  returnFocus = null
+  // back to where the reader chose the person if that element is still on the page, otherwise the map
+  nextTick(() => {
+    if (back?.isConnected && back !== document.body && typeof back.focus === 'function') back.focus({ preventScroll: true })
+    else rootEl.value?.querySelector('.rwm-canvas')?.focus({ preventScroll: true })
+  })
 }
-function clearSearch(e) { if (query.value) { query.value = ''; e.stopPropagation() } }
-function onEscape() { if (panelOpen.value) panelOpen.value = false; else if (cardVisible.value) closeCard() }
+// Escape that closes something here must not also reach the page: a reka Dialog (the expanded audience) closes on
+// any Escape that is not default-prevented, so stop it and mark it handled
+function handled(e) { e.preventDefault(); e.stopPropagation() }
+function clearSearch(e) { if (query.value) { query.value = ''; handled(e) } }
+function onEscape(e) {
+  // a reka layer inside the map (the folded controls menu) handles its own Escape
+  if (e.defaultPrevented || e.target?.closest?.('[data-reka-popper-content-wrapper], [role="menu"]')) return
+  if (panelOpen.value) { panelOpen.value = false; handled(e) }
+  else if (cardVisible.value) { closeCard(); handled(e) }
+}
 const selectedPlace = computed(() => { const l = located.value[props.selected]; return l ? (l.exact ? `${l.city}, ${selectedRow.value?.country}` : selectedRow.value?.country) : selectedRow.value?.country })
 const selectedVerdict = computed(() => verdictById.value[props.selected] || '')
 const selectedQuote = computed(() => {
@@ -484,7 +504,6 @@ onBeforeUnmount(() => { clearInterval(timer); sizeObserver?.disconnect() })
 .gm-card header small { color: var(--muted); font-size: 12px; }
 .gm-dot { width: 12px; height: 12px; border-radius: 50%; margin-top: 4px; flex: none; }
 .gm-verdict { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12.5px; font-weight: 600; }
-.gm-verdict.yes { color: var(--yes); } .gm-verdict.maybe { color: var(--maybe); } .gm-verdict.no { color: var(--no); }
 .gm-verdict small { font-weight: 400; color: var(--muted); margin-left: 4px; }
 .gm-card blockquote { margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); border-left: 3px solid var(--line); padding-left: 9px; }
 .gm-actions { display: flex; gap: 6px; flex-wrap: wrap; }

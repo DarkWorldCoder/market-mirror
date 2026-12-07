@@ -30,11 +30,10 @@ import { segmentPalette } from '../../workspace/geoPlace'
 
 const props = defineProps({ people: { type: Array, default: () => [] }, activity: { type: Array, default: () => [] }, timeline: { type: Array, default: () => [] }, responses: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, status: { type: String, default: '' }, checkedAt: { type: String, default: '' }, selectedPersonId: { type: String, default: '' }, thoughts: { type: Array, default: () => [] }, edges: { type: Array, default: () => [] }, names: { type: Object, default: () => ({}) }, showProfile: { type: Boolean, default: true } })
 const emit = defineEmits(['select'])
-const host = ref(null), failure = ref(''), selectedId = ref(props.selectedPersonId), hovered = ref(null), search = ref(''), roundIndex = ref('all'), viewMode = ref('world')
+const host = ref(null), failure = ref(''), selectedId = ref(props.selectedPersonId), hovered = ref(null), roundIndex = ref('all'), viewMode = ref('world')
 const unlocatedCount = computed(() => props.people.filter(person => !countryCenter(person.country)).length)
 const segments = computed(() => [...new Set(props.people.map(p => p.segment || 'Unspecified segment'))])
 const verdicts = computed(() => Object.fromEntries(props.responses.map(r => [String(r.agent_id), String(r?.answer?.would_convert || '').toLowerCase()]).filter(([, v]) => /^(yes|maybe|no)$/.test(v))))
-const matchingPeople = computed(() => { const q = search.value.trim().toLowerCase(); return props.people.filter(p => `${p.name} ${p.country} ${p.segment}`.toLowerCase().includes(q)) })
 const selected = computed(() => props.people.find(p => String(p.agent_id) === selectedId.value))
 const selectedActivity = computed(() => props.activity.find(p => String(p.agent_id) === selectedId.value))
 const selectedAnswer = computed(() => props.responses.find(p => String(p.agent_id) === selectedId.value)?.answer)
@@ -201,9 +200,9 @@ function up(event) {
 function leave() { hovered.value = null }
 function lost(event) { event.preventDefault(); contextLost = true; failure.value = 'The 3D graphics connection was lost.' }
 function restore() { contextLost = false; failure.value = ''; build() }
-watch(matchingPeople, list => { if (!list.some(p => String(p.agent_id) === selectedId.value)) selectedId.value = list[0] ? String(list[0].agent_id) : '' }, { immediate: true })
 watch(selectedId, value => { updateSelection(); emit('select', value) })
-watch(() => props.selectedPersonId, value => { if (props.people.some(person => String(person.agent_id) === value)) selectedId.value = value })
+// follows the parent's selection, including a cleared one; it never picks someone on its own
+watch(() => props.selectedPersonId, value => { if (!value) selectedId.value = ''; else if (props.people.some(person => String(person.agent_id) === value)) selectedId.value = value })
 watch(viewMode, () => { firstBuild = true })
 const geometryKey = computed(() => JSON.stringify([props.people.map(p => [p.agent_id, p.segment, p.country]), viewMode.value, props.theme, roundIndex.value, roundIndex.value === 'all' ? null : rounds.value[Number(roundIndex.value)]?.active_agents]))
 watch(geometryKey, async () => { await nextTick(); build() })
