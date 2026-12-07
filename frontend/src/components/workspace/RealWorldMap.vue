@@ -49,6 +49,7 @@ import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
 import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
 import { canGoFullscreen } from '../../workspace/fullscreen'
+import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
 const props = defineProps({
   points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight?, shape?: solid | half | ring }
@@ -71,6 +72,7 @@ const COMPACT_WIDTH = 600, COMPACT_HEIGHT = 330
 const map = shallowRef(null)
 let m = null // the MapLibre map; `map` mirrors it for the template
 let maplibre = null, popup = null, raf = 0, disposed = false, fitted = false, styleKey = '', observer = null, rootObserver = null, attribFolded = false
+let headsAt = -Infinity // time of the last mm-heads update (throttled, see mapHeads.js)
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 // tile hosts come from the server (MM_MAP_TILES); "off" leaves only the offline map and makes no outside requests
@@ -275,14 +277,9 @@ function fit(animate = false) {
 function animate(t) {
   raf = requestAnimationFrame(animate)
   if (!m || !m.getSource('mm-heads')) return
-  const now = arcPaths.filter((a) => !a.past)
-  if (now.length && !reduced) {
-    const heads = now.map((a, i) => {
-      const f = ((t / 2400) + i * 0.137) % 1
-      const k = Math.min(a.path.length - 1, Math.floor(f * (a.path.length - 1)))
-      return { type: 'Feature', geometry: { type: 'Point', coordinates: a.path[k] }, properties: { color: a.color } }
-    })
-    m.getSource('mm-heads').setData(fc(heads))
+  if (!reduced && headsDue(headsAt, t)) {
+    const heads = headFeatures(arcPaths, t)
+    if (heads.length) { headsAt = t; m.getSource('mm-heads').setData(fc(heads)) }
   }
   if (props.pulses.length && !reduced && m.getLayer('mm-pulses')) {
     const f = (t / 1600) % 1

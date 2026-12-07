@@ -693,7 +693,9 @@ def provenance():
         models = [{"provider": str(s.provider), "model": str(s.model)} for s in slots]
     except Exception:  # noqa: BLE001 - no provider configured yet
         models = []
-    return jsonify({"success": True, "data": {"models": models, "engine": _engine_commit(),
+    # The effort the server's own model calls use (same reading as anthropic_native): unset = low, empty = model default.
+    effort = os.environ.get("MM_CLAUDE_EFFORT", "low").strip().lower() or "model default"
+    return jsonify({"success": True, "data": {"models": models, "engine": _engine_commit(), "effort": effort,
                                               "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}})
 
 

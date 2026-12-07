@@ -1063,6 +1063,18 @@ function sync(){if(g)g.classList.toggle('graph-on',cb.checked)}if(cb){cb.addEven
 """
 
 
+def people_and_accounts(bundle: Dict[str, Any], profiles: List[Dict[str, Any]]) -> Tuple[int, int]:
+    """Simulated people (persona kind) and accounts (brand, community, graph) from persona_index.
+
+    Matches the app's people list, which counts only persona-kind rows. Without a persona_index
+    every profile row is a persona."""
+    index = [r for r in ((bundle.get("config") or {}).get("persona_index") or []) if isinstance(r, dict)]
+    if not index:
+        return len(profiles), 0
+    people = sum(1 for r in index if (r.get("kind") or "persona") == "persona")
+    return people, len(index) - people
+
+
 def build_summary(bundle: Dict[str, Any], graph_stats: Dict[str, Any], rounds: List[int],
                   series_totals: Dict[str, float], profiles: List[Dict[str, Any]]) -> Dict[str, Any]:
     project = bundle.get("project") or {}
@@ -1082,6 +1094,8 @@ def build_summary(bundle: Dict[str, Any], graph_stats: Dict[str, Any], rounds: L
         "graph_id": project.get("graph_id") or sim.get("graph_id"),
         "graph": graph_stats,
         "agents": len(profiles),
+        "people": people_and_accounts(bundle, profiles)[0],
+        "accounts": people_and_accounts(bundle, profiles)[1],
         "rounds_with_actions": len(rounds),
         "current_round": rs.get("current_round"),
         "total_rounds": rs.get("total_rounds"),
@@ -1404,10 +1418,12 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
         summary.get("report_title") or project.get("name") or "MarketMirror simulation")
     page_title = trunc(page_title, 70)
 
+    n_people, n_accounts = people_and_accounts(bundle, profiles)
     tiles = [
         ("Entities", graph_stats.get("node_count", 0)),
         ("Relations", graph_stats.get("edge_count", 0)),
-        ("Agents", len(profiles)),
+        ("Simulated people", n_people),
+        ("Accounts", n_accounts),
         ("Rounds", rs.get("current_round") if rs.get("current_round") else len(rounds)),
         ("Actions", summary.get("total_actions") or 0),
         ("Posts", sum(summary["posts"].values())),
