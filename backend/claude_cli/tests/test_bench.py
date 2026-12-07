@@ -332,7 +332,7 @@ class Twin(unittest.TestCase):
         self.assertTrue(dry["dry_run"])
         self.assertNotIn("persona_ladder", dry)
         self.assertEqual(dry["estimate"]["calls"], 5 + 5 + 10)
-        self.assertEqual(dry["estimate"]["usd_at_haiku"], bench.cost(5 * (1500 * 3 + 30000), 5 * (300 * 3 + 1200)))
+        self.assertEqual(dry["estimate"]["usd"], bench.cost(5 * (1500 * 3 + 30000), 5 * (300 * 3 + 1200)))
 
     def test_spearman_and_pick(self):
         self.assertEqual(bench.spearman([1, 2, 3], [10, 20, 30]), 1.0)
@@ -453,6 +453,39 @@ class Mind(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         res = json.loads(out.getvalue())
         self.assertTrue(res["dry_run"])
+
+
+class EstimatePrice(unittest.TestCase):
+    """The estimate is priced at LLM_MODEL_NAME from the spend cap's price table, Haiku when the model is unknown."""
+
+    def setUp(self):
+        self._env = {k: os.environ.pop(k, None) for k in ("LLM_MODEL_NAME", "MM_USD_PER_MTOK")}
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_sonnet_costs_more_than_haiku_and_override_wins(self):
+        os.environ.pop("LLM_MODEL_NAME", None)
+        haiku = bench.cost(1e6, 1e6)
+        self.assertEqual(haiku, 6.0)   # Haiku 4.5 fallback: $1 in, $5 out per million tokens
+        os.environ["LLM_MODEL_NAME"] = "claude-sonnet-4-5"
+        self.assertEqual(bench.cost(1e6, 1e6), 18.0)   # spend-cap table: Sonnet $3 in, $15 out
+        self.assertGreater(bench.cost(1e6, 1e6), haiku)
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["price_source"], "list price (sonnet)")
+        os.environ["MM_USD_PER_MTOK"] = "2,10"
+        self.assertEqual(bench.cost(1e6, 1e6), 12.0)
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["price_source"], "MM_USD_PER_MTOK")
+
+    def test_unknown_model_uses_haiku_fallback_and_says_so(self):
+        os.environ.pop("LLM_MODEL_NAME", None)
+        self.assertIn("fallback", bench.usd_fields(1e6, 1e6)["price_source"])
+        os.environ["LLM_MODEL_NAME"] = "some-unknown-model"
+        self.assertEqual(bench.cost(1e6, 1e6), 6.0)   # Haiku 4.5 figure: $1 in, $5 out
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["usd"], 6.0)
+        self.assertIn("fallback", bench.usd_fields(1e6, 1e6)["price_source"])
 
 
 if __name__ == "__main__":

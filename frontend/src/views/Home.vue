@@ -25,9 +25,9 @@
       </nav>
     </header>
     <component :is="standalone ? 'main' : 'div'" :id="standalone ? 'workspace' : undefined" class="app-main">
-      <p v-if="error" class="notice error" role="alert">
+      <p v-if="error" ref="errorNotice" class="notice error" role="alert" tabindex="-1">
         {{ error }}
-        <button class="text-button" @click="error = ''">Dismiss</button>
+        <button class="text-button" @click="dismissError">Dismiss</button>
       </p>
       <p v-if="message" class="notice" role="status">{{ message }}</p>
       <p v-if="!token" class="notice">
@@ -184,7 +184,10 @@
                 <label :for="fid('product')">What does it do, and for whom?<span class="required-mark" aria-hidden="true">*</span></label>
                 <textarea :id="fid('product')" v-model="inputs.product" v-autogrow rows="2" required :maxlength="LIMITS.product"
                   placeholder="Plain words. Include the actual price if it matters." :aria-invalid="!!shown('brief', 'product')"
-                  :aria-describedby="shown('brief', 'product') ? fid('product-error') : undefined" @blur="touch('product')"></textarea>
+                  :aria-describedby="describedBy(fid('product-count'), pasteNotes.product && fid('product-paste'), shown('brief', 'product') && fid('product-error'))"
+                  @paste="onPaste('product', LIMITS.product, $event)" @input="clearPaste('product', $event)" @blur="touch('product')"></textarea>
+                <p :id="fid('product-count')" class="field-count">{{ charCount(inputs.product, LIMITS.product) }}</p>
+                <p v-if="pasteNotes.product" :id="fid('product-paste')" class="field-count" role="status">{{ pasteNotes.product }}</p>
                 <p v-if="shown('brief', 'product')" :id="fid('product-error')" class="field-error">{{ shown('brief', 'product') }}</p>
               </div>
               <div class="lean-field" :class="{ invalid: shown('brief', 'source_url') }">
@@ -205,7 +208,11 @@
                 <label :for="fid('facts')">Verified details and policies
                   <span class="optional-mark">{{ ['saas', 'ecommerce'].includes(inputs.recipe) ? 'billing, shipping or returns' : 'optional' }}</span></label>
                 <textarea :id="fid('facts')" v-model="inputs.facts" v-autogrow rows="3" :maxlength="LIMITS.facts"
-                  placeholder="Actual features, prices and policies" :aria-invalid="!!shown('brief', 'facts')" @blur="touch('facts')"></textarea>
+                  placeholder="Actual features, prices and policies" :aria-invalid="!!shown('brief', 'facts')"
+                  :aria-describedby="describedBy(fid('facts-count'), pasteNotes.facts && fid('facts-paste'))"
+                  @paste="onPaste('facts', LIMITS.facts, $event)" @input="clearPaste('facts', $event)" @blur="touch('facts')"></textarea>
+                <p :id="fid('facts-count')" class="field-count">{{ charCount(inputs.facts, LIMITS.facts) }}</p>
+                <p v-if="pasteNotes.facts" :id="fid('facts-paste')" class="field-count" role="status">{{ pasteNotes.facts }}</p>
                 <p v-if="shown('brief', 'facts')" class="field-error">{{ shown('brief', 'facts') }}</p>
               </div>
               <div class="actions">
@@ -232,8 +239,10 @@
                     <label :for="fid(`text${index}`)">Message<span class="required-mark" aria-hidden="true">*</span></label>
                     <textarea :id="fid(`text${index}`)" v-model="variant.text" v-autogrow rows="4" required :maxlength="LIMITS.text"
                       :placeholder="index ? 'The alternative version' : 'Your current version'" :aria-invalid="!!shown('ideas', `text${index}`)"
-                      :aria-describedby="shown('ideas', `text${index}`) ? fid(`text${index}-error`) : index === 0 && recipe.hint ? fid('hint') : undefined"
-                      @blur="touch(`text${index}`)"></textarea>
+                      :aria-describedby="describedBy(fid(`text${index}-count`), pasteNotes[`text${index}`] && fid(`text${index}-paste`), shown('ideas', `text${index}`) && fid(`text${index}-error`), index === 0 && recipe.hint && fid('hint'))"
+                      @paste="onPaste(`text${index}`, LIMITS.text, $event)" @input="clearPaste(`text${index}`, $event)" @blur="touch(`text${index}`)"></textarea>
+                    <p :id="fid(`text${index}-count`)" class="field-count">{{ charCount(variant.text, LIMITS.text) }}</p>
+                    <p v-if="pasteNotes[`text${index}`]" :id="fid(`text${index}-paste`)" class="field-count" role="status">{{ pasteNotes[`text${index}`] }}</p>
                     <p v-if="shown('ideas', `text${index}`)" :id="fid(`text${index}-error`)" class="field-error">{{ shown('ideas', `text${index}`) }}</p>
                   </div>
                 </div>
@@ -842,7 +851,7 @@ import MarketMirrorLogo from '../components/MarketMirrorLogo.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, ChartNoAxesCombined, Check, ChevronRight, Files, FileText, LayoutDashboard, Shapes, Split, UserRound, UsersRound } from 'lucide-vue-next'
-import { AUDIENCE_SIZES, COUNTRIES, CURRENCIES, LANGUAGES, LIMITS, OTHER, PLATFORMS, briefErrors, choiceOf, ideasErrors, isWebUrl } from '../workspace/setupFields'
+import { AUDIENCE_SIZES, COUNTRIES, CURRENCIES, LANGUAGES, LIMITS, OTHER, PLATFORMS, briefErrors, charCount, choiceOf, endsPasteNotice, ideasErrors, isWebUrl, pasteCut } from '../workspace/setupFields'
 import { progressUpdate } from '../workspace/progressAnnounce'
 // Inside the chat the setup runs as one step of the conversation: no page header, landing hero or address changes;
 // the draft id is handed back to the chat message so reopening the chat reopens the draft.
@@ -950,6 +959,17 @@ const inputs = ref(empty())
 // Embedded (chat) setup: typed fields with inline messages. Ids are per instance; a chat can show more than one.
 const uid = `mm${Math.random().toString(36).slice(2, 8)}`
 const fid = (name) => `${uid}-${name}`
+const describedBy = (...ids) => ids.filter(Boolean).join(' ') || undefined
+// Paste notice under a long field when the browser cut the pasted text at the limit.
+const pasteNotes = ref({})
+function onPaste(key, limit, event) {
+  const el = event.target
+  const cut = pasteCut(el.value, el.selectionStart, el.selectionEnd, event.clipboardData?.getData('text') ?? '', limit)
+  pasteNotes.value = { ...pasteNotes.value, [key]: cut ? `Pasted text was cut at ${limit} characters. Shorten it or paste the rest in parts.` : '' }
+}
+function clearPaste(key, event) {
+  if (endsPasteNotice(event?.inputType) && pasteNotes.value[key]) pasteNotes.value = { ...pasteNotes.value, [key]: '' }
+}
 const touched = ref({}),
   attempted = ref({ brief: false, ideas: false }),
   otherChoice = ref({ country: false, language: false })
@@ -1086,6 +1106,23 @@ async function action(work) {
   } finally {
     busy.value = false
   }
+}
+// When an action fails, move focus to the error notice (focus() also scrolls it into view),
+// and remember the control that had focus so Dismiss can return to it.
+const errorNotice = ref(null)
+let errorReturn = null
+watch(error, (value, before) => {
+  if (!value) return
+  if (!before) errorReturn = document.activeElement
+  requestAnimationFrame(() => errorNotice.value?.focus())
+})
+function dismissError() {
+  const target = errorReturn
+  errorReturn = null
+  error.value = ''
+  requestAnimationFrame(() => {
+    if (target?.isConnected) target.focus()
+  })
 }
 function activity() {
   lastActivity = Date.now()

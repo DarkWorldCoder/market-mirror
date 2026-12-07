@@ -4774,7 +4774,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{models: [{provider, model}], engine: {commit, local_changes}, at}",
+            "description": "{models: [{provider, model}], engine: {commit, local_changes}, effort, at}",
             "content": {
               "application/json": {
                 "schema": {
