@@ -160,7 +160,7 @@
                   screen === 'brief'
                     ? 'Tell us what is true.'
                     : screen === 'variants'
-                      ? 'Put two ideas side by side.'
+                      ? 'Put your ideas side by side.'
                       : results
                         ? 'A direction to investigate.'
                         : 'Review before model calls.'
@@ -230,7 +230,7 @@
               <div class="variants-grid">
                 <div v-for="(variant, index) in inputs.variants" :key="variant.id" class="variant-editor">
                   <div class="lean-field" :class="{ invalid: shown('ideas', `label${index}`) }">
-                    <label :for="fid(`label${index}`)"><span class="version-tag">{{ 'AB'[index] }}</span> Version name<span class="required-mark" aria-hidden="true">*</span></label>
+                    <label :for="fid(`label${index}`)"><span class="version-tag">{{ 'ABCD'[index] }}</span> Version name<span class="required-mark" aria-hidden="true">*</span></label>
                     <input :id="fid(`label${index}`)" v-model="variant.label" type="text" required :maxlength="LIMITS.label"
                       :aria-invalid="!!shown('ideas', `label${index}`)" @blur="touch(`label${index}`)" />
                     <p v-if="shown('ideas', `label${index}`)" class="field-error">{{ shown('ideas', `label${index}`) }}</p>
@@ -411,7 +411,7 @@
                   class="variant-editor"
                 >
                   <label
-                    ><span class="version-tag">{{ 'AB'[index] }}</span> Version
+                    ><span class="version-tag">{{ 'ABCD'[index] }}</span> Version
                     name<input
                       v-model="variant.label"
                       required
@@ -561,7 +561,7 @@
                 <p>
                   {{
                     prepared
-                      ? 'Review the fictional people below. Both versions use the same people, with no memory carried between versions.'
+                      ? 'Review the fictional people below. Every version uses the same people, with no memory carried between versions.'
                       : 'Preparing profiles uses model calls too. Review the estimate before generating anyone.'
                   }}
                 </p>
@@ -617,13 +617,22 @@
                       <dt>Estimated calls before retries</dt>
                       <dd>{{ quote.estimated_calls }} calls</dd>
                     </div>
+                    <!-- [chat-forms] the comparison's dollar limit, which the server holds for both approvals -->
+                    <div v-if="quote.max_spend_usd != null" class="spend-limit-row">
+                      <dt>Spend limit</dt>
+                      <dd>{{ usd(quote.max_spend_usd) }} · {{ usd(quote.spent_usd) }} spent · room for {{ quote.spend_cap_calls }} calls</dd>
+                    </div>
                   </dl>
+                  <p v-if="spendBlock" class="notice error" role="alert">{{ spendBlock }}</p>
+                  <p v-else-if="shortCallLimit" class="notice error" role="alert">
+                    The call limit is below the {{ quote.estimated_calls }} answers still needed, so the comparison would stop partway.
+                  </p>
                   <label
                     >Total call limit for this stage<input
                       v-model.number="callLimit"
                       type="number"
                       :min="quote.calls_used + 1"
-                      max="1000"
+                      :max="quote.spend_cap_calls ?? 1000"
                       required
                   /></label>
                   <p class="small-note">
@@ -635,7 +644,7 @@
                     ><input v-model="consent" type="checkbox" required />I
                     approve these model calls using my connected
                     provider.</label
-                  ><button class="primary" :disabled="busy || !consent">
+                  ><button class="primary" :disabled="busy || !consent || !!spendBlock || shortCallLimit">
                     {{
                       prepared
                         ? 'Approve and compare'
@@ -862,7 +871,7 @@ const emit = defineEmits(['workflow', 'settings'])
 const route = useRoute(),
   router = useRouter()
 const demo = 'https://darkworldcoder.github.io/market-mirror/demo/'
-const steps = ['Product', 'Two ideas', 'Review and compare']
+const steps = ['Product', 'Ideas', 'Review and compare']
 const platforms = ['instagram', 'facebook', 'tiktok', 'linkedin', 'x', 'reddit']
 const symbols = {
   ads: 'A/B',
@@ -1048,11 +1057,25 @@ const hasHistory = computed(
 const stepIndex = computed(() =>
   screen.value === 'brief' ? 0 : screen.value === 'variants' ? 1 : 2
 )
+// [chat-forms] a spend limit that cannot finish the comparison is refused here and on the server: stopping partway
+// would mean preparing the people again (and paying again) to finish
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`
+const spendBlock = computed(() => {
+  const q = quote.value
+  if (!q || q.max_spend_usd == null) return ''
+  if (q.spend_limit_reached) return `The ${usd(q.max_spend_usd)} spend limit for this comparison is used up. Save it as a new comparison with a higher limit to go on.`
+  if (q.spend_enough === false) return `The ${usd(q.max_spend_usd)} spend limit is less than the rest of this comparison needs (about ${usd(q.spend_needed_usd)}). It would stop partway, and finishing would mean preparing the people again. Save it as a new comparison with a higher limit.`
+  return ''
+})
+const shortCallLimit = computed(() => {
+  const q = quote.value
+  return !!(q && prepared.value && Number(callLimit.value) < q.calls_used + q.estimated_calls)
+})
 const progressCounts = computed(() =>
   prepared.value
     ? {
         done: Object.keys(record.value?.exposures || {}).length,
-        total: (record.value?.people.length || 0) * 2,
+        total: (record.value?.people.length || 0) * (inputs.value.variants?.length || 2),
         unit: 'exposures saved'
       }
     : {

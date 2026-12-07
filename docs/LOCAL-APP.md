@@ -1,6 +1,6 @@
 # MarketMirror local decision workspace
 
-The app helps a founder or marketer compare two ads/headlines, review fictional
+The app helps a founder or marketer compare two to four ads/headlines, review fictional
 buyer reactions, and write a test to run with real people. It reuses the existing
 persona, creative, landing-page, email and buying-committee engines. It does not
 send emails, buy ads, publish content or establish demand.
@@ -30,7 +30,7 @@ the local development configuration, not an Internet-hosted service.
 2. Paste the actual product details. Optionally read a public URL or a PDF,
    Markdown or text document up to 5 MB. Extraction makes no model calls; fetching
    a URL contacts the website. Review and correct all imported text.
-3. Add two variants, an audience, country and language. Defaults are 20 simulated
+3. Add two to four variants, an audience, country and language. Defaults are 20 simulated
    buyers, compact profiles, one seed, and no social rounds or analyst panel.
 4. Open **Model settings**, select a provider and use its existing connection
    check. A connection check itself can make a small provider call, as labelled

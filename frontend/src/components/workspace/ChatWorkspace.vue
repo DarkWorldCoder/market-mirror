@@ -27,13 +27,14 @@
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
-          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :latest="m.id === lastMessageId" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
           <div v-if="m.runs?.length" class="direct-run-list"><button v-for="r in m.runs" :key="r.name" @click="openEvidenceInChat(r.name, m.runIntent || 'reports')"><FileChartColumn /><span><b>{{ r.title || r.name }}</b><small>{{ r.people == null ? 'Saved experiment' : `${r.people} simulated participants` }}{{ r.decision ? ` · ${r.decision}` : '' }}</small></span><ChevronRight /></button></div>
           <RunAudienceCard v-if="m.audience_run" :name="m.audience_run" :theme="theme" />
-          <div v-if="m.experiment_setup" class="direct-experiment"><ExperimentSetup embedded :initial-workflow="m.experiment_setup.workflow || ''" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" @settings="settingsOpen = true" /></div>
+          <!-- [chat-forms] step form; typing in the composer fills it -->
+          <div v-if="m.experiment_setup" class="direct-experiment"><ChatExperimentForm :chat-id="conversationId" :message-id="m.id" :latest="m.id === lastMessageId" :workflow="m.experiment_setup.workflow || ''" :theme="theme" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" @settings="settingsOpen = true" @explore="exploreSkills" /></div>
           <BrowserObservation
             v-for="observation in m.browser_observations || []"
             :key="observation.session_id"
@@ -80,10 +81,15 @@
       </div>
       <div v-if="context" class="direct-context"><FileText /><span>{{ context.name }}</span><button aria-label="Remove attached context" @click="context = null"><X /></button></div>
       <UploadedContext v-if="context?.files?.length" :files="context.files" :theme="theme" />
+      <!-- [chat-forms] -->
+      <div v-if="chatForms.open.value && answerMode !== 'note'" class="direct-context direct-form-hint" role="status">
+        <PencilLine :size="15" aria-hidden="true" /><span>{{ chatForms.paused.value ? 'Typing here goes to the chat' : 'Typing here fills the form' }}</span>
+        <button type="button" @click="chatForms.paused.value = !chatForms.paused.value">{{ chatForms.paused.value ? 'Fill the form' : 'Chat instead' }}</button>
+      </div>
       <div class="direct-input-region" @keydown.capture="composerKey">
         <SkillPalette ref="skillPalette" :theme="theme" :open="skillsOpen" :query="draft" class="direct-skills" @select="pickFeature" @close="dismissSkills" />
         <div class="direct-composer-wrap">
-        <LibraryComposer ref="composer" v-model="draft" :key="conversationId || 'new'" :busy="busy" :disabled="(!connected && answerMode !== 'note') || uploading" :models="modelOptions" :selected-model="selectedModel" :changing="modelsLoading" placeholder="Ask MarketMirror, or type / for tools…" @send="send" @stop="stop" @attach="fileInput?.click()" @connectors="connectionsTab = 'data'; connectionsOpen = true" @choose-run="runPicker?.openPicker()" @skills="openSkills" @browser="openWebPreview" @settings="settingsOpen = true" @model-change="changeModel" />
+        <LibraryComposer ref="composer" v-model="draft" :key="conversationId || 'new'" :busy="busy" :disabled="(!connected && answerMode !== 'note') || uploading" :models="modelOptions" :selected-model="selectedModel" :changing="modelsLoading" :placeholder="chatForms.active.value ? 'Describe your product, audience or ideas…' : 'Ask MarketMirror, or type / for tools…'" @send="send" @stop="stop" @attach="fileInput?.click()" @connectors="connectionsTab = 'data'; connectionsOpen = true" @choose-run="runPicker?.openPicker()" @skills="openSkills" @browser="openWebPreview" @settings="settingsOpen = true" @model-change="changeModel" />
         <div class="direct-composer-options"><ChatModePicker v-model="answerMode" v-model:agents="teamAgents" v-model:agentModels="teamModels" :can-comment="!!cloudAccount" :models="modelOptions" :theme="theme" :disabled="busy" @use-brief="addTeamBrief" /><ChatToolPicker v-model="connectorTools" :theme="theme" :disabled="busy" @configure="router.push('/workspace/connectors')" /><RunContextPicker ref="runPicker" v-model="selectedRun" :runs="runs" :disabled="busy" :theme="theme" /></div>
         </div>
         <div v-if="pastedPage && connected && !busy && !uploading && answerMode !== 'note'" class="direct-web-shortcut">
@@ -145,7 +151,7 @@
   </div>
 </template>
 <script setup>
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Sparkles, Lightbulb, UsersRound, ChartNoAxesCombined, FolderOpen, Paperclip, Database, FileText, Globe, X, FileChartColumn, ChevronRight, FlaskConical, LoaderCircle, CheckCheck, Check, CircleAlert, Copy, RotateCcw, Download, PencilLine, GitCompare, MessageSquare, MessagesSquare } from 'lucide-vue-next'
 import MarketMirrorLogo from '../MarketMirrorLogo.vue'
@@ -162,7 +168,8 @@ const RunChatCard = defineAsyncComponent(() => import('./RunChatCard.vue'))
 import LoadingSkeleton from './LoadingSkeleton.vue'
 const CompareRuns = defineAsyncComponent(() => import('./CompareRuns.vue'))
 const ChatViewCard = defineAsyncComponent(() => import('./ChatViewCard.vue'))
-const ExperimentSetup = defineAsyncComponent(() => import('../../views/Home.vue'))
+import ChatExperimentForm from './forms/ChatExperimentForm.vue' // [chat-forms]
+import { CHAT_FORMS, createChatForms } from './forms/chatForms.js' // [chat-forms]
 import ChatConnections from './ChatConnections.vue'
 import SkillPalette from './SkillPalette.vue'
 import WorkspaceSettings from './WorkspaceSettings.vue'
@@ -495,9 +502,19 @@ async function startExperiment() {
     await router.replace({ path: route.path, query: { chat: conversationId.value, ...(activeProject.value ? { project: activeProject.value.id } : {}) } })
   }
   messages.value.push({ id: uid(), role: 'user', content: 'Set up a new experiment' })
-  messages.value.push({ id: uid(), role: 'assistant', content: 'Let’s set it up here. Pick what you are deciding, describe your product and the two ideas to compare, then review the plan. Nothing that costs money runs until you approve it, and every answer comes from simulated buyers.', experiment_setup: { workflow: '' } })
+  messages.value.push({ id: uid(), role: 'assistant', content: 'Let’s set it up here. Fill in the steps below, or describe it in the message box and I’ll fill them in for you. Nothing that costs money runs until you approve it.', experiment_setup: { workflow: '' } }) // [chat-forms]
   persist()
   scrollBottom()
+}
+// [chat-forms] while a form in the chat is open, the composer fills it; "Explore all skills" opens in the chat
+const chatForms = createChatForms({ model: selectedModel })
+provide(CHAT_FORMS, chatForms)
+const chatNav = inject('chatNav', null)
+function exploreSkills() {
+  if (typeof chatNav?.openSkills === 'function') return chatNav.openSkills()
+  if (typeof chatNav?.open === 'function') return chatNav.open('skills')
+  const skills = featureCatalog.find((f) => f.id === 'skills')
+  if (skills) selectFeature(skills)
 }
 async function handleRouteAction() {
  const action = route.query.action
@@ -707,6 +724,9 @@ async function send(text, options = {}) {
   text = `Analyze this website: ${url.href}`
   options = { ...options, inspectUrl: url.href }
  }
+ // [chat-forms] typing fills the open form instead of starting an answer
+ if (!options.retryId && !options.chip && !options.previewUrl && !options.inspectUrl && !options.evidenceRun && answerMode.value !== 'note' && !text.startsWith('/') && chatForms.take(text)) return
+ chatForms.releaseAll() // [chat-forms] a message for the chat: forms the person was working in let go of the composer
  if (text.startsWith('/')) {
   const slash = splitSlash(text)
   const named = (command) => featureCatalog.find(item => item.command === command || item.aliases?.some(alias => `/${alias}` === command))
@@ -1003,3 +1023,5 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
   .direct-chat:not(.started) .direct-welcome > p.dw-sub { display: none; }
 }
 </style>
+<!-- [chat-forms] the "Typing here fills the form" hint above the composer -->
+<style scoped>.direct-chat .direct-experiment{overflow:clip}.direct-form-hint{color:var(--text)}.direct-form-hint svg{color:var(--accent)}.direct-chat .direct-form-hint button{color:var(--accent);font-weight:600;font-size:12px;padding:6px 8px;border-radius:6px;min-height:32px}.direct-chat .direct-form-hint button:hover{background:var(--panel-2)}.direct-chat .direct-form-hint button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}</style>
