@@ -167,8 +167,8 @@ def test_pasted_client_needs_trust_first_and_is_refused_for_another_issuer(clien
     world.preregister("my-app", CALLBACK, secret="app-secret-123")
     # First use: nothing is sent until the person trusts the service the server names (shown by host).
     first = client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).json["data"]["trust_required"]
-    assert first == {"issuer": AUTH, "issuer_host": "auth.fake.example", "provider": "fake.example", "reason": "issuer_trust_required",
-                     "message": first["message"]}
+    assert first == {"issuer": AUTH, "issuer_host": "auth.fake.example", "issuer_display": "auth.fake.example", "provider": "fake.example",
+                     "reason": "issuer_trust_required", "message": first["message"]}
     assert "auth.fake.example" in first["message"]
     assert not world.token_requests and not world.authorize_requests
     assert trust(client, connector["id"], AUTH).status_code == 200
@@ -461,3 +461,114 @@ def test_a_new_issuer_at_sign_in_revokes_the_old_issuers_tokens(client, world, t
     assert client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).status_code == 200
     assert "access_token" not in stored(tmp_path)["oauth"]
     assert access not in world.access and refresh not in world.refresh
+
+
+# ---------------------------------------------------------------- recheck 2: a client change drops and revokes tokens
+
+@pytest.mark.parametrize("change", [{"oauth_client_id": "another-app"}, {"clear_oauth_client": True}])
+def test_changing_or_clearing_the_client_revokes_its_tokens(client, monkeypatch, tmp_path, change):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    trust(client, connector["id"], AUTH)
+    sign_in(client, world, connector["id"])
+    access, refresh = world.issued[-1]
+    generation = stored(tmp_path)["oauth"]["token_gen"]
+    assert client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H, json=change).status_code == 200
+    row = stored(tmp_path)
+    assert "access_token" not in row["oauth"] and "refresh_token" not in row["oauth"]
+    assert row["oauth"]["token_gen"] > generation
+    assert row["oauth"].get("client_issuer") == (AUTH if "oauth_client_id" in change else None)
+    # Revoked with the old client (HTTP Basic as my-app), which is the client the tokens were issued to.
+    assert access not in world.access and refresh not in world.refresh
+
+
+def test_the_same_client_id_with_a_new_secret_keeps_the_sign_in(client, monkeypatch, tmp_path):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    trust(client, connector["id"], AUTH)
+    sign_in(client, world, connector["id"])
+    access, _ = world.issued[-1]
+    client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H, json={"oauth_client_id": "my-app", "oauth_client_secret": "app-secret-123"})
+    assert stored(tmp_path)["oauth"]["access_token"] == access and access in world.access
+
+
+def test_a_refresh_without_a_client_asks_for_sign_in_instead_of_failing(client, monkeypatch, tmp_path):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    trust(client, connector["id"], AUTH)
+    sign_in(client, world, connector["id"])
+    # A record left without a client (as an older version could leave it): the refresh must not crash.
+    rows = json.loads((tmp_path / "workspace_connectors.json").read_text())
+    rows[0]["oauth"] = {k: v for k, v in rows[0]["oauth"].items() if not k.startswith("client_")}
+    rows[0]["oauth"]["expires_at"] = 1
+    (tmp_path / "workspace_connectors.json").write_text(json.dumps(rows))
+    response = client.post(f"/api/workspace/connectors/{connector['id']}/discover", headers=H)
+    assert response.status_code == 200
+    assert response.json["data"]["status"] == "expired"
+    assert not [r for r in world.token_requests if r["grant_type"] == "refresh_token"]
+    with pytest.raises(oauth.OAuthError) as caught:
+        oauth._client_auth({}, {})
+    assert caught.value.code == "client_missing"
+
+
+# ---------------------------------------------------------------- recheck 3: one save that moves and changes the client
+
+def test_a_move_and_a_client_change_in_one_save_revoke_with_the_old_client(client, monkeypatch, tmp_path):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    trust(client, connector["id"], AUTH)
+    sign_in(client, world, connector["id"])
+    access, refresh = world.issued[-1]
+    seen = []
+    world.on_revoke = lambda token: seen.append(token)
+    changed = client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H,
+                           json={"url": "https://other.example.com/mcp", "oauth_client_id": "new-app", "oauth_client_secret": "new-secret-9"})
+    assert changed.status_code == 200
+    assert set(seen) == {access, refresh}
+    assert access not in world.access and refresh not in world.refresh
+    assert stored(tmp_path)["oauth"]["client_id"] == "new-app" and "access_token" not in stored(tmp_path)["oauth"]
+
+
+# ---------------------------------------------------------------- recheck 2: the trust prompt shows the whole issuer
+
+def test_issuer_display_keeps_the_path_and_port():
+    assert oauth.issuer_display("https://login.microsoftonline.com/tenant-a/v2.0") == "login.microsoftonline.com/tenant-a/v2.0"
+    assert oauth.issuer_display("https://login.microsoftonline.com/tenant-a/v2.0/") == "login.microsoftonline.com/tenant-a/v2.0"
+    assert oauth.issuer_display("https://auth.example.com:8443/t") == "auth.example.com:8443/t"
+    assert oauth.issuer_display("https://accounts.g\u043e\u043egle.com/x y") == "accounts.xn--ggle-55da.com/x%20y"
+    assert oauth.issuer_display(AUTH) == "auth.fake.example"
+
+
+def test_a_tenant_switch_on_the_same_host_is_shown_by_its_path(client, monkeypatch, tmp_path):
+    tenant_a, tenant_b = AUTH + "/tenant-a", AUTH + "/tenant-b"
+    world = use(monkeypatch, FakeWorld(dcr=False, authorization_server=tenant_a))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    assert trust(client, connector["id"], tenant_a).status_code == 200
+    world.authorization_server = tenant_b
+    monkeypatch.setattr(oauth, "authorization_server_metadata", lambda issuer: {
+        "issuer": issuer, "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "iss_supported": False})
+    asked = client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).json["data"]["trust_required"]
+    assert asked["reason"] == "client_issuer_changed"
+    assert asked["issuer_display"] == "auth.fake.example/tenant-b" and asked["previous_display"] == "auth.fake.example/tenant-a"
+    assert asked["same_host"] is True
+    assert "auth.fake.example/tenant-b" in asked["message"] and "auth.fake.example/tenant-a" in asked["message"]
+    assert not world.token_requests
+
+
+def test_a_sign_out_during_a_check_is_not_reported_connected(client, world, tmp_path, monkeypatch):
+    connector = create(client)
+    sign_in(client, world, connector["id"])
+    original = mcp._Client.tools
+
+    def tools_then_sign_out(self):
+        listed = original(self)
+        mcp.sign_out(connector["id"])          # another request signs out while this check is finishing
+        return listed
+    monkeypatch.setattr(mcp._Client, "tools", tools_then_sign_out)
+    data = client.post(f"/api/workspace/connectors/{connector['id']}/discover", headers=H).json["data"]
+    assert data["status"] == "auth_required" and data["tools"] == []
+    assert "access_token" not in stored(tmp_path)["oauth"]

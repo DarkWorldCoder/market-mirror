@@ -102,8 +102,12 @@ def oauth_start(connector_id):
         if exc.code not in ("issuer_trust_required", "client_issuer_changed"):
             raise
         # A pasted client ID needs the person to trust this sign-in service first: say which one, send nothing.
-        return jsonify(success=True, data={"trust_required": {"issuer": exc.issuer, "issuer_host": oauth.issuer_host(exc.issuer),
-                                                              "provider": oauth.provider_name(exc.issuer), "reason": exc.code, "message": str(exc)}})
+        trust = {"issuer": exc.issuer, "issuer_host": oauth.issuer_host(exc.issuer), "issuer_display": oauth.issuer_display(exc.issuer),
+                 "provider": oauth.provider_name(exc.issuer), "reason": exc.code, "message": str(exc)}
+        if exc.previous:
+            trust.update(previous_display=oauth.issuer_display(exc.previous),
+                         same_host=oauth.issuer_host(exc.previous) == oauth.issuer_host(exc.issuer))
+        return jsonify(success=True, data={"trust_required": trust})
     response = jsonify(success=True, data={"authorization_url": started["authorization_url"], "provider": started["provider"],
                                            "issuer_host": started["issuer_host"], "redirect_uri": started["redirect_uri"]})
     response.set_cookie(oauth.cookie_name(started["state"]), started["binding"], max_age=oauth.FLOW_TTL, httponly=True, samesite="Lax",

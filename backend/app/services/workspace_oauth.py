@@ -23,7 +23,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 FLOW_TTL = 600                  # seconds a started sign-in stays valid
 REFRESH_MARGIN = 60             # refresh this many seconds before expiry
@@ -41,10 +41,11 @@ class OAuthError(ValueError):
     """A sign-in problem with a plain message that is safe to show (never a token or a response body). `issuer` is
     set when the problem is which sign-in service to trust, so the dialog can show its host and ask."""
 
-    def __init__(self, message, code="oauth_error", issuer=None):
+    def __init__(self, message, code="oauth_error", issuer=None, previous=None):
         super().__init__(message)
         self.code = code
         self.issuer = issuer
+        self.previous = previous
 
 
 def _svc():
@@ -164,6 +165,23 @@ def issuer_host(issuer):
     return ascii_host(urlsplit(issuer or "").hostname or "")
 
 
+def issuer_display(issuer):
+    """The whole issuer as a person should compare it: punycode host, a non-default port, and the path, since one
+    host can serve many tenants (login.microsoftonline.com/<tenant>/v2.0). No scheme; the path is percent-encoded
+    so nothing in it can pass for another character."""
+    parts = urlsplit(issuer or "")
+    host = issuer_host(issuer)
+    if not host:
+        return ""
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    path = quote(parts.path.rstrip("/"), safe="/-._~%!$&'()*+,;=:@")
+    query = "?" + quote(parts.query, safe="=&-._~%") if parts.query else ""
+    return host + (f":{port}" if port and port != 443 else "") + path + query
+
+
 _PSL = None
 
 
@@ -253,8 +271,8 @@ def discover(server_url, challenge=None):
     issuer = _https(servers[0], "sign-in service address")
     pinned = pinned_issuer(server_url)
     if pinned and not same_issuer(issuer, pinned):
-        raise OAuthError(f"This server sends sign-in to {issuer_host(issuer)}, not to {issuer_host(pinned)} as its maker documents, "
-                         "so MarketMirror stopped.", "issuer_not_pinned", issuer)
+        raise OAuthError(f"This server sends sign-in to {issuer_display(issuer)}, not to {issuer_display(pinned)} as its maker documents, "
+                         "so MarketMirror stopped.", "issuer_not_pinned", issuer, pinned)
     metadata = authorization_server_metadata(issuer)
     scope = challenge.get("scope")
     if not scope and isinstance(prm.get("scopes_supported"), list):
@@ -329,6 +347,8 @@ def register_client(info, redirect_uri):
 
 def _client_auth(oauth, form):
     """Add client authentication to a token-endpoint form. Returns extra headers."""
+    if not isinstance(oauth.get("client_id"), str) or not oauth["client_id"]:
+        raise OAuthError("This server's client ID was removed. Sign in again.", "client_missing")
     secret = oauth.get("client_secret") or ""
     form["client_id"] = oauth["client_id"]
     if not secret:
@@ -380,11 +400,11 @@ def start(connector_id, row, redirect_base):
         # later names another one, the secret would go to that service's token endpoint, so stop instead.
         trusted = oauth.get("client_issuer") or pinned_issuer(row["url"])
         if not trusted:
-            raise OAuthError(f"Sign-in for this server goes to {info['issuer_host']}. Trust this sign-in service before your "
+            raise OAuthError(f"Sign-in for this server goes to {issuer_display(info['issuer'])}. Trust this sign-in service before your "
                              "client ID and secret are sent to it.", "issuer_trust_required", info["issuer"])
         if not same_issuer(trusted, info["issuer"]):
-            raise OAuthError(f"This server now sends sign-in to {info['issuer_host']}, not to {issuer_host(trusted)} that your "
-                             "client ID was trusted with.", "client_issuer_changed", info["issuer"])
+            raise OAuthError(f"This server now sends sign-in to {issuer_display(info['issuer'])}, not to {issuer_display(trusted)} that "
+                             "your client ID was trusted with.", "client_issuer_changed", info["issuer"], trusted)
         client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source")}
         client["client_issuer"] = info["issuer"]
     elif (oauth.get("client_source") == "dynamic" and oauth.get("client_id") and oauth.get("client_issuer") == info["issuer"]
@@ -561,7 +581,7 @@ def check_trust(server_url, issuer):
     issuer = _https(issuer, "sign-in service address")
     pinned = pinned_issuer(server_url)
     if pinned and not same_issuer(issuer, pinned):
-        raise OAuthError(f"This server's maker documents {issuer_host(pinned)} as its sign-in service.", "issuer_not_pinned", issuer)
+        raise OAuthError(f"This server's maker documents {issuer_display(pinned)} as its sign-in service.", "issuer_not_pinned", issuer, pinned)
     return issuer
 
 

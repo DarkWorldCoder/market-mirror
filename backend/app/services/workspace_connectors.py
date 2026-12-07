@@ -261,6 +261,7 @@ def save(data, connector_id=None):
         row.setdefault("oauth", {})
         new_token = False
         new_headers = False
+        client_changed = False
         if "url" in data:
             row["url"] = _endpoint(data["url"])
         moved = bool(old) and row["url"] != old["url"]
@@ -289,8 +290,9 @@ def save(data, connector_id=None):
                 value = _text(value, "Client ID", 512)
                 if value:
                     if row["oauth"].get("client_id") != value or row["oauth"].get("client_source") != "manual":
-                        # A different client: drop the old one's secret and settings. The trusted sign-in service
-                        # stays; only trust_issuer (an explicit, confirmed action) changes it.
+                        # A different client: drop the old one's secret and settings (its tokens go below). The
+                        # trusted sign-in service stays; only trust_issuer (an explicit, confirmed action) changes it.
+                        client_changed = client_changed or bool(row["oauth"].get("client_id"))
                         pin = row["oauth"].get("client_issuer") if row["oauth"].get("client_source") == "manual" else None
                         row["oauth"] = {k: v for k, v in row["oauth"].items() if not k.startswith("client_")}
                         if pin:
@@ -304,6 +306,7 @@ def save(data, connector_id=None):
                 if type(value) is not bool:
                     raise ConnectorError("clear_oauth_client must be true or false")
                 if value:
+                    client_changed = client_changed or bool(row["oauth"].get("client_id"))
                     row["oauth"] = {k: v for k, v in row["oauth"].items() if not k.startswith("client_")}
             elif key == "enabled":
                 if type(value) is not bool:
@@ -332,12 +335,18 @@ def save(data, connector_id=None):
             raise ConnectorError("Use either the access token or an Authorization header, not both")
         if row.get("auth_type") == "oauth" and any(name.lower() == "authorization" for name in row["headers"]):
             raise ConnectorError("An Authorization header cannot be combined with sign-in")
-        if moved or (old and old.get("auth_type") == "oauth" and row.get("auth_type") != "oauth"):
-            # Signed-in tokens belong to the old address (their audience); never send them anywhere else.
-            if row["oauth"].get("access_token") or row["oauth"].get("refresh_token"):
-                dropped = dict(row["oauth"])
-            row["oauth"] = {**{k: v for k, v in row["oauth"].items() if k.startswith("client_") and row["oauth"].get("client_source") == "manual"},
-                            "token_gen": int(row["oauth"].get("token_gen") or 0) + 1}
+        old_oauth = dict((old or {}).get("oauth") or {})
+        switched = bool(old) and old.get("auth_type") == "oauth" and row.get("auth_type") != "oauth"
+        if moved or switched or client_changed:
+            # Signed-in tokens belong to the old address (their audience) and to the client they were issued to;
+            # never send them anywhere else. They are revoked below, with the old record's client and endpoints.
+            if old_oauth.get("access_token") or old_oauth.get("refresh_token"):
+                dropped = old_oauth
+            if moved or switched:
+                kept = {k: v for k, v in row["oauth"].items() if k.startswith("client_") and row["oauth"].get("client_source") == "manual"}
+            else:
+                kept = {k: v for k, v in row["oauth"].items() if k not in _TOKEN_KEYS}
+            row["oauth"] = {**kept, "token_gen": max(int(old_oauth.get("token_gen") or 0), int(row["oauth"].get("token_gen") or 0)) + 1}
         if old and (any(row.get(key) != old.get(key) for key in ("url", "token", "protocol_version", "headers", "auth_type"))
                     or row["oauth"].get("access_token") != (old.get("oauth") or {}).get("access_token")):
             row.update(status="not_tested", tools=[], checked_at=None, error=None, allowed_tools=[])
@@ -688,7 +697,7 @@ class _Client:
         try:
             return _oauth().refresh(oauth)
         except _oauth().OAuthError as exc:
-            if exc.code == "invalid_grant":
+            if exc.code in ("invalid_grant", "client_missing"):
                 if self.connector_id:
                     _expire(self.connector_id, self.row["url"], _EXPIRED, oauth.get("refresh_token"))
                 raise ConnectorAuthenticationError(_EXPIRED, status=401, code="expired") from exc
@@ -831,9 +840,11 @@ def discover(connector_id, redirect_uri=None):
     with _LOCK:
         row = dict(_get(connector_id))
     auth = None
+    used = None
     try:
         client = _Client(row, connector_id)
         tools, truncated = client.tools()
+        used = (client.row.get("oauth") or {}).get("access_token") if client.row.get("auth_type") == "oauth" else None
         changes = {"status": "connected", "tools": tools, "tools_truncated": truncated, "error": None, "checked_at": time.time()}
     except ConnectorError as exc:
         changes = {"status": _status_for(exc), "tools": [], "error": str(exc), "checked_at": time.time()}
@@ -847,6 +858,9 @@ def discover(connector_id, redirect_uri=None):
             raise ConnectorError("Connector changed during discovery. Check it again.")
         if auth and auth.get("type") == "oauth" and auth.get("usable"):
             current.setdefault("oauth", {})["provider"] = auth["provider"]
+        if used and not (current.get("oauth") or {}).get("access_token"):
+            # Signed out (or the sign-in was dropped) while this check ran: do not report it connected.
+            changes = {"status": "auth_required", "tools": [], "error": None, "checked_at": time.time()}
         current.update(changes)
         rows = [current if item["id"] == connector_id else item for item in _read()]
         _write(rows)
