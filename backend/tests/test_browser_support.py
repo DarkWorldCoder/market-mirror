@@ -25,6 +25,7 @@ NOT_READY = {"ready": False, "package": False, "chromium": False, "sandbox": Non
 READY = {**NOT_READY, "ready": True, "problem": "", "reason": support.REASONS["ready"]}
 REAL_VENV_READY = support.venv_ready
 SYNC = ["/fake/bin/uv", "sync", "--locked", "--extra", "browser", "--inexact", "--no-dev", "--no-python-downloads"]
+DRY = [*SYNC, "--dry-run"]
 
 
 @pytest.fixture(autouse=True)
@@ -51,10 +52,15 @@ def client(monkeypatch):
 def fake_runner(monkeypatch):
     """Records every argv and replays canned output; `gate` holds a step open until the test releases it."""
     calls, gate = [], threading.Event()
+    plan = ["Would install 3 packages", " + greenlet==3.5.6", " + playwright==1.64.0", " + pyee==14.0.0"]
     gate.set()
 
     def run(argv, cwd, env, on_line, should_stop, timeout_s=0):
         calls.append({"argv": list(argv), "cwd": cwd, "env": dict(env)})
+        if "--dry-run" in argv:
+            for line in plan:
+                on_line(line)
+            return 0
         if "playwright" in argv:
             for line in ("Downloading Chromium 140.0 (playwright build v1234)", "|■■■■■     |  50% of 170 MiB",
                          "|■■■■■■■■■■| 100% of 170 MiB", "Chromium downloaded"):
@@ -68,7 +74,7 @@ def fake_runner(monkeypatch):
         return 0
 
     monkeypatch.setattr(support, "run_command", run)
-    return calls, gate
+    return calls, gate, plan
 
 
 def failing_runner(monkeypatch, *lines, code=2):
@@ -180,7 +186,7 @@ def test_status_endpoint_needs_the_local_token_and_says_who_may_install(client, 
 # ---------------------------------------------------------------------------------------------- who may install
 
 def test_local_loopback_installs_with_fixed_argv_and_progress(client, monkeypatch, fake_runner):
-    calls, _ = fake_runner
+    calls, _, _ = fake_runner
     monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
     monkeypatch.setenv("LLM_API_KEY", "sk-should-not-reach-the-installer")
     response = client.post("/api/workspace/browser/support/install", headers=H,
@@ -189,7 +195,7 @@ def test_local_loopback_installs_with_fixed_argv_and_progress(client, monkeypatc
     job_id = start(client)
     done = wait_for(client, job_id)
     assert done["state"] == "succeeded" and done["progress"] == 100 and done["status"]["ready"] is True
-    assert [c["argv"] for c in calls] == [SYNC, ["/fake/bin/uv", "run", "--no-sync", "python", "-m", "playwright",
+    assert [c["argv"] for c in calls] == [DRY, SYNC, ["/fake/bin/uv", "run", "--no-sync", "python", "-m", "playwright",
                                                  "install", "chromium"]]
     assert all(c["cwd"] == str(support.BACKEND_DIR) for c in calls)
     assert all("LLM_API_KEY" not in c["env"] for c in calls)
@@ -201,7 +207,7 @@ def test_local_loopback_installs_with_fixed_argv_and_progress(client, monkeypatc
 
 
 def test_remote_callers_are_refused_in_local_mode(client, monkeypatch, fake_runner):
-    calls, _ = fake_runner
+    calls, _, _ = fake_runner
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
     remote = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True},
                          environ_base=REMOTE)
@@ -215,7 +221,7 @@ def test_remote_callers_are_refused_in_local_mode(client, monkeypatch, fake_runn
 
 
 def test_disabled_by_the_operator_even_on_this_computer(client, monkeypatch, fake_runner):
-    calls, _ = fake_runner
+    calls, _, _ = fake_runner
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
     monkeypatch.setenv("MM_ALLOW_BROWSER_INSTALL", "0")
     response = client.post("/api/workspace/browser/support/install", headers=H, json={"confirm": True})
@@ -272,6 +278,11 @@ def test_venv_check_names_another_interpreter_and_a_read_only_venv(monkeypatch, 
     assert REAL_VENV_READY() is None
     monkeypatch.setattr(support.os, "access", lambda path, mode: Path(path).name != "site-packages")
     assert "cannot write" in REAL_VENV_READY()
+    monkeypatch.undo()
+    monkeypatch.setattr(support, "BACKEND_DIR", tmp_path)
+    monkeypatch.setattr(sys, "prefix", str(venv))
+    (venv / "lib" / "python3.12" / "site-packages").rmdir()
+    assert "no site-packages" in REAL_VENV_READY()             # nothing to check is a refusal, not a pass
 
 
 # ---------------------------------------------------------------------------------------------- what others see
@@ -305,7 +316,10 @@ def test_install_env_drops_model_keys_and_uv_env_files(monkeypatch):
     monkeypatch.setenv("UV_CACHE_DIR", "/tmp/uv")
     monkeypatch.setenv("UV_ENV_FILE", "../.env")
     monkeypatch.setenv("UV_PUBLISH_TOKEN", "pypi-secret")
+    for name in ("UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_PYTHON", "UV_WORKING_DIR"):
+        monkeypatch.setenv(name, "/somewhere/else")
     env = support.install_env()
+    assert not {"UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_PYTHON", "UV_WORKING_DIR"} & set(env)
     assert "LLM_API_KEY" not in env and "ANTHROPIC_API_KEY" not in env and env["UV_CACHE_DIR"] == "/tmp/uv"
     assert "UV_ENV_FILE" not in env and "UV_PUBLISH_TOKEN" not in env and "PATH" in env
 
@@ -313,7 +327,7 @@ def test_install_env_drops_model_keys_and_uv_env_files(monkeypatch):
 # ---------------------------------------------------------------------------------------------- the job
 
 def test_one_install_at_a_time_and_progress_while_running(client, monkeypatch, fake_runner):
-    calls, gate = fake_runner
+    calls, gate, _ = fake_runner
     gate.clear()
     monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
     first = start(client)
@@ -325,7 +339,7 @@ def test_one_install_at_a_time_and_progress_while_running(client, monkeypatch, f
     assert status["install_job"]["job_id"] == first
     gate.set()
     assert wait_for(client, first)["state"] == "succeeded"
-    assert len(calls) == 2                                       # the second request started nothing
+    assert len(calls) == 3                                       # dry run, sync, Chromium: the second request added none
 
 
 def test_failed_step_stops_and_reports_plainly(client, monkeypatch):
@@ -358,7 +372,7 @@ def test_the_output_kept_in_memory_is_bounded(client, monkeypatch):
 
 
 def test_cancel_endpoint_stops_the_running_step(client, monkeypatch, fake_runner):
-    _, gate = fake_runner
+    _, gate, _ = fake_runner
     gate.clear()
     monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
     job_id = start(client)
@@ -374,13 +388,41 @@ def test_cancel_endpoint_stops_the_running_step(client, monkeypatch, fake_runner
 
 
 def test_installed_google_chrome_skips_the_chromium_download(client, monkeypatch, fake_runner):
-    calls, _ = fake_runner
+    calls, _, _ = fake_runner
     monkeypatch.setattr(support.shutil, "which", lambda name: f"/fake/bin/{name}")
     monkeypatch.setattr(support, "status", lambda refresh=False: READY if refresh else dict(NOT_READY))
     done = wait_for(client, start(client))
     assert done["state"] == "succeeded" and done["steps"] == 1
-    assert [c["argv"] for c in calls] == [SYNC]
+    assert [c["argv"] for c in calls] == [DRY, SYNC]
     assert any("Google Chrome is installed" in line for line in done["lines"])
+
+
+def test_a_venv_behind_the_lock_stops_before_any_package_moves(client, monkeypatch, fake_runner):
+    calls, _, plan = fake_runner
+    plan[:] = ["Would uninstall 1 package", " - idna==3.6", " + idna==3.20", " + pyee==14.0.0"]
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    done = wait_for(client, start(client))
+    assert done["state"] == "failed" and [c["argv"] for c in calls] == [DRY]   # the real sync never ran
+    assert "would also change packages the running server uses" in done["error"]
+    assert "- idna==3.6" in done["error"] and support.MANUAL_COMMAND in done["error"]
+
+
+def test_only_adding_playwright_and_what_it_needs_is_safe(tmp_path):
+    lock = tmp_path / "uv.lock"
+    lock.write_text('[[package]]\nname = "playwright"\ndependencies = [{ name = "greenlet" }, { name = "pyee" }]\n'
+                    '[[package]]\nname = "pyee"\ndependencies = [{ name = "typing-extensions" }]\n'
+                    '[[package]]\nname = "greenlet"\n[[package]]\nname = "typing-extensions"\n'
+                    '[[package]]\nname = "flask"\n')
+    allowed = support.playwright_closure(lock)
+    assert allowed == {"playwright", "greenlet", "pyee", "typing-extensions"}
+    assert support.unsafe_changes(["Would install 2 packages", "+ playwright==1.64.0", " + Typing_Extensions==4.15.0"],
+                                  allowed) == []
+    assert support.unsafe_changes([" - typing-extensions==4.9.0", " + typing-extensions==4.15.0", " + flask==3.1.0",
+                                   " ~ greenlet==3.5.6"], allowed) == [
+        "- typing-extensions==4.9.0", "+ flask==3.1.0", "~ greenlet==3.5.6"]
+    (tmp_path / "empty.lock").write_text('[[package]]\nname = "flask"\n')
+    with pytest.raises(RuntimeError, match="no playwright"):
+        support.playwright_closure(tmp_path / "empty.lock")
 
 
 def test_download_estimate_counts_only_what_is_missing(monkeypatch):
@@ -460,6 +502,86 @@ def test_stopping_a_step_also_ends_the_processes_it_started(tmp_path, how):
     while _alive(grandchild) and time.time() < deadline:
         time.sleep(0.05)
     assert started == ["started"] and not _alive(grandchild)
+
+
+def test_a_cancelled_step_never_leaves_its_output_reader_blocked():
+    flood = [sys.executable, "-c", "import sys\nfor i in range(200000): print('line', i)\nimport time; time.sleep(30)"]
+    seen = []
+    with pytest.raises(InterruptedError):
+        support.run_command(flood, ".", {}, seen.append, lambda: len(seen) >= 1)
+    deadline = time.time() + 5
+    while any(t.name == "browser-install-output" for t in threading.enumerate()) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not any(t.name == "browser-install-output" for t in threading.enumerate())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc to tell a reaped process")
+def test_server_shutdown_ends_a_running_step_and_its_children(tmp_path):
+    """The step runs in its own session, so the server's Ctrl+C never reaches it: shutdown and atexit end it."""
+    pid_file = tmp_path / "grandchild.pid"
+    script = ("import subprocess, sys, time\n"
+              "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+              f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+              "print('started', flush=True)\n"
+              "time.sleep(60)\n")
+    started, outcome = threading.Event(), {}
+
+    def run():
+        try:
+            outcome["code"] = support.run_command([sys.executable, "-c", script], str(tmp_path), dict(os.environ),
+                                                  lambda line: started.set(), lambda: False)
+        except Exception as error:  # noqa: BLE001
+            outcome["error"] = error
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(10)
+    assert support.stop_running_installs() == 1                  # what run.py's shutdown and atexit call
+    worker.join(10)
+    grandchild = int(pid_file.read_text())
+    deadline = time.time() + 5
+    while _alive(grandchild) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not _alive(grandchild) and not worker.is_alive() and support._running == {}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc to tell a reaped process")
+def test_interpreter_exit_ends_a_running_step(tmp_path):
+    """Ctrl+C on the dev server ends the interpreter normally: the atexit hook stops the install it leaves behind."""
+    pid_file = tmp_path / "step.pid"
+    program = f"""
+import sys, threading, time
+sys.path.insert(0, {str(support.BACKEND_DIR)!r})
+from app.services import browser_support as support
+def run():
+    support.run_command([sys.executable, '-c', 'import time; time.sleep(60)'], '.', {{}}, lambda line: None, lambda: False)
+threading.Thread(target=run, daemon=True).start()
+deadline = time.time() + 10
+while not support._running and time.time() < deadline:
+    time.sleep(0.05)
+open({str(pid_file)!r}, 'w').write(str(next(iter(support._running))))
+sys.exit(0)
+"""
+    support.subprocess.run([sys.executable, "-c", program], cwd=str(support.BACKEND_DIR), timeout=60, check=True,
+                           capture_output=True)
+    step = int(pid_file.read_text())
+    deadline = time.time() + 5
+    while _alive(step) and time.time() < deadline:
+        time.sleep(0.05)
+    assert not _alive(step)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux only")
+def test_a_step_dies_with_the_server_thread_that_started_it():
+    """PR_SET_PDEATHSIG: if the server is killed outright, uv is killed with it."""
+    holder = {}
+
+    def spawn():
+        holder["process"] = support.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
+                                                     start_new_session=True, preexec_fn=support._die_with_parent)
+    thread = threading.Thread(target=spawn)
+    thread.start()
+    thread.join()                                                # the starting thread is gone
+    assert holder["process"].wait(timeout=10) == -int(support.signal.SIGKILL)
 
 
 # ---------------------------------------------------------------------------------------------- viewports

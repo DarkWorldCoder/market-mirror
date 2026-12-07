@@ -10,9 +10,11 @@ The install runs the two documented steps as a job in the durable queue (`app/jo
     uv sync --locked --extra browser --inexact --no-dev --no-python-downloads     (in backend/)
     uv run --no-sync python -m playwright install chromium        (skipped when Google Chrome is installed)
 
---locked refuses a uv.lock that no longer matches pyproject.toml instead of re-locking and upgrading the live
-server's packages; --inexact keeps packages other extras added; --no-dev leaves the dev group alone. Each step runs in
-its own process group, so cancel and timeout also stop the downloads it started.
+--locked refuses a uv.lock that no longer matches pyproject.toml instead of re-locking it; --inexact keeps packages
+other extras added; --no-dev leaves the dev group alone. Before the sync, the same command runs with --dry-run, and the
+install stops when it would do anything beyond adding Playwright and packages only Playwright needs (a venv that lags
+the lock would otherwise have shared packages upgraded under the running server). Each step runs in its own process
+group (Job Object on Windows), so cancel, timeout and server shutdown also stop the downloads it started.
 
 Who may start it is decided in `api/workspace_browser.py` (`install_permission`): only this computer with the setup
 token, only when the server runs from a writable backend/.venv, and never when MM_ALLOW_BROWSER_INSTALL=0 (the default
@@ -20,6 +22,7 @@ with MM_ACCOUNTS=on).
 """
 from __future__ import annotations
 
+import atexit
 import importlib
 import importlib.util
 import os
@@ -65,7 +68,10 @@ _ENV_NAMES = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "
               "LOCALAPPDATA", "APPDATA", "USERPROFILE", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
               "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy"}
 _ENV_PREFIXES = ("UV_", "PLAYWRIGHT_", "XDG_")
-_ENV_DROP = ("UV_ENV_FILE", "UV_PUBLISH_")     # an env file could load .env keys; publishing is never needed
+# an env file could load .env keys; publishing is never needed; these four could point uv at another project, venv or
+# interpreter than the backend/.venv that venv_ready() approved
+_ENV_DROP = ("UV_ENV_FILE", "UV_PUBLISH_", "UV_PROJECT_ENVIRONMENT", "UV_PROJECT", "UV_PYTHON", "UV_WORKING_DIR")
+_CHANGE = re.compile(r"^\s*([+\-~])\s+([A-Za-z0-9][A-Za-z0-9._-]*)==")
 _CREDENTIALS = re.compile(r"(\b[a-z][a-z0-9+.-]*://)[^/\s@]*@", re.I)
 _STALE_LOCK = re.compile(r"lockfile .*needs to be updated|--locked was provided|lock file .*out of date", re.I)
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -223,6 +229,8 @@ def venv_ready() -> Optional[str]:
         return ("This server does not run from backend/.venv, so an install from the app would go somewhere else. "
                 "Run the command below where the server's Python lives.")
     site_packages = [*venv.glob("lib/python*/site-packages"), *venv.glob("Lib/site-packages")]
+    if not site_packages:
+        return "backend/.venv has no site-packages folder the app can find. Run the command below on the server."
     if not all(os.access(path, os.W_OK) for path in [venv, *site_packages]):
         return "The server cannot write to backend/.venv. Run the command below as the user who owns it."
     return None
@@ -255,26 +263,116 @@ def steps() -> List[Dict[str, Any]]:
             {"label": "Downloading Chromium", "argv": [uv, *CHROMIUM_ARGV], "share": (40, 95)}]
 
 
+# ---------------------------------------------------------------------------------------------- running a step
+#
+# Each step gets its own process group on Unix (a new session) and its own Job Object on Windows. Stopping the step
+# ends the whole group or job, so the Playwright download and build hooks uv started stop with it. Running steps are
+# kept in _running so a server shutdown (run.py) and interpreter exit (atexit) end them too; on Linux uv also gets
+# PR_SET_PDEATHSIG, so a server killed outright takes uv with it.
+
+_running: Dict[int, Any] = {}
+_running_lock = threading.Lock()
+_PRCTL = None
+if sys.platform.startswith("linux"):
+    try:
+        import ctypes
+        _PRCTL = ctypes.CDLL(None, use_errno=True).prctl     # resolved here, never after fork
+    except (OSError, AttributeError):
+        _PRCTL = None
+
+
+def _die_with_parent() -> None:
+    """preexec_fn on Linux: SIGKILL uv when the server thread that started it goes away (PR_SET_PDEATHSIG = 1)."""
+    if _PRCTL is not None:
+        _PRCTL(1, int(signal.SIGKILL))
+
+
+class _WindowsJob:
+    """A Job Object holding the step and everything it starts. Killed with TerminateJobObject; it also has
+    KILL_ON_JOB_CLOSE, so the steps die if the server process ends without cleaning up. Not exercised by the test
+    suite, which runs on Linux."""
+
+    def __init__(self, pid: int):
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class Io(ctypes.Structure):
+            _fields_ = [(name, ctypes.c_ulonglong) for name in (
+                "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", Basic), ("IoInfo", Io), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        k32.CreateJobObjectW.restype = wintypes.HANDLE
+        k32.OpenProcess.restype = wintypes.HANDLE
+        self.k32, self.handle = k32, k32.CreateJobObjectW(None, None)
+        if not self.handle:
+            raise OSError(ctypes.get_last_error(), "CreateJobObject failed")
+        info = Extended()
+        info.BasicLimitInformation.LimitFlags = 0x2000                    # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        k32.SetInformationJobObject(self.handle, 9, ctypes.byref(info), ctypes.sizeof(info))  # extended limits
+        process = k32.OpenProcess(0x0100 | 0x0001, False, pid)              # PROCESS_SET_QUOTA | PROCESS_TERMINATE
+        try:
+            if not process or not k32.AssignProcessToJobObject(self.handle, process):
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+        finally:
+            if process:
+                k32.CloseHandle(process)
+
+    def kill(self) -> None:
+        if self.handle:
+            self.k32.TerminateJobObject(self.handle, 1)
+            self.k32.CloseHandle(self.handle)
+            self.handle = None
+
+
 def run_command(argv: List[str], cwd: str, env: Dict[str, str], on_line: Callable[[str], None],
                 should_stop: Callable[[], bool], timeout_s: float = STEP_TIMEOUT_S) -> int:
     """Run one fixed argv (never a shell), hand each output line to on_line, stop on cancel or timeout. The step gets
-    its own process group (a new session on Unix), and stopping it ends the whole group: the Playwright download and
-    any build hook uv started go with it."""
-    group = {"start_new_session": True} if os.name != "nt" else {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    its own process group (Unix) or Job Object (Windows), and stopping it ends all of it."""
+    if os.name == "nt":
+        extra = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        extra = {"start_new_session": True, **({"preexec_fn": _die_with_parent} if _PRCTL is not None else {})}
     process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, shell=False, **group)
-    lines: "queue.Queue[Optional[str]]" = queue.Queue(maxsize=1000)
+                               stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, shell=False, **extra)
+    job = None
+    if os.name == "nt":
+        try:
+            job = _WindowsJob(process.pid)
+        except OSError:
+            job = None                       # kill_tree falls back to taskkill /T
+    with _running_lock:
+        _running[process.pid] = (process, job)
+    lines: "queue.Queue[str]" = queue.Queue(maxsize=1000)
+    ended = threading.Event()
 
     def pump():
         try:
             for raw in iter(lambda: process.stdout.readline(READ_LIMIT), ""):
                 for part in raw.replace("\r", "\n").split("\n"):
                     if part.strip():
-                        lines.put(part)
+                        try:
+                            lines.put_nowait(part)
+                        except queue.Full:
+                            pass             # nobody is reading (cancelled or timed out): drop, never block
+        except (ValueError, OSError):
+            pass                             # stdout closed by kill_tree
         finally:
-            lines.put(None)
+            ended.set()
 
-    reader = threading.Thread(target=pump, daemon=True)
+    reader = threading.Thread(target=pump, name="browser-install-output", daemon=True)
     reader.start()
     deadline = time.monotonic() + timeout_s
     try:
@@ -286,9 +384,9 @@ def run_command(argv: List[str], cwd: str, env: Dict[str, str], on_line: Callabl
             try:
                 line = lines.get(timeout=0.5)
             except queue.Empty:
+                if ended.is_set() and lines.empty():
+                    break
                 continue
-            if line is None:
-                break
             on_line(line)
         return process.wait(timeout=30)
     finally:
@@ -297,9 +395,14 @@ def run_command(argv: List[str], cwd: str, env: Dict[str, str], on_line: Callabl
 
 
 def kill_tree(process: subprocess.Popen) -> None:
-    """End the step's whole process group, also when uv itself has exited but left children behind."""
+    """End the step's whole process group or job, also when uv itself has exited but left children behind, then
+    close its output so the reader thread ends."""
+    with _running_lock:
+        _, job = _running.pop(process.pid, (None, None))
     if os.name == "nt":
-        if process.poll() is None:
+        if job is not None:
+            job.kill()
+        elif process.poll() is None:
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True, check=False)
     else:
         try:
@@ -312,6 +415,54 @@ def kill_tree(process: subprocess.Popen) -> None:
         process.wait(timeout=10)
     except subprocess.TimeoutExpired:
         pass
+    try:
+        if process.stdout is not None:
+            process.stdout.close()
+    except OSError:
+        pass
+
+
+def stop_running_installs() -> int:
+    """End every install step still running. Called from the server's shutdown (run.py) and at interpreter exit."""
+    with _running_lock:
+        running = [process for process, _ in _running.values()]
+    for process in running:
+        kill_tree(process)
+    return len(running)
+
+
+atexit.register(stop_running_installs)
+
+
+def _name(value: str) -> str:
+    return re.sub(r"[-_.]+", "-", value).lower()
+
+
+def playwright_closure(lock: Optional[Path] = None) -> set:
+    """Playwright and every package it needs, by name, from backend/uv.lock."""
+    import tomllib
+    data = tomllib.loads((lock or BACKEND_DIR / "uv.lock").read_text(encoding="utf-8"))
+    needs = {_name(p["name"]): [_name(d["name"]) for d in p.get("dependencies", [])] for p in data.get("package", [])}
+    if "playwright" not in needs:
+        raise RuntimeError("backend/uv.lock has no playwright entry.")
+    seen, todo = set(), ["playwright"]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo.extend(needs.get(name, []))
+    return seen
+
+
+def unsafe_changes(lines: List[str], allowed: set) -> List[str]:
+    """From `uv sync --dry-run` output: every change beyond adding a package in `allowed`. A removal or an upgrade
+    (a '-' or '~' line) is always unsafe, even for a Playwright dependency, since other packages may share it."""
+    unsafe = []
+    for line in lines:
+        match = _CHANGE.match(line)
+        if match and (match.group(1) != "+" or _name(match.group(2)) not in allowed):
+            unsafe.append(line.strip())
+    return unsafe
 
 
 def clean_line(line: str) -> str:
@@ -348,34 +499,51 @@ def _install(task_id: str) -> Dict[str, Any]:
         state["steps"] = len(plan)
         if len(plan) == 1:
             log.append("Google Chrome is installed on this server, so browser preview uses it and no Chromium download is needed.")
-        for index, step in enumerate(plan, start=1):
-            low, high = step["share"]
-            state.update(step=index, label=step["label"], progress=low)
-            log.append(f"$ {' '.join(['uv', *step['argv'][1:]])}")
+
+        def run(argv, label, low, high, seen=None):
+            log.append(f"$ {' '.join(['uv', *argv[1:]])}")
             write(force=True)
 
-            def on_line(line, low=low, high=high):
+            def on_line(line):
                 text = clean_line(line)
                 if not text:
                     return
                 log.append(text)
-                match = _PERCENT.search(text) if "playwright" in step["argv"] else None
+                if seen is not None:
+                    seen.append(text)
+                match = _PERCENT.search(text) if "playwright" in argv else None
                 if match:
                     state["progress"] = max(state["progress"], low + (high - low) * min(100, int(match.group(1))) // 100)
                 write()
 
             try:
-                code = run_command(step["argv"], str(BACKEND_DIR), env, on_line, stop_requested)
+                code = run_command(argv, str(BACKEND_DIR), env, on_line, stop_requested)
             except InterruptedError:
                 raise job_context.JobCancelled("cancelled") from None
             if code != 0:
                 write(force=True)
-                if step["argv"][1] == "sync" and any(_STALE_LOCK.search(line) for line in log):
+                if argv[1] == "sync" and any(_STALE_LOCK.search(line) for line in log):
                     raise RuntimeError("backend/uv.lock does not match pyproject.toml, so the app will not change the "
                                        "server's packages. Update the lock, then run: " + MANUAL_COMMAND)
                 if code < 0:
-                    raise RuntimeError(f"{step['label']} was stopped before it finished. Try the install again.")
-                raise RuntimeError(f"{step['label']} failed (exit code {code}). The install output has the details.")
+                    raise RuntimeError(f"{label} was stopped before it finished. Try the install again.")
+                raise RuntimeError(f"{label} failed (exit code {code}). The install output has the details.")
+
+        for index, step in enumerate(plan, start=1):
+            low, high = step["share"]
+            state.update(step=index, label=step["label"], progress=low)
+            if step["argv"][1] == "sync":
+                # look first: only adding Playwright and packages only it needs may happen under the running server
+                planned: List[str] = []
+                run([*step["argv"], "--dry-run"], step["label"], low, low, seen=planned)
+                unsafe = unsafe_changes(planned, playwright_closure())
+                if unsafe:
+                    write(force=True)
+                    shown = ", ".join(unsafe[:5]) + (f" and {len(unsafe) - 5} more" if len(unsafe) > 5 else "")
+                    raise RuntimeError("The install would also change packages the running server uses (" + shown
+                                       + "). Stop MarketMirror, run this on the server, then start it again: "
+                                       + MANUAL_COMMAND)
+            run(step["argv"], step["label"], low, high)
             state["progress"] = high
             write(force=True)
         forget_status()
