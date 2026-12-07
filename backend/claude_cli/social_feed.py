@@ -270,10 +270,13 @@ def feed_story_section(fs: Dict[str, Any], chart, insight: Optional[str] = None)
     index = {"hours": {str(r): h for r, h in hours.items()}, "platforms": {k: len(shown[k]["posts"]) for k in order},
              "rounds_known": all(bool(shown[k].get("rounds_known", True)) for k in order)}
     n_brand = len((fs or {}).get("brand_posts") or [])
+    method = str((fs or {}).get("sentiment_method") or "lexicon")
+    sentiment_note = ("Sentiment labels come from a word list, not a model." if method == "lexicon"
+                      else f"Sentiment labels come from a model ({method}).")
     intro = ('Every post of the simulation, who wrote it, from which segment and country, in which round, and how people '
              'reacted: likes (hover for names), quotes, reposts and comments. '
              f'{total_posts} posts across {len(order)} platform{"s" if len(order) != 1 else ""}'
-             + (f', {n_brand} of them brand posts' if n_brand else '') + '. Sentiment labels come from a word list, not a model.')
+             + (f', {n_brand} of them brand posts' if n_brand else '') + '. ' + sentiment_note)
     head = ui.section_head("Social feed", intro, insight) + _herding_note((fs or {}).get("herding"))
     index_json = json.dumps(index, ensure_ascii=False).replace("</", "<\\/")
     html_ = (head + _brand_strip((fs or {}).get("brand_posts") or [])

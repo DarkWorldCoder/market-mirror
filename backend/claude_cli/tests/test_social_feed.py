@@ -29,6 +29,14 @@ class SocialFeedSectionTests(unittest.TestCase):
         cls.section = social_feed.feed_story_section(cls.story, marketing.chart)
         cls.anchor, cls.label, cls.html = cls.section
 
+    def test_provenance_note_names_the_labeller(self):
+        story = _story()
+        story["sentiment_method"] = "jev (jev-test)"
+        _, _, html = social_feed.feed_story_section(story, marketing.chart)
+        self.assertIn("Sentiment labels come from a model (jev (jev-test)).", html)
+        self.assertNotIn("word list", html)
+        self.assertIn("Sentiment labels come from a word list, not a model.", self.html)
+
     def test_anchor_and_label(self):
         self.assertEqual(self.anchor, "socialfeed")
         self.assertEqual(self.label, "Social feed")
