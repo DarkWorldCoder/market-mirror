@@ -182,6 +182,28 @@ def api_token(env_file: Optional[str] = None) -> str:
     return ""
 
 
+MAX_RATE_WAITS = 10          # 429 responses waited out per request before the 429 is reported
+MAX_RATE_WAIT_S = 60.0       # longest single wait for Retry-After, in seconds
+DEFAULT_RATE_WAIT_S = 5.0    # used when Retry-After is missing or unreadable
+
+
+def retry_after_seconds(value: Optional[str]) -> float:
+    """Seconds to wait for a Retry-After header (delta-seconds or HTTP-date), capped at MAX_RATE_WAIT_S."""
+    raw = (value or "").strip()
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            from email.utils import parsedate_to_datetime
+            when = parsedate_to_datetime(raw)
+            seconds = when.timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            return DEFAULT_RATE_WAIT_S
+    if seconds != seconds:   # NaN
+        return DEFAULT_RATE_WAIT_S
+    return min(max(seconds, 0.0), MAX_RATE_WAIT_S)
+
+
 class Client:
     def __init__(self, base_url: str, timeout: float = 60, lang: str = "en", token: Optional[str] = None):
         try:
@@ -218,14 +240,28 @@ class Client:
     def request(self, method: str, path: str, *, retries: int = 3, timeout: Optional[float] = None, **kw) -> Any:
         url = self.base + path
         last: Optional[Exception] = None
-        for attempt in range(retries):
+        attempt = 0
+        rate_waits = 0
+        while attempt < retries:
             try:
                 resp = self.session.request(method, url, timeout=timeout or self.timeout, **kw)
+                if resp.status_code == 429 and rate_waits < MAX_RATE_WAITS:
+                    # Rate limited: wait for Retry-After and retry, without using a connection-retry slot.
+                    rate_waits += 1
+                    wait = retry_after_seconds(resp.headers.get("Retry-After"))
+                    if _POLL_DEADLINE is not None and time.time() + wait > _POLL_DEADLINE:
+                        raise RatePastDeadline(f"{method} {path}: rate limited (429), Retry-After {wait:g}s "
+                                               "runs past the timeout")
+                    log(f"{method} {path}: rate limited (429), waiting {wait:g}s before retrying "
+                        f"({rate_waits}/{MAX_RATE_WAITS})")
+                    time.sleep(wait)
+                    continue
                 return self._handle(resp, method, path)
             except (self.requests.ConnectionError, self.requests.Timeout) as e:
                 last = e
-                if attempt < retries - 1:
-                    time.sleep(2 * (attempt + 1))
+                attempt += 1
+                if attempt < retries:
+                    time.sleep(2 * attempt)
             except self.requests.RequestException as e:   # bad URL, redirect loop, invalid header: retrying will not help
                 raise CLIError(f"{method} {path}: request to {self.base} failed ({e})") from e
         raise CLIError(f"{method} {path}: cannot reach MiroFish backend at {self.base} ({last}). "
@@ -242,9 +278,28 @@ class Client:
         return body.get("data") if isinstance(body, dict) else body
 
 
+class RatePastDeadline(CLIError):
+    """A 429 whose Retry-After would wait past the active poll's timeout."""
+
+
+_POLL_DEADLINE: Optional[float] = None   # set by poll() so a 429 wait cannot run past its timeout
+
+
 def poll(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]], bool],
          is_failed: Callable[[Dict[str, Any]], bool], describe: Callable[[Dict[str, Any]], str],
          label: str, interval: float, timeout: float, max_errors: int = 10) -> Dict[str, Any]:
+    global _POLL_DEADLINE
+    previous = _POLL_DEADLINE
+    _POLL_DEADLINE = time.time() + timeout
+    try:
+        return _poll_loop(fetch, is_done, is_failed, describe, label, interval, timeout, max_errors)
+    finally:
+        _POLL_DEADLINE = previous
+
+
+def _poll_loop(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]], bool],
+               is_failed: Callable[[Dict[str, Any]], bool], describe: Callable[[Dict[str, Any]], str],
+               label: str, interval: float, timeout: float, max_errors: int) -> Dict[str, Any]:
     start = time.time()
     last_msg = None
     errors = 0
@@ -252,6 +307,9 @@ def poll(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]]
         try:
             state = fetch()
             errors = 0
+        except RatePastDeadline as e:
+            raise CLIError(f"{label} timed out after {int(timeout)}s ({e}). "
+                           "Re-run the step command to keep waiting; work continues server-side.")
         except CLIError as e:
             errors += 1
             log(f"{label}: poll error ({errors}/{max_errors}): {e}")
