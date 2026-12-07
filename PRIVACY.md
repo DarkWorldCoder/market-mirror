@@ -60,7 +60,8 @@ data folders when cleaning up an installation. Stop relevant jobs before removin
 The run index (`backend/uploads/run_index/`, or `MM_RUN_INDEX_DIR`) keeps a searchable copy of each saved run: people,
 their answers and verbatim quotes, including quotes from customer material you turned into personas. The folder is
 created readable by your user only (0700, files 0600). When a run folder is deleted, its index is removed the next
-time any run is indexed, at most a few minutes later; delete the folder yourself to remove every copy at once.
+time the app starts, lists your saved runs or indexes another run (each check runs at most every five minutes). If
+none of those happens, the copy stays; delete the folder yourself to remove every copy at once.
 
 Deleting local files does not delete copies held by a model provider, Zep Cloud, a configured sidecar, a tested website,
 your AI client, a hosting service or a recipient of an exported report. Manage those copies through the applicable service

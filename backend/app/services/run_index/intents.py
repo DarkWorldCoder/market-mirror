@@ -160,6 +160,20 @@ def _range(lo: Any, hi: Any) -> str:
 
 
 def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> str:
+    """The answer, plus a plain line when it depends on a file the index had to leave out."""
+    text = _compose(intent, result, title)
+    note = result.get("incomplete_note") if isinstance(result, dict) else None
+    if not note and isinstance(result, dict) and result.get("incomplete"):
+        note = "Incomplete: " + ", ".join(map(str, result["incomplete"])) + " could not be read, so this answer leaves out whatever they hold."
+    if not note:
+        return text
+    lists = [result.get(k) for k in ("influencers", "communities", "by_segment", "hits", "rows") if k in result]
+    if lists and not any(lists):            # nothing found AND a file was skipped: never say "nobody"
+        return f"This can't be answered from {('**' + short_title(title) + '**') if title else 'this run'} yet. {note}"
+    return f"{text}\n\n{note}"
+
+
+def _compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> str:
     """A short answer in plain words from the tool result. Margins are 95% intervals."""
     name = intent.get("intent")
     run = f"**{short_title(title)}**" if title else "this run"
@@ -239,23 +253,21 @@ def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> 
         if name == "verdicts_by":
             out = [f"Would they do it, by {intent.get('dim', 'group').replace('_band', '').replace('_', ' ')} ({run}):"]
             cell = {(r["group"][0], r["group"][1]): r for r in rows}
-            groups = []
+            sh = result.get("shrink") or {}
+            shrunk_groups = sh.get("groups") or {}
             for g in firsts[:10]:
                 parts = {v: cell.get((g, v), {}) for v in ("yes", "maybe", "no")}
                 size = sum(x.get("n", 0) for x in parts.values())
-                groups.append({"key": g, "n": size, "yes": {"pct": parts["yes"].get("value") or 0.0}, "parts": parts})
-            yes_n = sum(cell.get((g["key"], "yes"), {}).get("n", 0) for g in groups)
-            total = sum(g["n"] for g in groups)
-            from .results import shrink
-            sh = shrink(groups, tu.pct(yes_n, total), intent.get("dim", "segment")) if total else None
-            for g in groups:
-                p = g["parts"]
-                shrunk = f", about {g['yes_shrunk']:g}% once simulated gaps are shrunk" if g.get("yes_shrunk") is not None else ""
-                # every share with its interval, a verdict nobody gave included (0% still has an upper bound)
-                out.append(f"- **{g['key']}** (n={g['n']:,}): " + ", ".join(
-                    f"{v} {_pct(tu.pct(p[v].get('n', 0), g['n']))}{_range(*tu.wilson(p[v].get('n', 0), g['n']))}"
-                    for v in ("yes", "maybe", "no")) + shrunk)
-            if sh and sh.get("note"):
+                # every share with its 95% interval as simulated, a verdict nobody gave included (0% has an upper bound)
+                line = f"- **{g}** (n={size:,}), as simulated: " + ", ".join(
+                    f"{v} {_pct(tu.pct(parts[v].get('n', 0), size))}{_range(*tu.wilson(parts[v].get('n', 0), size))}"
+                    for v in ("yes", "maybe", "no"))
+                s_ = shrunk_groups.get(g) or {}
+                if s_.get("yes_shrunk") is not None:
+                    line += (f"; yes about {s_['yes_shrunk']:g}%{_range(s_.get('shrunk_low'), s_.get('shrunk_high'))} "
+                             f"once simulated gaps are shrunk by {sh.get('factor', 0.4):g}")
+                out.append(line)
+            if sh.get("note"):
                 out.append(sh["note"])
             return "\n".join(out)
         if name == "sentiment_rounds":

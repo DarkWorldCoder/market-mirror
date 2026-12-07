@@ -8,8 +8,9 @@ means a rebuild never blocks readers of another run, and no migration under ``ap
 is part of the fingerprint, so a new version simply rebuilds.
 
 Privacy: the index holds copies of what the simulated people said, including verbatim quotes from intake material.
-The folder is created 0700 and every file 0600. Each index has a ``.json`` sidecar naming its run folder; ``prune()``
-(run before each build, at most every few minutes) deletes the index of a run folder that no longer exists, so a
+The folder is created 0700 and every file 0600. Each index has a ``.json`` sidecar naming its run folder. ``prune()``
+deletes the index of a run folder that no longer exists, and an index with no sidecar that matches no run in the runs
+folder; it runs when the app starts, when the run list is read and before a build (at most every five minutes), so a
 deleted run does not live on in the cache.
 
 Freshness: the fingerprint is the schema version plus the name, size and mtime of every .json/.csv/.md file directly
@@ -17,12 +18,16 @@ in the run folder (not progress.log, which a live run rewrites every few seconds
 ``STALE_S`` seconds old (``MM_RUN_INDEX_STALE_S``, default 10) even when files moved on, so a live run is rebuilt at
 most that often.
 
-Builds: one background worker per index path builds into a temporary file and renames it over the old index (atomic on
-POSIX and Windows). A reader waits up to ``BUILD_TIMEOUT_S`` (``MM_RUN_INDEX_BUILD_TIMEOUT_S``, default 60) and then
-gets ``IndexBusy`` while the build carries on; the advisory file lock across processes is taken with a deadline, never
-an unbounded wait. A build that fails is remembered by fingerprint (in memory and in a ``.failed`` sidecar), so the
-same broken files raise ``IndexBuildFailed`` at once instead of being rebuilt on every request; changing any file
-retries. A published index is never written again, so readers open it read-only and immutable.
+Builds: a background worker builds into a temporary file and renames it over the old index (atomic on POSIX and
+Windows). At most ``MM_RUN_INDEX_MAX_BUILDS`` (default 1) build at once in a process; only the newest fingerprint of
+a run is built, and an older build still waiting for its turn exits without reading anything. A reader waits up to
+``BUILD_TIMEOUT_S`` (``MM_RUN_INDEX_BUILD_TIMEOUT_S``, default 60) and then gets ``IndexBusy`` while the build
+carries on; the advisory file lock across processes is taken with a deadline, never an unbounded wait. A build that
+fails on the run's own data (ValueError, TypeError, KeyError, SQLite interface or programming errors) is remembered by
+fingerprint, schema version and time (in memory and in a ``.failed`` sidecar, for ``MM_RUN_INDEX_FAILED_TTL_S``,
+default a day), so the same broken files raise ``IndexBuildFailed`` at once; changing a file retries. Anything else
+(memory, a full disk, a locked database) is transient: that request gets ``IndexBusy`` and the next one tries again.
+A published index is never written again, so readers open it read-only and immutable.
 """
 from __future__ import annotations
 
@@ -45,8 +50,20 @@ PRUNE_EVERY_S = 300.0
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _GUARD = threading.Lock()
 _BUILDS: Dict[str, "_Build"] = {}
-_FAILED: Dict[str, Tuple[str, str]] = {}          # index path -> (fingerprint, error)
-_LAST_PRUNE = [0.0]
+_FAILED: Dict[str, Tuple[str, str, float]] = {}   # index path -> (fingerprint, error, when)
+_LAST_PRUNE: Dict[str, float] = {}               # runs folder ("" for none) -> last prune (monotonic)
+
+
+def _max_builds() -> int:
+    try:
+        return max(1, int(os.environ.get("MM_RUN_INDEX_MAX_BUILDS") or 1))
+    except ValueError:
+        return 1
+
+
+# how many indexes are parsed at once in this process (MM_RUN_INDEX_MAX_BUILDS, default 1): a build reads files of up to
+# 64 MB inside the same process that runs the simulations
+_SLOTS = threading.BoundedSemaphore(_max_builds())
 
 
 class IndexBusy(RuntimeError):
@@ -218,37 +235,59 @@ class RunIndex:
 
 
 class _Build:
-    """One background build of one index; readers wait on `done` with their own deadline."""
+    """One background build of one index for one fingerprint. Builds share a global limit (MAX_BUILDS); a build whose
+    fingerprint is no longer the newest for its path exits without parsing anything, and its readers move to the
+    newest build."""
 
     def __init__(self, run_dir: Path, path: Path, fp: str):
         self.run_dir, self.path, self.fp = run_dir, path, fp
         self.done = threading.Event()
         self.error: Optional[BaseException] = None
         self.build_ms: Optional[float] = None
+        self.superseded = False
         self.thread = threading.Thread(target=self.run, name=f"run-index-{run_dir.name}"[:60], daemon=True)
+
+    def current(self) -> bool:
+        with _GUARD:
+            return _BUILDS.get(str(self.path)) is self
 
     def run(self) -> None:
         from .build import build_index
         started = time.perf_counter()
         tmp = self.path.with_name(f"{self.path.name}.tmp-{os.getpid()}-{threading.get_ident()}")
         try:
-            with _file_lock(self.path, time.monotonic() + build_timeout_s()):
-                if saved_meta(self.path).get("fingerprint") != self.fp:      # another process may have built it
-                    if tmp.exists():
-                        tmp.unlink()
-                    os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-                    build_index(self.run_dir, tmp, self.fp)
-                    os.chmod(tmp, 0o600)
-                    os.replace(tmp, self.path)
-                    _write_private(self.path.with_name(self.path.name + ".json"),
-                                   json.dumps({"run_dir": str(self.run_dir), "fingerprint": self.fp}))
-                    self.build_ms = round((time.perf_counter() - started) * 1000, 1)
-            _clear_failed(self.path)
+            if not _SLOTS.acquire(timeout=build_timeout_s() * 10):
+                raise IndexBusy("Too many runs are being indexed. Try again in a moment.")
+            try:
+                if not self.current():
+                    self.superseded = True             # a newer fingerprint arrived while this one queued
+                    return
+                with _file_lock(self.path, time.monotonic() + build_timeout_s()):
+                    if not self.current():
+                        self.superseded = True
+                        return
+                    if saved_meta(self.path).get("fingerprint") != self.fp:      # another process may have built it
+                        if tmp.exists():
+                            tmp.unlink()
+                        os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+                        build_index(self.run_dir, tmp, self.fp)
+                        os.chmod(tmp, 0o600)
+                        os.replace(tmp, self.path)
+                        _write_private(self.path.with_name(self.path.name + ".json"),
+                                       json.dumps({"run_dir": str(self.run_dir), "fingerprint": self.fp,
+                                                   "schema_version": SCHEMA_VERSION}))
+                        self.build_ms = round((time.perf_counter() - started) * 1000, 1)
+                _clear_failed(self.path)
+            finally:
+                _SLOTS.release()
         except IndexBusy as e:
             self.error = e
-        except Exception as e:  # noqa: BLE001 - remembered below, reported to every reader
+        except DATA_ERRORS as e:
+            # the same files fail the same way: remember it so they are not re-parsed on every request
             self.error = IndexBuildFailed(f"{type(e).__name__}: {str(e)[:300]}")
             _remember_failed(self.path, self.fp, str(self.error))
+        except Exception as e:  # noqa: BLE001 - memory, disk, locks: may pass on a retry, so never remembered
+            self.error = IndexBusy(f"Indexing this run failed for now ({type(e).__name__}); try again in a moment.")
         finally:
             if tmp.exists():
                 try:
@@ -261,11 +300,22 @@ class _Build:
             self.done.set()
 
 
+# errors in the run's own data, which repeat on every attempt with the same files; anything else (MemoryError, a full
+# disk, a locked or busy database) is transient and only fails the current request
+DATA_ERRORS = (ValueError, TypeError, KeyError, sqlite3.InterfaceError, sqlite3.ProgrammingError)
+
+
+def failed_ttl_s() -> float:
+    return max(0.0, _env_float("MM_RUN_INDEX_FAILED_TTL_S", 24 * 3600.0))
+
+
 def _remember_failed(path: Path, fp: str, error: str) -> None:
+    now = time.time()
     with _GUARD:
-        _FAILED[str(path)] = (fp, error)
+        _FAILED[str(path)] = (fp, error, now)
     try:
-        _write_private(path.with_name(path.name + ".failed"), json.dumps({"fingerprint": fp, "error": error}))
+        _write_private(path.with_name(path.name + ".failed"),
+                       json.dumps({"fingerprint": fp, "error": error, "schema_version": SCHEMA_VERSION, "at": now}))
     except OSError:
         pass
 
@@ -280,26 +330,49 @@ def _clear_failed(path: Path) -> None:
 
 
 def _failed(path: Path, fp: str) -> Optional[str]:
+    """The remembered error for these exact files, while it is younger than the TTL and from this schema version."""
+    ttl = failed_ttl_s()
     with _GUARD:
         hit = _FAILED.get(str(path))
-    if hit and hit[0] == fp:
+    if hit and hit[0] == fp and time.time() - hit[2] < ttl:
         return hit[1]
     try:
         data = json.loads(path.with_name(path.name + ".failed").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return str(data.get("error") or "the build failed") if data.get("fingerprint") == fp else None
+    if (not isinstance(data, dict) or data.get("fingerprint") != fp or data.get("schema_version") != SCHEMA_VERSION
+            or time.time() - float(data.get("at") or 0) >= ttl):
+        return None
+    return str(data.get("error") or "the build failed")
 
 
-def prune(folder: Optional[Path] = None, *, exists: Callable[[str], bool] = os.path.isdir) -> List[str]:
+def _remove_index(base: Path) -> None:
+    for extra in ("", ".json", ".lock", ".failed"):
+        try:
+            base.with_name(base.name + extra).unlink()
+        except OSError:
+            pass
+
+
+def prune(folder: Optional[Path] = None, *, runs_root: Optional[Path] = None,
+          exists: Callable[[str], bool] = os.path.isdir) -> List[str]:
     """Delete the index (and its lock, sidecar and failure marker) of every run folder that no longer exists, and
-    stale temporary files. Returns the run folders whose index was removed."""
+    stale temporary files. An index with a sidecar is checked against the run folder it names. One without a sidecar
+    (written before sidecars existed) is kept only while `runs_root` holds a run folder whose index has that exact
+    name; with no `runs_root` it is left alone. Returns what was removed (run folders, or index names)."""
     folder = Path(folder) if folder else index_dir()
     removed: List[str] = []
     try:
         entries = list(folder.iterdir())
     except OSError:
         return removed
+    names = {p.name for p in entries}
+    valid: Optional[set] = None
+    if runs_root is not None:
+        try:
+            valid = {index_path(d).name for d in Path(runs_root).iterdir() if d.is_dir() and not d.is_symlink()}
+        except OSError:
+            valid = None
     now = time.time()
     for p in entries:
         name = p.name
@@ -309,6 +382,11 @@ def prune(folder: Optional[Path] = None, *, exists: Callable[[str], bool] = os.p
                     p.unlink()
             except OSError:
                 pass
+            continue
+        if name.endswith(SUFFIX) and name + ".json" not in names:
+            if valid is not None and name not in valid and str(p) not in _BUILDS:
+                _remove_index(p)
+                removed.append(name)
             continue
         if not name.endswith(SUFFIX + ".json"):
             continue
@@ -321,21 +399,21 @@ def prune(folder: Optional[Path] = None, *, exists: Callable[[str], bool] = os.p
         base = p.with_name(name[: -len(".json")])
         if str(base) in _BUILDS:
             continue
-        for extra in ("", ".json", ".lock", ".failed"):
-            try:
-                base.with_name(base.name + extra).unlink()
-            except OSError:
-                pass
+        _remove_index(base)
         removed.append(run_dir)
     return removed
 
 
-def _maybe_prune() -> None:
-    if time.monotonic() - _LAST_PRUNE[0] < PRUNE_EVERY_S:
-        return
-    _LAST_PRUNE[0] = time.monotonic()
+def maybe_prune(runs_root: Optional[Path] = None, *, force: bool = False) -> None:
+    """prune() at most every PRUNE_EVERY_S per process (always with force): at startup, when runs are listed and
+    before a build. Never raises."""
+    key = str(runs_root or "")
+    with _GUARD:
+        if not force and time.monotonic() - _LAST_PRUNE.get(key, -PRUNE_EVERY_S) < PRUNE_EVERY_S:
+            return
+        _LAST_PRUNE[key] = time.monotonic()
     try:
-        prune()
+        prune(runs_root=runs_root)
     except Exception:  # noqa: BLE001 - cleanup never blocks a read
         pass
 
@@ -343,7 +421,7 @@ def _maybe_prune() -> None:
 def open_index(run_dir: Path, *, max_stale_s: Optional[float] = None, timeout_s: Optional[float] = None) -> RunIndex:
     """The run's index, rebuilt first when its files changed. An index built less than `max_stale_s` seconds ago
     (default STALE_S) is served even when files moved on. Raises IndexBusy after `timeout_s` while a build runs on,
-    and IndexBuildFailed when these exact files failed to build before."""
+    and IndexBuildFailed when these exact files failed to build with a data error before."""
     run_dir = Path(run_dir).resolve()
     if not run_dir.is_dir():
         raise LookupError("unknown run")
@@ -359,17 +437,28 @@ def open_index(run_dir: Path, *, max_stale_s: Optional[float] = None, timeout_s:
     if failed:
         raise IndexBuildFailed(f"This run's files could not be indexed ({failed}). Fix or replace the file to retry.")
     _private_dir(path.parent)
-    _maybe_prune()
+    maybe_prune()
+    deadline = time.monotonic() + (build_timeout_s() if timeout_s is None else timeout_s)
     created = False
     with _GUARD:
         job = _BUILDS.get(str(path))
         if job is None or job.fp != want:
             created = True
-            job = _Build(run_dir, path, want)
+            job = _Build(run_dir, path, want)            # the newest fingerprint wins; an older queued build exits
             _BUILDS[str(path)] = job
             job.thread.start()
-    if not job.done.wait(build_timeout_s() if timeout_s is None else timeout_s):
-        raise IndexBusy("This run is still being indexed. Try again in a moment.")
+    while True:
+        if not job.done.wait(max(0.0, deadline - time.monotonic())):
+            raise IndexBusy("This run is still being indexed. Try again in a moment.")
+        if not job.superseded:
+            break
+        with _GUARD:
+            newer = _BUILDS.get(str(path))
+        if newer is None:                               # the newest build already finished
+            if saved_meta(path):
+                return RunIndex(run_dir, path, False, None, stale=saved_meta(path).get("fingerprint") != want)
+            raise IndexBusy("This run is still being indexed. Try again in a moment.")
+        job = newer
     if job.error is not None:
         raise job.error
     return RunIndex(run_dir, path, created and job.build_ms is not None, job.build_ms)

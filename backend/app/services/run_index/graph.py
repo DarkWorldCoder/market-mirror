@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import textutil as tu
-from .query import QueryError
+from .query import SOURCE_FILES, QueryError, with_incomplete
 from .store import RunIndex, open_index
 
 EDGE_TYPES = ("belongs_to", "lives_in", "follows", "posted", "replied_to", "liked", "disliked", "reposted", "quoted",
@@ -278,14 +278,16 @@ def run_graph(ix: RunIndex, start: Any = None, relation: str = "any", depth: int
         raise QueryError(f"pattern is one of: {', '.join(PATTERNS)}.")
     with ix.conn() as c:
         if pattern == "influencers":
-            return influencers(c, verdict, depth, limit)
-        if pattern == "objection_spread":
-            return objection_spread(c, objection)
-        if pattern == "brand_replies":
-            return brand_replies(c)
-        if pattern == "path":
-            return path(c, start, target, depth)
-        return neighbourhood(c, start, relation, depth, direction, limit)
+            out = influencers(c, verdict, depth, limit)
+        elif pattern == "objection_spread":
+            out = objection_spread(c, objection)
+        elif pattern == "brand_replies":
+            out = brand_replies(c)
+        elif pattern == "path":
+            out = path(c, start, target, depth)
+        else:
+            out = neighbourhood(c, start, relation, depth, direction, limit)
+    return with_incomplete(ix, out, SOURCE_FILES.get(pattern, SOURCE_FILES["graph"]))
 
 
 def graph(run_dir: Path, start: Any = None, relation: str = "any", depth: int = 2, **kw: Any) -> Dict[str, Any]:

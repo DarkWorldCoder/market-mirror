@@ -1,7 +1,7 @@
 """The run index's tables (one SQLite file per run). Bump SCHEMA_VERSION whenever a table or a derived value changes,
 so every cached index is rebuilt on its next read."""
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 DDL = """
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);

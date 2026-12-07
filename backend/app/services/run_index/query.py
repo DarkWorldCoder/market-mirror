@@ -231,12 +231,109 @@ def run_spec(ix: RunIndex, spec: Any) -> Dict[str, Any]:
             rows.append(row)
         rows = _ordered(rows, q)
         quotes = _quotes(c, q, src, wsql) if q["quotes"] and g else {}
+        shrunk = None
+        if q["source"] == "survey" and len(g) == 2 and g[1] == "verdict" and g[0] not in ("verdict", "would_click"):
+            shrunk = group_shrink(c, g[0], wsql, q["params"], ix.meta())
     out = {"source": q["source"], "group_by": g, "metric": q["metric"], "field": q["field"], "filters": q["filters"],
            "total": total, "rows_in_source": in_source, "rows": rows, "chart": chart_for(q, rows)}
     if quotes:
         out["quotes"] = quotes
+    if shrunk:
+        out["shrink"] = shrunk
     if q["metric"] in ("share", "rate"):
         out["note"] = "Shares within each group, with 95% intervals; the people are simulated."
+    return with_incomplete(ix, out, SOURCE_FILES.get(q["source"], ("*",)))
+
+
+# --------------------------------------------------------------------------------------------------------------
+# the dashboard's segment shrink, over every group
+# --------------------------------------------------------------------------------------------------------------
+
+SEGMENT_SHRINK = 0.4          # claude_cli/marketing.py SEGMENT_SHRINK_PRIOR, unless the run's survey.json sets its own
+CLOSE_CALL_POINTS = 3.0       # marketing.SEGMENT_CLOSE_CALL
+DEFAULT_BASIS = "prior: simulated segment gaps run 2-4x larger than real ones (Chen, Zhu & Zheng 2026)"
+
+
+def shrink_settings(meta: Dict[str, Any]) -> Tuple[float, str]:
+    cfg = ((meta.get("survey") or {}).get("shrink") or {}) if isinstance(meta, dict) else {}
+    factor = cfg.get("segment_factor")
+    factor = float(factor) if isinstance(factor, (int, float)) and 0 <= factor <= 1 else SEGMENT_SHRINK
+    return factor, str(cfg.get("segment_basis") or DEFAULT_BASIS)
+
+
+def group_shrink(c, by: str, wsql: str, params: List[Any], meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """claude_cli/marketing.segment_shrink on the yes shares of EVERY group of `by` (not only the ones shown), pulled
+    toward the yes share of all the answers under the same filters, with the run's own factor and basis from
+    survey.json. Each group gets yes_shrunk and an interval for it: the Wilson interval mapped through the same
+    shrink (the overall share held fixed). `by` is a whitelisted column (normalize())."""
+    factor, basis = shrink_settings(meta)
+    rows = c.execute(f"SELECT {by} AS k, COUNT(*) AS n, SUM(CASE WHEN verdict = 'yes' THEN 1 ELSE 0 END) AS yes "
+                     f"FROM survey{wsql} GROUP BY {by}", params).fetchall()
+    total = sum(r["n"] for r in rows)
+    if total == 0 or len(rows) < 2:
+        return None
+    overall = 100.0 * sum(r["yes"] or 0 for r in rows) / total
+    groups: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        p = 100.0 * (r["yes"] or 0) / r["n"]
+        lo, hi = tu.wilson(r["yes"] or 0, r["n"])
+        groups[str(r["k"]) if r["k"] not in (None, "") else "unknown"] = {
+            "n": r["n"], "yes": round(p, 1), "yes_shrunk": round(overall + factor * (p - overall), 1),
+            "shrunk_low": round(overall + factor * (lo - overall), 1) if lo is not None else None,
+            "shrunk_high": round(overall + factor * (hi - overall), 1) if hi is not None else None}
+    top = sorted(groups.items(), key=lambda kv: -kv[1]["yes"])
+    (lead, a), (second, b) = top[0], top[1]
+    raw_gap = round(a["yes"] - b["yes"], 1)
+    shrunk_gap = round(factor * raw_gap, 1)
+    thin = [k for k, g in top[:2] if g["n"] < 10]
+    close = shrunk_gap < CLOSE_CALL_POINTS or bool(thin)
+    word = {"country": "country", "community": "community"}.get(by, "segment")
+    note = ((f"{lead} and {second} are tied as simulated. " if raw_gap <= 0 else
+             f"{lead} leads {second} by {raw_gap} points as simulated, about {shrunk_gap} after shrinking by {factor:g}. ")
+            + (f"Fewer than 10 people in {' and '.join(thin)}. " if thin else "")
+            + (f"Treat the choice of {word} as a close call: check it with real people before targeting."
+               if close else "The order is more likely to hold than the size of the gap."))
+    return {"by": by, "factor": factor, "basis": basis, "overall_yes": round(overall, 1), "groups": groups,
+            "leader": lead, "runner_up": second, "raw_gap": raw_gap, "shrunk_gap": shrunk_gap, "close_call": close,
+            "thin_segments": thin, "note": note}
+
+
+# --------------------------------------------------------------------------------------------------------------
+# files the index left out
+# --------------------------------------------------------------------------------------------------------------
+
+SURVEY_FILES = ("survey.json", "survey_partial.json", "survey_answers.csv", "config.json")
+SOCIAL_FILES = ("posts_*", "comments_*", "actions.json", "feed_story.json", "config.json")
+SOURCE_FILES: Dict[str, Tuple[str, ...]] = {
+    "people": ("config.json", "profiles_*", "feed_story.json"),
+    "survey": SURVEY_FILES,
+    "objections": (*SURVEY_FILES, "pitch.json", "feed_test.json"),
+    "posts": SOCIAL_FILES, "comments": SOCIAL_FILES, "reactions": ("actions.json", "config.json"),
+    "rounds": (*SOCIAL_FILES, "timeline.json"),
+    "feed": ("feed_test.json", "config.json"), "landing": ("feed_test.json",),
+    "pitch": ("pitch.json", "config.json"), "focus_group": ("focus_group.json",),
+    "texts": ("*",),
+    # graph patterns
+    "influencers": (*SURVEY_FILES, *SOCIAL_FILES),
+    "objection_spread": (*SURVEY_FILES, *SOCIAL_FILES, "pitch.json", "feed_test.json"),
+    "brand_replies": SOCIAL_FILES,
+    "graph": ("*",),
+}
+
+
+def incomplete_for(ix: RunIndex, patterns: Tuple[str, ...]) -> List[Dict[str, Any]]:
+    import fnmatch
+    left = ix.meta().get("incomplete") or []
+    return [f for f in left if isinstance(f, dict) and any(fnmatch.fnmatch(str(f.get("file")), p) for p in patterns)]
+
+
+def with_incomplete(ix: RunIndex, out: Dict[str, Any], patterns: Tuple[str, ...]) -> Dict[str, Any]:
+    """Mark an answer that depends on a file the index had to leave out (too large or unreadable)."""
+    missing = incomplete_for(ix, patterns)
+    if missing:
+        out["incomplete"] = [f["file"] for f in missing]
+        out["incomplete_note"] = ("Incomplete: " + ", ".join(f"{f['file']} ({f.get('note') or f.get('status')})" for f in missing)
+                                  + " could not be read, so this answer leaves out whatever those files hold.")
     return out
 
 
@@ -449,9 +546,9 @@ def run_search(ix: RunIndex, text: str, filters: Optional[Dict[str, Any]] = None
     segs = sorted(by_segment.items(), key=lambda kv: -kv[1])[:10]
     chart = {"type": "bar", "title": "Matching sayings by segment", "x": [k for k, _ in segs], "x_label": "Segment",
              "series": [{"name": "Sayings", "data": [v for _, v in segs]}], "unit": ""} if len(segs) > 1 else None
-    return {"query": text, "matched": total_words, "topics": topics, "method": method, "hits": out,
-            "by_source": {SOURCE_LABELS.get(k, k): v for k, v in sorted(by_source.items(), key=lambda kv: -kv[1])},
-            "by_segment": dict(segs), "chart": chart}
+    return with_incomplete(ix, {"query": text, "matched": total_words, "topics": topics, "method": method, "hits": out,
+                                "by_source": {SOURCE_LABELS.get(k, k): v for k, v in sorted(by_source.items(), key=lambda kv: -kv[1])},
+                                "by_segment": dict(segs), "chart": chart}, SOURCE_FILES["texts"])
 
 
 def model_on_disk(emb: Any) -> bool:
@@ -467,11 +564,29 @@ def model_on_disk(emb: Any) -> bool:
         return False
     base = str(folder).rstrip(os.sep).count(os.sep)
     for root, dirs, _files in os.walk(folder):
-        if any(name in d.lower() for d in dirs):
-            return True
+        for d in dirs:
+            if name in d.lower() and _complete_model(os.path.join(root, d)):
+                return True
         if root.count(os.sep) - base >= 2:        # the model folder sits near the top of the cache
             dirs[:] = []
     return False
+
+
+def _complete_model(folder: str) -> bool:
+    """A finished download: a non-empty .onnx file somewhere in the model folder, and no half-written file left by an
+    interrupted one (Hugging Face writes *.incomplete, fastembed's tar fallback leaves *.tar.gz or *.part)."""
+    onnx = False
+    for root, _dirs, files in os.walk(folder):
+        for f in files:
+            low = f.lower()
+            if low.endswith((".incomplete", ".part", ".tmp", ".tar.gz", ".lock")):
+                return False
+            if low.endswith(".onnx"):
+                try:
+                    onnx = onnx or os.path.getsize(os.path.join(root, f)) > 0
+                except OSError:
+                    pass
+    return onnx
 
 
 def _semantic(text: str, hits: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:

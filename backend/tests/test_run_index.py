@@ -114,16 +114,98 @@ def test_a_failed_build_is_remembered_until_the_files_change(full, monkeypatch):
 
     def broken(run_dir, dest, fp):
         calls.append(fp)
-        raise RuntimeError("disk on fire")
+        raise ValueError("a name is a list")
     monkeypatch.setattr(build, "build_index", broken)
     with pytest.raises(store.IndexBuildFailed):
         RI.open_index(full)
-    with pytest.raises(store.IndexBuildFailed, match="disk on fire"):
+    with pytest.raises(store.IndexBuildFailed, match="a name is a list"):
         RI.open_index(full)
     assert len(calls) == 1                                  # not rebuilt on every request
+    marker = json.loads(store.index_path(full).with_name(store.index_path(full).name + ".failed").read_text())
+    assert marker["schema_version"] == store.SCHEMA_VERSION and marker["at"] > 0
     monkeypatch.setattr(build, "build_index", real)
     touch(full / "timeline.json", "[]")
     assert RI.open_index(full).built                        # changed files retry
+
+
+@pytest.mark.parametrize("error", [MemoryError(), OSError(28, "No space left on device"),
+                                   sqlite3.OperationalError("database is locked"), RuntimeError("flaky")])
+def test_transient_build_errors_are_never_remembered(full, monkeypatch, error):
+    from app.services.run_index import build, store
+    calls = []
+    real = build.build_index
+
+    def broken(run_dir, dest, fp):
+        calls.append(fp)
+        raise error
+    monkeypatch.setattr(build, "build_index", broken)
+    with pytest.raises(store.IndexBusy):
+        RI.open_index(full)
+    assert not store.index_path(full).with_name(store.index_path(full).name + ".failed").exists()
+    with pytest.raises(store.IndexBusy):
+        RI.open_index(full)
+    assert len(calls) == 2                                  # the next request tries again
+    monkeypatch.setattr(build, "build_index", real)
+    assert RI.open_index(full).built
+
+
+def test_remembered_failure_expires_and_follows_the_schema(full, monkeypatch):
+    from app.services.run_index import build, store
+
+    def broken(run_dir, dest, fp):
+        raise TypeError("bad row")
+    monkeypatch.setattr(build, "build_index", broken)
+    with pytest.raises(store.IndexBuildFailed):
+        RI.open_index(full)
+    path, fp = store.index_path(full), store.fingerprint(full)
+    assert store._failed(path, fp)
+    monkeypatch.setenv("MM_RUN_INDEX_FAILED_TTL_S", "0")    # past its TTL: tried again
+    assert store._failed(path, fp) is None
+    monkeypatch.setenv("MM_RUN_INDEX_FAILED_TTL_S", "3600")
+    store._FAILED.clear()                                   # a restart: only the sidecar is left
+    assert store._failed(path, fp)
+    marker = path.with_name(path.name + ".failed")
+    data = json.loads(marker.read_text())
+    marker.write_text(json.dumps({**data, "schema_version": store.SCHEMA_VERSION - 1}))
+    assert store._failed(path, fp) is None                  # an older schema's failure does not block this one
+
+
+def test_builds_share_a_global_limit_and_superseded_builds_exit(tmp_path, monkeypatch):
+    import threading
+    from app.services.run_index import build, store
+    runs = [write_full(tmp_path / "runs" / f"r{i}", n=6) for i in range(3)]
+    gate, running, peak, parsed = threading.Event(), [0], [0], []
+    lock = threading.Lock()
+    real = build.build_index
+
+    def slow(run_dir, dest, fp):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        gate.wait(10)
+        parsed.append((run_dir.name, fp))
+        try:
+            return real(run_dir, dest, fp)
+        finally:
+            with lock:
+                running[0] -= 1
+    monkeypatch.setattr(build, "build_index", slow)
+    for r in runs:
+        with pytest.raises(store.IndexBusy):
+            RI.open_index(r, timeout_s=0.05)
+    # the third run's files change twice while it waits for its turn: only its newest fingerprint is built
+    touch(runs[2] / "timeline.json", "[1]")
+    with pytest.raises(store.IndexBusy):
+        RI.open_index(runs[2], timeout_s=0.05)
+    touch(runs[2] / "timeline.json", "[1, 2]")
+    newest = store.fingerprint(runs[2])
+    gate.set()
+    ix = RI.open_index(runs[2], timeout_s=30)
+    assert ix.meta()["fingerprint"] == newest
+    for r in runs[:2]:
+        RI.open_index(r, timeout_s=30)
+    assert peak[0] == 1                                     # MM_RUN_INDEX_MAX_BUILDS defaults to one at a time
+    assert [fp for name, fp in parsed if name == "r2"] == [newest]
 
 
 def test_a_slow_build_answers_busy_then_finishes(full, monkeypatch):
@@ -504,8 +586,17 @@ def test_semantic_search_never_downloads_the_model(full, monkeypatch, tmp_path):
     monkeypatch.setattr(embeddings, "get_default_embedder", lambda: NotDownloaded())
     out = RI.search(full, "price", semantic=True)
     assert out["hits"] and "not on this computer" in out["method"]
-    (tmp_path / "empty_cache" / "models--qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx").mkdir(parents=True)
+    model = tmp_path / "empty_cache" / "models--qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx"
+    (model / "blobs").mkdir(parents=True)
+    assert not Q.model_on_disk(NotDownloaded())             # the folder alone is not a model
+    (model / "blobs" / "abc123.incomplete").write_bytes(b"x" * 10)
+    (model / "snapshots" / "rev").mkdir(parents=True)
+    (model / "snapshots" / "rev" / "model_optimized.onnx").write_bytes(b"onnx")
+    assert not Q.model_on_disk(NotDownloaded())             # a half-finished download would resume on the request
+    (model / "blobs" / "abc123.incomplete").unlink()
     assert Q.model_on_disk(NotDownloaded())
+    (model / "snapshots" / "rev" / "model_optimized.onnx").write_bytes(b"")
+    assert not Q.model_on_disk(NotDownloaded())             # an empty .onnx is not a model either
 
 
 @pytest.mark.parametrize("kwargs", [{"limit": "abc"}, {"limit": [1]}, {"depth": "deep"}, {"objection": ["price"]}])
@@ -529,3 +620,77 @@ def test_path_cycle_check_uses_whole_ids(full):
     # person:1 and person:10 share a prefix; the walk must still reach person:10 through a shared segment
     p = RI.graph(full, "person:1", pattern="path", target="person:10", depth=3)
     assert p["found"] and p["steps"][-1]["to"] == "person:10"
+
+
+# ---- second review ---------------------------------------------------------------------------------------------
+
+def test_answers_that_depend_on_a_skipped_file_say_so(full, monkeypatch):
+    from app.services.run_index import build
+    real_read = build.Builder.read
+
+    def read(self, name):                                               # actions.json is over the size cap
+        if name == "actions.json":
+            self.mark(name, "too_large", note="90 MB, over the index limit")
+            return None
+        return real_read(self, name)
+    monkeypatch.setattr(build.Builder, "read", read)
+    ix = RI.open_index(full)
+    assert [f["file"] for f in ix.meta()["incomplete"]] == ["actions.json"]
+    infl = RI.graph(full, pattern="influencers", verdict="no")
+    assert infl["incomplete"] == ["actions.json"] and "actions.json" in infl["incomplete_note"]
+    msg = RI.answer(full, "who influenced the no-voters")["message"]
+    assert "actions.json" in msg and "Nobody" not in msg
+    assert "incomplete" not in RI.query(full, {"source": "survey", "group_by": ["verdict"]})     # survey does not use it
+    assert RI.query(full, {"source": "reactions", "group_by": ["kind"]})["incomplete"] == ["actions.json"]
+    assert RI.results_summary(full)["incomplete"] == ["actions.json"]
+
+
+def test_shrink_covers_every_group_with_the_runs_own_factor(full):
+    data = json.loads((full / "survey.json").read_text())
+    data["shrink"] = {"segment_factor": 0.25, "segment_basis": "our own backtest"}
+    touch(full / "survey.json", json.dumps(data))
+    out = RI.query(full, {"source": "survey", "group_by": ["segment", "verdict"], "metric": "share", "top": 1})
+    sh = out["shrink"]
+    assert sh["factor"] == 0.25 and sh["basis"] == "our own backtest"
+    assert set(sh["groups"]) == {"Kenya parents", "India students"}            # all groups, though top=1 shows one
+    assert sh["overall_yes"] == round(100 * 8 / 40, 1)                         # anchored on every answer
+    for g in sh["groups"].values():
+        assert g["yes_shrunk"] == pytest.approx(sh["overall_yes"] + 0.25 * (g["yes"] - sh["overall_yes"]), abs=0.11)
+        assert g["shrunk_low"] <= g["yes_shrunk"] <= g["shrunk_high"]
+    msg = RI.answer(full, "verdict by segment")["message"]
+    assert "as simulated" in msg and "shrunk by 0.25" in msg
+    res = RI.results_summary(full)
+    assert res["shrink"]["segment"]["factor"] == 0.25
+    assert all(r["yes_shrunk_low"] is not None for r in res["verdicts"]["by_segment"])
+
+
+def test_prune_removes_legacy_indexes_with_no_sidecar(tmp_path):
+    from app.services.run_index import store
+    root = tmp_path / "runs"
+    live = write_full(root / "live", n=5)
+    ix = RI.open_index(live)
+    legacy = store.index_dir() / "deleted_run-0123456789ab.run_index.sqlite"
+    legacy.write_bytes(b"old")
+    ix.path.with_name(ix.path.name + ".json").unlink()                # a live run's legacy index has no sidecar either
+    assert store.prune() == []                                         # without the runs folder nothing is guessed
+    assert store.prune(runs_root=root) == [legacy.name]
+    assert not legacy.exists() and ix.path.exists()
+
+
+def test_listing_runs_prunes_deleted_runs(tmp_path, monkeypatch):
+    import shutil
+    from app import create_app
+    from app.api import setup as setup_api
+    from app.services.run_index import store
+    root = tmp_path / "runs"
+    gone = write_full(root / "gone", n=5)
+    (gone / "run_manifest.json").write_text(json.dumps({"title": "x"}))
+    ix = RI.open_index(gone)
+    monkeypatch.setenv("MIROFISH_RUNS_DIR", str(root))
+    monkeypatch.setattr(setup_api, "SETUP_TOKEN", "tok")
+    store._LAST_PRUNE.clear()
+    client = create_app().test_client()
+    shutil.rmtree(gone)
+    store._LAST_PRUNE.clear()
+    assert client.get("/api/runs", headers={"X-Setup-Token": "tok"}).status_code == 200
+    assert not ix.path.exists()

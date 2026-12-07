@@ -56,42 +56,13 @@ def _verdicts(ix: RunIndex, by: Optional[str] = None, top: int = 8) -> Dict[str,
         for v in ("yes", "maybe", "no"):
             e.setdefault(v, {"pct": 0.0, "low": None, "high": None})
         out.append(e)
-    overall = _verdicts(ix)
+    # the shrink covers every group (not only the top ones shown) and anchors on all the answers (query.group_shrink)
+    sh = r.get("shrink")
+    for e in out:
+        g = ((sh or {}).get("groups") or {}).get(e["key"]) or {}
+        e["yes_shrunk"], e["yes_shrunk_low"], e["yes_shrunk_high"] = g.get("yes_shrunk"), g.get("shrunk_low"), g.get("shrunk_high")
     return {"by": by, "rows": out, "chart": r["chart"],
-            "shrink": shrink(out, overall["yes"]["pct"] if overall["n"] else None, by)}
-
-
-SEGMENT_SHRINK = 0.4          # claude_cli/marketing.py SEGMENT_SHRINK_PRIOR: simulated gaps run 2-4x larger than real
-CLOSE_CALL_POINTS = 3.0       # marketing.SEGMENT_CLOSE_CALL
-
-
-def shrink(rows: List[Dict[str, Any]], overall: Optional[float], by: str = "segment") -> Optional[Dict[str, Any]]:
-    """The dashboard's segment shrink (claude_cli/marketing.segment_shrink) on the yes shares: each group's yes is
-    pulled toward the overall yes by SEGMENT_SHRINK (in place: yes_shrunk), with the close-call note when the shrunk
-    lead is under 3 points or a top group has fewer than 10 people. Used for segments and countries alike."""
-    mk = _cli("marketing")
-    base = [{"key": r["key"], "n": r["n"], "convert_yes": r["yes"]["pct"]} for r in rows]
-    try:
-        res = mk.segment_shrink(base, overall, SEGMENT_SHRINK) if mk else None
-    except Exception:  # noqa: BLE001 - fall back to the same rule written out here
-        res = None
-    if res is None and overall is not None and len(base) >= 2:
-        for b in base:
-            b["convert_yes_shrunk"] = round(overall + SEGMENT_SHRINK * (b["convert_yes"] - overall), 1)
-        top = sorted(base, key=lambda b: -b["convert_yes"])
-        raw = round(top[0]["convert_yes"] - top[1]["convert_yes"], 1)
-        thin = [b["key"] for b in top[:2] if b["n"] < 10]
-        res = {"factor": SEGMENT_SHRINK, "leader": top[0]["key"], "runner_up": top[1]["key"], "raw_gap": raw,
-               "shrunk_gap": round(SEGMENT_SHRINK * raw, 1), "close_call": round(SEGMENT_SHRINK * raw, 1) < CLOSE_CALL_POINTS or bool(thin),
-               "thin_segments": thin, "note": ""}
-    if res is None:
-        return None
-    shrunk = {b["key"]: b.get("convert_yes_shrunk") for b in base}
-    for r in rows:
-        r["yes_shrunk"] = shrunk.get(r["key"])
-    word = "country" if by == "country" else "segment"
-    res["note"] = (res.get("note") or "").replace("choice of segment", f"choice of {word}")
-    return res
+            "shrink": {k: v for k, v in sh.items() if k != "groups"} if sh else None}
 
 
 def _objections(ix: RunIndex, n: int, top: int = 6) -> List[Dict[str, Any]]:
@@ -391,6 +362,9 @@ def summarize(ix: RunIndex) -> Dict[str, Any]:
     if status["note"]:
         missing.insert(0, status["note"])
     out["missing"] = missing
+    left = meta.get("incomplete") or []
+    if left:
+        out["incomplete"] = [f.get("file") for f in left if isinstance(f, dict)]
     out["charts"] = charts
     out["models"] = meta.get("models")
     out["spend"] = meta.get("spend")

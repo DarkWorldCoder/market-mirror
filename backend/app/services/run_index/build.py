@@ -295,6 +295,11 @@ class Builder:
         meta: Dict[str, Any] = {}
         if isinstance(data, dict) and isinstance(data.get("responses"), list):
             meta = {k: data.get(k) for k in ("offer", "goal", "mode", "currency", "platform", "asked_at", "retest")}
+            # the run's own segment shrink settings (survey.shrink.segment_factor / segment_basis), as marketing.py reads them
+            shrink_cfg = data.get("shrink") if isinstance(data.get("shrink"), dict) else {}
+            factor = _num(shrink_cfg.get("segment_factor"))
+            meta["shrink"] = {"segment_factor": factor if factor is not None and 0 <= factor <= 1 else None,
+                              "segment_basis": _str(shrink_cfg.get("segment_basis"), 400)}
             for i, m in enumerate(_list(data.get("messages"))):
                 self.c.execute("INSERT OR REPLACE INTO messages VALUES (?,?)", (i, _str(m, 2000)))
                 self.node(f"message:{i}", "message", f"Message #{i + 1}", text=_str(m, 300))
@@ -745,6 +750,10 @@ class Builder:
         for k in ("survey", "pitch", "focus_group", "sentiment_method"):
             if self.meta.get(k) is not None:
                 meta[k] = self.meta[k]
+        # files the index had to leave out: every answer that depends on one says so (query.incomplete_for)
+        meta["incomplete"] = [{"file": n, "status": st["status"], "note": st.get("note")}
+                              for n, st in sorted(self.status.items())
+                              if st.get("status") in ("too_large", "corrupt", "unreadable")]
         self.c.executemany("INSERT INTO meta VALUES (?,?)",
                            [(k, json.dumps(v, ensure_ascii=False, default=str)) for k, v in meta.items()])
         files = {n: (s, t) for n, s, t in source_files(self.dir)}
