@@ -29,8 +29,10 @@ from . import gather as G, guides, tools as T, vocab as V
 from .context import fold
 
 SHORTLIST = 8
+CONFIRM_KINDS = ("autopilot", "gather", "direct", "clarify")    # a picked suggestion that leads here asks first
 MAX_PICKER = 6
 NOT_RANKED = ("ask_user", "switch_phase")          # always offered, never ranked
+NEVER_SHORTLISTED = ("cli",)                       # raw commands: offered only when pinned in the Tools picker
 
 # ---------------------------------------------------------------------------------------------------- registry
 
@@ -190,6 +192,8 @@ def shortlist(text: str, reg: Dict[str, Dict[str, Any]], *, k: int = SHORTLIST, 
     out: List[Dict[str, Any]] = []
 
     def add(name, score, why):
+        if name in NEVER_SHORTLISTED and name not in pins:
+            return
         if name in reg and name not in blocked and all(o["tool"] != name for o in out):
             out.append({"tool": name, "score": round(float(score), 4), "why": why, "cost": reg[name]["cost"],
                         "title": reg[name]["title"]})
@@ -220,9 +224,16 @@ RUN_GENERIC = frozenset(("run", "runs", "test", "tests", "experiment", "simulati
                          "results", "result", "report", "reports", "mixed", "small", "full", "fast", "launch", "ads", "meta"))
 
 
+_PLACE_WORDS = frozenset(w for alias in V.COUNTRIES for w in alias.split())
+_WHO_WORDS = frozenset(w for who in V.WHO for w in re.findall(r"[a-z]+", who))
+
+
 def _run_terms(r: Dict[str, Any]) -> List[str]:
+    """Distinctive words of a run's name and title. Request words, countries and audience words are left out:
+    "show people in Kenya" is about the open run's Kenyans, not about a run called acme_kenya_pilot."""
     return [t for t in re.findall(r"[a-z0-9]+", fold(f"{r.get('name', '')} {r.get('title') or ''}"))
-            if t not in _STOP and t not in RUN_GENERIC and t not in V.VOCAB]
+            if t not in _STOP and t not in RUN_GENERIC and t not in V.VOCAB and t not in _PLACE_WORDS
+            and t not in _WHO_WORDS]
 
 
 def match_runs(text: str, runs: List[Dict[str, Any]]) -> List[Tuple[Dict[str, Any], int]]:
@@ -303,6 +314,32 @@ def resolve_run(text: str, runs: List[Dict[str, Any]], *, open_run: Optional[str
     return {"ambiguous": names[:MAX_PICKER]}
 
 
+def _by(runs: List[Dict[str, Any]], name: str) -> Dict[str, Any]:
+    return next((r for r in runs if r.get("name") == name), {})
+
+
+def _family(r: Dict[str, Any]) -> str:
+    """The project, else the product: the first word of the title or the run name without its version suffix."""
+    if r.get("project"):
+        return "project:" + str(r["project"])
+    stem = re.sub(r"([_-]?(v\d+|\d+|attempt\d*|copy|retry|final|draft|test|run|sonnet|haiku|opus|mixed|small|full|fast))+$", "",
+                  fold(str(r.get("name") or "")))
+    word = (re.findall(r"[a-z0-9]+", fold(str(r.get("title") or ""))) or [""])[0]
+    return "product:" + (word or stem.split("_")[0])
+
+
+def previous_of(focus: str, runs: List[Dict[str, Any]]) -> Optional[str]:
+    """The newest run older than `focus` in the same project or product (runs are newest first), or None."""
+    names = [r.get("name") for r in runs]
+    if focus not in names:
+        return None
+    fam = _family(_by(runs, focus))
+    for r in runs[names.index(focus) + 1:]:
+        if _family(r) == fam:
+            return r["name"]
+    return None
+
+
 def resolve_pair(text: str, runs: List[Dict[str, Any]], *, open_run: Optional[str], ctx: Dict[str, Any]) -> Dict[str, Any]:
     names = [r.get("name") for r in runs]
     if len(runs) < 2:
@@ -317,10 +354,12 @@ def resolve_pair(text: str, runs: List[Dict[str, Any]], *, open_run: Optional[st
         return {"runs": names[:2], "source": "the last two runs"}
     focus = named[0] if named else open_run if open_run in names else ctx.get("run") if ctx.get("run") in names else None
     if focus:
-        i = names.index(focus)
-        other = names[i + 1] if i + 1 < len(names) else names[0] if names[0] != focus else names[1]
         if PREVIOUS.search(text) or not named or len(named) == 1:
-            return {"runs": [focus, other], "source": "the run in focus and the one before it"}
+            other = previous_of(focus, runs)
+            if other:
+                return {"runs": [focus, other], "source": "the run in focus and the one before it on the same product"}
+            same = [r["name"] for r in runs if r["name"] != focus and _family(r) == _family(_by(runs, focus))]
+            return {"focus": focus, "ambiguous": (same or [n for n in names if n != focus])[:MAX_PICKER]}
     if len(shown) == 2:
         return {"runs": shown, "source": "the two runs just shown"}
     return {"runs": names[:2], "source": "the last two runs"}
@@ -451,6 +490,10 @@ def free_intent(text: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             if filters.get("country") and intent in ("people", "objections", "buyer_responses"):
                 label += f" in {filters['country']}"
             return {"intent": intent, "tool": "open_view", "view": view, "label": label, "filters": filters}
+    who = V.find_who(text)
+    if showy and who:                     # "show the parents": the people view, filtered to that audience
+        filters = {k: v for k, v in _filters(text, ctx).items() if k in T.VIEW_FILTERS["people"]}
+        return {"intent": "people", "tool": "open_view", "view": "people", "label": f"People: {who[0]}", "filters": filters}
     return None
 
 
@@ -475,7 +518,7 @@ def _question(q: str) -> str:
 
 def ask_call(person: Dict[str, Any], run: Optional[Dict[str, Any]], question: str) -> Dict[str, Any]:
     args = {"action": "ask", "agent_id": int(person["id"]), "message": _question(question)}
-    sim = (run or {}).get("simulation_id") or person.get("simulation_id")
+    sim = (run or {}).get("simulation_id")         # from the saved run's card, never from the chat's context state
     if sim:
         args["simulation_id"] = sim
     if run:
@@ -545,6 +588,10 @@ def _clarify(question: str, names: List[str], runs: List[Dict[str, Any]], resume
 def _free_route(intent: Dict[str, Any], text: str, runs, open_run, ctx) -> Dict[str, Any]:
     if intent["tool"] == "compare_runs":
         pair = resolve_pair(text, runs, open_run=open_run, ctx=ctx)
+        if pair.get("ambiguous"):
+            route = {"kind": "free", "intent": "compare", "tool": "compare_runs", "label": intent["label"],
+                     "why": "free read; second run picked by you", "focus": pair["focus"], "arguments": {}}
+            return _clarify("Compare with which run?", pair["ambiguous"], runs, {"route": route})
         if not pair.get("runs"):
             return {"kind": "answer", "intent": "compare", "message": "There is only one saved experiment so far. Run a "
                     "second one, then ask me to compare them." if runs else "There are no saved experiments to compare yet."}
@@ -571,6 +618,32 @@ def _free_route(intent: Dict[str, Any], text: str, runs, open_run, ctx) -> Dict[
     return route
 
 
+def _pick_option(ctx: Dict[str, Any], n: int, why: str, confirm: bool = False) -> Dict[str, Any]:
+    """A suggestion picked by a short reply. Chips the server wrote run at once (unless they plan, ask or spend:
+    route() turns those into a confirmation); chips from the model or a run's files only ever ask first."""
+    text = ctx["options"][n]
+    if confirm or ctx.get("options_src") != "server":
+        return {"action": "confirm", "text": text, "why": why + " (asks first: the suggestion did not come from the app)"}
+    return {"action": "reroute", "text": text, "why": why, "option": True}
+
+
+OFF_TOPIC = re.compile(r"^(show|open|list|compare|ask|what|why|how|who|which|where|when|can|could|would|should|is|are|do|does|"
+                       r"did|tell|give|explain|analy[sz]e|research|preview|import|connect|delete|stop|cancel)\b|\?\s*$", re.I)
+
+
+def leaves_gather(text: str, runs: List[Dict[str, Any]], ctx: Dict[str, Any]) -> bool:
+    """A message that is not an answer to the open gather question: a free read, an ask, a compare, a message that
+    names a saved run, or a question or command (the gather step itself never stores those as answers)."""
+    t = (text or "").strip()
+    if not t or free_intent(t, ctx) or ASK_DRAFT.match(t) or COMPARE.search(t):
+        return True
+    if any(score >= 8 for _, score in match_runs(t, runs)):
+        return True
+    if V.is_phrase(t, V.CONTINUE) or V.is_phrase(t, V.YES) or V.is_phrase(t, G.FORM_WORDS) or V.is_phrase(t, V.DEFAULTS):
+        return False
+    return bool(OFF_TOPIC.search(t))
+
+
 def followup(text: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """What a short follow-up refers to: {action, text?, ...} or None when the message stands on its own."""
     t = fold(text).strip()
@@ -585,19 +658,20 @@ def followup(text: str, ctx: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if lr.get("text"):
             return {"action": "reroute", "text": lr["text"], "why": "continues the previous request", "continue": True}
         return None
-    if V.is_phrase(t, V.YES):
+    approve = V.is_phrase(t, V.APPROVE)
+    if V.is_phrase(t, V.YES) or approve:
         if ctx.get("pending"):
-            return {"action": "pending"}
+            return {"action": "pending"}                    # a typed yes never answers a card
         if ctx.get("options"):
-            return {"action": "reroute", "text": ctx["options"][0], "why": "accepts the suggested next step"}
-        if lr.get("text") and not lr.get("answered"):
+            return _pick_option(ctx, 0, "accepts the suggested next step", confirm=approve)
+        if not approve and lr.get("text") and not lr.get("answered"):
             return {"action": "reroute", "text": lr["text"], "why": "retries the request that got no answer"}
         return None
     n = V.ordinal(t)
     if n is not None and ctx.get("options"):
         opts = ctx["options"]
         if -len(opts) <= n < len(opts):
-            return {"action": "reroute", "text": opts[n], "why": f"picks option {n + 1 if n >= 0 else len(opts)} from the last list"}
+            return _pick_option(ctx, n, f"picks option {n + 1 if n >= 0 else len(opts)} from the last list")
     m = re.match(r"^(?:and |now |ok |okay )?(?:the )?(?:same|do the same|same thing|and|what about|how about|now|ok now)\s+"
                  r"(?:for|in|with|about|but for)?\s*(?P<what>.+?)\??$", t)
     if m and lr.get("text") and (V.find_countries(m.group("what")) or V.find_who(m.group("what"))):
@@ -634,8 +708,11 @@ def route(text: str, *, runs: List[Dict[str, Any]], ctx: Dict[str, Any], open_ru
 
     # 0. an Autopilot-with-gather in progress takes the reply, unless the message is clearly a new request
     g = ctx.get("gather")
-    if g and g.get("active") and _depth == 0 and not free_intent(text, ctx) and not ASK_DRAFT.match(text):
-        return {"kind": "gather", "reply": text, "why": "answers the open question"}
+    if g and g.get("active") and _depth == 0:
+        if leaves_gather(text, runs, ctx):
+            ctx["gather"] = None                              # a new request: the open questions are dropped
+        else:
+            return {"kind": "gather", "reply": text, "why": "answers the open question"}
 
     # 1. follow-ups and references
     if _depth == 0:
@@ -644,8 +721,13 @@ def route(text: str, *, runs: List[Dict[str, Any]], ctx: Dict[str, Any], open_ru
             if fu["action"] in ("pending", "plan"):
                 return {"kind": fu["action"], "why": "the open card is still waiting for you" if fu["action"] == "pending"
                         else "the last plan", "followup": "continue"}
+            if fu["action"] == "confirm":
+                return {"kind": "confirm", "text": fu["text"], "why": fu["why"], "followup": "confirm"}
             sub = route(fu["text"], runs=runs, ctx=ctx, open_run=open_run, reg=reg, pins=pins, blocks=blocks,
                         embedder=embedder, files=files, project=project, profile=profile, _depth=1)
+            if fu.get("option") and sub.get("kind") in CONFIRM_KINDS:
+                return {"kind": "confirm", "text": fu["text"], "why": fu["why"] + "; it plans, asks or spends, so it asks first",
+                        "followup": "confirm"}
             sub["followup"] = fu["action"]
             sub["resolved_text"] = fu["text"]
             sub["why"] = f"{fu['why']}; {sub.get('why', '')}".strip("; ")

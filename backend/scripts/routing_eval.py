@@ -41,6 +41,7 @@ RUNS = [
     {"name": "fitloop_v2", "title": "FitLoop v2", "people": 24, "simulation_id": "sim_a"},
     {"name": "fitloop_v1", "title": "FitLoop v1", "people": 20, "simulation_id": "sim_b"},
     {"name": "mealkit_kenya", "title": "MealKit launch in Kenya", "people": 40, "simulation_id": "sim_c"},
+    {"name": "acme_kenya_pilot", "title": "Acme pilot in Kenya", "people": 30, "simulation_id": "sim_k"},
 ]
 
 
@@ -52,13 +53,14 @@ def apply(ctx: Dict[str, Any], r: Dict[str, Any], runs: List[Dict[str, Any]]) ->
     """What the chat agent does with a route, minus the tool calls: context updates and the gather step.
     Returns {gather: ask|form|done} for gather routes."""
     out: Dict[str, Any] = {}
-    if r["kind"] not in ("pending", "plan", "gather", "clarify"):
+    if r["kind"] not in ("pending", "plan", "gather", "clarify", "confirm"):
         R.remember(ctx, r, runs)
     if r["kind"] == "gather":
         st = r.get("state") or ctx.get("gather")
         step = G.step(st, None if r.get("state") else r.get("reply"), runs=runs, profile=None)
         out["gather"] = step["kind"]
         out["step"] = step
+        out["state"] = st
         ctx["gather"] = st if step["kind"] != "done" else None
         if step["kind"] == "ask":
             out["options"] = step["chips"]
@@ -77,6 +79,7 @@ def replay(case: Dict[str, Any], reg, embedder=None) -> Dict[str, Any]:
         answered = turn.get("answered", True)
         C.record_turn(ctx, turn["user"], turn.get("answer") or ("(answered)" if answered else ""), answered=answered)
         ctx["options"] = list(turn.get("suggestions") or extra.get("options") or [])
+        ctx["options_src"] = turn.get("options_src", "server")   # chips the app wrote, unless the case says otherwise
         ctx["pending"] = turn.get("pending")
         if turn.get("plan"):
             ctx["plan"] = turn["plan"]
@@ -123,6 +126,16 @@ def score_case(case: Dict[str, Any], out: Dict[str, Any]) -> Dict[str, Any]:
         checks["args"] = all(args.get(k) == v for k, v in exp["args"].items())
     if "gather" in exp:
         checks["gather"] = out["extra"].get("gather") == exp["gather"]
+    if "budget" in exp:
+        step = out["extra"].get("step") or {}
+        got = r.get("budget_usd") if r["kind"] == "autopilot" else step.get("budget") if step.get("kind") == "done" else None
+        checks["budget"] = got == exp["budget"]
+    if "budget_invalid" in exp:
+        slots = ((out["extra"].get("state") or {}).get("slots") or {})
+        checks["budget"] = slots.get("budget_invalid") == exp["budget_invalid"] and "budget" not in slots
+    if "product_not" in exp:
+        slots = ((out["extra"].get("state") or {}).get("slots") or {})
+        checks["gather"] = checks.get("gather", True) and slots.get("product") != exp["product_not"]
     if "summary_contains" in exp:
         checks["summary"] = exp["summary_contains"] in out["summary"]
     return {"id": case["id"], "text": case["text"], "kind": kind, "tools": tools[:5], "intent": _intent(r),
@@ -144,7 +157,7 @@ def evaluate(path: str = DEFAULT_FILE, embedder=None) -> Dict[str, Any]:
         "non_english": sum(r["lang"] != "en" for r in rows),
         "route_accuracy": rate(rows, "route"), "free_intent_hit": rate(free, "intent"),
         "top1_recall": rate(rows, "top1"), "top5_recall": rate(rows, "top5"),
-        "details": {k: rate(rows, k) for k in ("run", "runs", "filters", "args", "gather", "summary")},
+        "details": {k: rate(rows, k) for k in ("run", "runs", "filters", "args", "gather", "budget", "summary")},
         "multi_turn_ok": round(sum(r["ok"] for r in rows if r["multi_turn"]) / max(1, sum(r["multi_turn"] for r in rows)), 4),
         "all_ok": round(sum(r["ok"] for r in rows) / max(1, len(rows)), 4),
         "misses": [{"id": r["id"], "text": r["text"], "got": {"kind": r["kind"], "tools": r["tools"], "intent": r["intent"]},

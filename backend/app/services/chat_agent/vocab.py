@@ -36,8 +36,12 @@ WHO = ("young professionals", "professionals", "parents", "busy parents", "moms"
        "women", "men", "runners", "gym goers", "gym-goers", "commuters", "creators", "shoppers", "travellers",
        "travelers", "homeowners", "renters", "marketers", "engineers", "designers", "farmers", "drivers")
 
-YES = ("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "do it", "go ahead", "go for it", "sounds good", "please do",
-       "let's do it", "lets do it", "run it", "approve", "si", "sí", "oui", "ja", "haan", "हाँ", "हां", "da")
+# a yes picks the server's own suggested next step; it never approves anything
+YES = ("yes", "yeah", "yep", "yup", "sure", "ok", "okay", "sounds good", "please do", "si", "sí", "oui", "ja", "haan",
+       "हाँ", "हां", "da")
+# words that sound like approving spend: they only ever re-show an open card, and are never stored as an answer
+APPROVE = ("approve", "approved", "run it", "go ahead", "go for it", "do it", "let's do it", "lets do it", "confirm",
+           "proceed with it", "launch it", "start it", "spend it")
 CONTINUE = ("continue", "go on", "keep going", "carry on", "proceed", "resume", "next", "retry", "try again",
             "again", "and?", "so?", "well?", "continua", "continúa", "continuer", "weiter", "aage", "आगे")
 WHY = ("why", "why?", "why not", "how come", "explain", "why is that", "por qué", "pourquoi", "warum", "kyun", "क्यों")

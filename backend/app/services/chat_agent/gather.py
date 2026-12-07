@@ -81,12 +81,51 @@ def _compare_from_text(text: str) -> Optional[str]:
     return None
 
 
-def _budget(text: str) -> Optional[str]:
-    t = fold(text)
-    m = re.search(r"(?:budget|cap|spend|max)\D{0,12}\$?\s?(\d+(?:\.\d+)?)|\$\s?(\d+(?:\.\d+)?)\s*(?:budget|cap|max)?\b", t)
-    if m and re.search(r"budget|cap|spend|max|\$\s?\d+(?:\.\d+)?\s*$|^\$", t):
-        return m.group(1) or m.group(2)
+MIN_BUDGET, MAX_BUDGET = 0.5, 1000.0          # what one Autopilot plan can cap
+_AMOUNT = r"\$?\s?(?P<n>\d{1,3}(?:,\d{3})+(?:\.\d+)?(?![\d,])|\d+(?:\.\d+)?(?![\d.,]))\s?(?P<mult>k\b|thousand\b)?"
+_NOT_PEOPLE = (r"(?!\s*(?:k\b|thousand\b)?\s*(?:simulated\s+)?(?:people|persons|personas|buyers|users|respondents|participants|"
+               r"customers|visitors|agents)\b)")
+_BUDGET_BEFORE = (r"\b(?:budget|spend(?:ing)? (?:cap|limit)|cost cap|cap|max(?:imum)? spend|spend (?:under|below|up to)|"
+                  r"keep (?:it|spend|spending|the spend|costs?|the cost) (?:under|below))\b\s*(?:of|is|at|to|=|:)?\s*"
+                  r"(?:about|around|up to|max)?\s*")
+_BUDGET_AFTER = r"\s*(?:budget|cap|spend(?:ing)? cap|spend(?:ing)? limit)\b"
+_BUDGET_RE = re.compile(_BUDGET_BEFORE + _AMOUNT + _NOT_PEOPLE + "|" +
+                        _AMOUNT.replace("?P<n>", "?P<n2>").replace("?P<mult>", "?P<mult2>") + _NOT_PEOPLE + _BUDGET_AFTER, re.I)
+_BARE_RE = re.compile(r"^\s*(?:about |around |up to )?" + _AMOUNT + r"\s*(?:usd|dollars|bucks)?\s*$", re.I)
+
+
+def _amount(n: str, mult: Optional[str]) -> float:
+    value = float(n.replace(",", ""))
+    return value * 1000 if (mult or "").lower() in ("k", "thousand") else value
+
+
+def parse_budget(text: str, *, bare: bool = False) -> Optional[float]:
+    """A spending budget in US dollars, read only next to a budget word ("budget $5", "$3 cap", "keep it under $10";
+    with `bare`, a reply that is just an amount). Commas, k and thousand are read; a number of people never is."""
+    t = fold(text or "")
+    m = _BUDGET_RE.search(t)
+    if m:
+        return _amount(m.group("n") or m.group("n2"), m.group("mult") or m.group("mult2"))
+    if bare:
+        m = _BARE_RE.match(t)
+        if m:
+            return _amount(m.group("n"), m.group("mult"))
     return None
+
+
+def _set_budget(s: Dict[str, Any], value: Optional[float]) -> None:
+    """Keep a budget inside what a plan can cap; anything else is asked about again, never clamped."""
+    if value is None:
+        return
+    if MIN_BUDGET <= value <= MAX_BUDGET:
+        s["budget"] = f"{value:g}"
+        s.pop("budget_invalid", None)
+    else:
+        s.pop("budget", None)
+        s["budget_invalid"] = f"{value:,.2f}".rstrip("0").rstrip(".")
+
+
+NOT_ANSWERS = (*V.YES, *V.APPROVE, *V.CONTINUE, *V.WHY)
 
 
 def _size(text: str) -> Optional[str]:
@@ -109,9 +148,8 @@ def absorb(state: Dict[str, Any], text: str, *, asked: Optional[List[str]] = Non
     cmp_ = _compare_from_text(text)
     if cmp_ and (not s.get("compare") or "compare" in (asked or [])):
         s["compare"] = cmp_
-    b, n = _budget(text), _size(text)
-    if b:
-        s["budget"] = b
+    _set_budget(s, parse_budget(text, bare=(asked or []) == ["budget"]))
+    n = _size(text)
     if n:
         s["size"] = n
     product = _product_from_text(text)
@@ -121,8 +159,16 @@ def absorb(state: Dict[str, Any], text: str, *, asked: Optional[List[str]] = Non
     # a plain reply to a single question fills that slot with the reply itself
     plain = re.sub(r"\s+", " ", (text or "").strip())
     if asked and plain and not V.is_phrase(plain, V.DEFAULTS):
+        yes_product = _yes_product(plain, state) if asked == ["product"] else None
+        if yes_product:
+            s["product"] = yes_product
+            return
+        if V.is_phrase(plain, NOT_ANSWERS):       # "approve", "yes", "continue" are never a product or an audience
+            return
+        if asked == ["budget"]:
+            return
         if asked == ["product"] and not product and not link:
-            s["product"] = _yes_product(plain, state) or plain[:300]
+            s["product"] = plain[:300]
         elif "audience" in asked and not (countries or who) and len(asked) == 1:
             s["who"] = plain[:300]
         elif asked == ["compare"] and not cmp_:
@@ -200,6 +246,8 @@ def open_slots(state: Dict[str, Any]) -> List[str]:
         out.append("audience")
     if not s.get("compare"):
         out.append("compare")
+    if s.get("budget_invalid"):
+        out.append("budget")
     return out
 
 
@@ -224,8 +272,17 @@ def from_form(state: Dict[str, Any], values: Dict[str, Any]) -> None:
     s = state.setdefault("slots", {})
     for key in ("product", "link", "who", "markets", "compare", "size", "budget"):
         v = values.get(f"gather.{key}")
-        if v not in (None, ""):
-            s[key] = str(v).strip()[:600]
+        if v in (None, ""):
+            continue
+        if key == "budget":
+            value = parse_budget(str(v), bare=True)
+            if value is None:
+                s["budget_invalid"] = str(v).strip()[:40]
+                s.pop("budget", None)
+            else:
+                _set_budget(s, value)
+            continue
+        s[key] = str(v).strip()[:600]
 
 
 def questions(state: Dict[str, Any], defaults: Dict[str, str]) -> Tuple[str, List[str], List[str]]:
@@ -239,6 +296,10 @@ def questions(state: Dict[str, Any], defaults: Dict[str, str]) -> Tuple[str, Lis
                     [f"Yes, {guess}", "Something else", "Fill a form"], ["product"])
         return ("What's the product? A name and one line about it, or a link.",
                 ["Fill a form", "Use defaults"], ["product"])
+    if "budget" in todo:
+        bad = slots.get("budget_invalid")
+        return (f"A budget of ${bad} is outside what one plan can cap ($0.50 to $1,000). What cap should I use?",
+                ["$5", "$10", "$50"], ["budget"])
     asks, chips, asked = [], [], []
     if "audience" in todo:
         if slots.get("markets") and not slots.get("who"):
@@ -273,9 +334,8 @@ def goal(state: Dict[str, Any]) -> Tuple[str, float, Dict[str, str]]:
     s.setdefault("budget", str(DEFAULT_BUDGET))
     s.setdefault("size", str(DEFAULT_SIZE))
     s.setdefault("compare", DEFAULT_COMPARE)
-    try:
-        budget = max(0.5, min(float(re.sub(r"[^\d.]", "", s["budget"]) or DEFAULT_BUDGET), 1000.0))
-    except ValueError:
+    budget = parse_budget(str(s["budget"]), bare=True)      # set only through _set_budget, so already in range
+    if budget is None or not MIN_BUDGET <= budget <= MAX_BUDGET:
         budget = float(DEFAULT_BUDGET)
     try:
         size = max(5, min(int(float(re.sub(r"[^\d.]", "", s["size"]) or DEFAULT_SIZE)), 500))

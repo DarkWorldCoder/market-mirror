@@ -30,7 +30,7 @@ KEEP_VERBATIM = 12            # messages kept word for word; older turns are sum
 MAX_STATE_CHARS = 16000
 
 EMPTY: Dict[str, Any] = {"run": None, "runs_shown": [], "person": None, "segment": None, "country": None,
-                         "objection": None, "last_request": None, "last_answer": None, "last_route": None,
+                         "objection": None, "options_src": "model", "last_request": None, "last_answer": None, "last_route": None,
                          "last_tools": [], "options": [], "pending": None, "plan": None, "gather": None,
                          "digest": [], "turns": 0}
 
@@ -69,6 +69,8 @@ def clean(raw: Any) -> Dict[str, Any]:
         if isinstance(raw.get("last_tools"), list) else []
     out["options"] = [o for o in (_s(x, 300) for x in (raw.get("options") or [])[:8]) if o] \
         if isinstance(raw.get("options"), list) else []
+    # who wrote the options: only "server" chips run on a typed yes; anything else (or unknown) asks first
+    out["options_src"] = raw.get("options_src") if raw.get("options_src") in ("server", "model", "run") else "model"
     pend = raw.get("pending")
     if isinstance(pend, dict) and _s(pend.get("id"), 40):
         out["pending"] = {"id": _s(pend.get("id"), 40), "kind": _s(pend.get("kind"), 40), "title": _s(pend.get("title"), 200),
