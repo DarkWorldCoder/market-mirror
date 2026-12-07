@@ -692,21 +692,19 @@ class Turn:
             self.emit("artifact", artifact)
 
     def _run_of(self, args: Dict[str, Any]) -> str:
-        """The saved run an ask_buyers call is about: the run named in the call, else the run made by its simulation
-        (from the run index, as person_of does), else the chat's selected run only when that run has this simulation.
-        Never just the selected run: a person card's follow-ups would then target someone in another run."""
-        if args.get("run"):
-            return os.path.basename(os.path.normpath(str(args["run"])))
-        sid = args.get("simulation_id")
+        """The saved run an ask_buyers call is about. The simulation decides (the ask itself ignores `run`): the
+        chat's selected run when that run is one this simulation made, else the newest run it made, looked up across
+        every saved run. Only when no run has this simulation does a `run` named in the call count."""
         try:
-            cards = self.ex.runs()
+            names = list(self.ex.runs_for_simulation(args.get("simulation_id")) or [])
         except Exception:  # noqa: BLE001 - no run index: the card still shows the answer, without follow-ups
-            cards = []
-        match = [c.get("name") for c in cards if sid and c.get("simulation_id") == sid and c.get("name")]
+            names = []
         selected = str(self.req.get("run") or "")
-        if selected and selected in match:
+        if selected and selected in names:
             return selected
-        return str(match[0]) if match else ""
+        if names:
+            return str(names[0])
+        return os.path.basename(os.path.normpath(str(args["run"]))) if args.get("run") else ""
 
     def _buyer_artifact(self, args: Dict[str, Any], result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The in-chat card for ask_buyers: one person's answer, or a finished focus group (read in the browser from

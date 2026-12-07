@@ -591,7 +591,34 @@ def test_person_of_skips_a_persona_with_a_bad_id(tmp_path, monkeypatch):
         {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}]}), encoding="utf-8")
     monkeypatch.setattr(runs_api, "_run_dir", lambda name: tmp_path)
     ex = Executor()
-    monkeypatch.setattr(ex, "runs", lambda: [{"name": "market3000_mixed", "simulation_id": "sim_x"}])
+    monkeypatch.setattr(ex, "runs_for_simulation", lambda sid: ["market3000_mixed"] if sid == "sim_x" else [])
     assert ex.person_of("sim_x", 368) == {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}
     assert ex.person_of("sim_x", 1) is None
     assert ex.person_of("sim_other", 368) is None
+
+
+def test_the_simulation_beats_a_run_named_in_the_ask():
+    """ask ignores `run`, so a run the model named must not override the run the simulation made."""
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "Yes."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    args = {"action": "ask", "simulation_id": "sim_old", "agent_id": 2, "message": "Hi", "run": "fitloop_v2"}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert next(d for e, d in events if e == "artifact")["run"] == "fitloop_v1"
+
+
+def test_runs_for_simulation_looks_past_the_newest_40(tmp_path, monkeypatch):
+    from app.api import runs as runs_api
+    from app.services.chat_agent.bridge import Executor
+    for i in range(45):
+        d = tmp_path / f"run_{i:02d}"
+        d.mkdir()
+        (d / "run_manifest.json").write_text(json.dumps({"simulation_id": f"sim_{i:02d}"}), encoding="utf-8")
+        os.utime(d, (1_000_000 + i, 1_000_000 + i))
+    monkeypatch.setattr(runs_api, "runs_root", lambda: tmp_path)
+    ex = Executor()
+    assert len(ex.runs()) == 40
+    assert ex.runs_for_simulation("sim_00") == ["run_00"]      # the oldest run, outside the newest 40
+    assert ex.runs_for_simulation("sim_none") == [] and ex.runs_for_simulation(None) == []

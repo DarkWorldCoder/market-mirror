@@ -72,6 +72,9 @@ class FakeExecutor(Executor):
     def product_profile(self):
         return None
 
+    def runs_for_simulation(self, simulation_id):
+        return [r["name"] for r in RUNS if r["simulation_id"] == simulation_id]
+
     def person_of(self, simulation_id, agent_id):
         people = {2: {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "India young professionals"}}
         return people.get(agent_id) if simulation_id == SIM else None
