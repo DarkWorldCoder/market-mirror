@@ -99,3 +99,13 @@ test('app links in answers: runs open in the chat at their tab, other app pages 
   assert.match(md, /if \(target\.run\) \{ if \(nav\.openRun\(target\.run, target\.tab\)\) event\.preventDefault\(\); return \}/)
   assert.match(md, /router\.push\(target\.path\)/)
 })
+
+test('API paths and pages the router does not know are left to the browser (finding C)', () => {
+  const O = 'http://127.0.0.1:3000'
+  assert.equal(appLinkTarget('/api/runs/x/files/report.md?download=1', O), null)
+  assert.equal(appLinkTarget('/api', O), null)
+  assert.deepEqual(appLinkTarget('/health', O), { path: '/health' })
+  const md = readFileSync(new URL('../../components/workspace/MarkdownText.vue', import.meta.url), 'utf8')
+  assert.match(md, /if \(target\.path && isAppPage\(target\.path\)\)/)
+  assert.match(md, /r\.matched\.length > 0 && r\.name !== 'NotFound'/)
+})

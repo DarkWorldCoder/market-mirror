@@ -18,7 +18,15 @@ function openInChat(event) {
   const target = appLinkTarget(link.getAttribute('href'), location.origin)
   if (!target) return
   if (target.run) { if (nav.openRun(target.run, target.tab)) event.preventDefault(); return }
-  if (target.path && router) { event.preventDefault(); router.push(target.path) }
+  // only a real page of the app goes through the router; anything it does not know (a download, /health) is the
+  // browser's to open
+  if (target.path && isAppPage(target.path)) { event.preventDefault(); router.push(target.path) }
+}
+function isAppPage(path) {
+  try {
+    const r = router?.resolve(path)
+    return !!r && r.matched.length > 0 && r.name !== 'NotFound'
+  } catch { return false }
 }
 </script>
 <style scoped>

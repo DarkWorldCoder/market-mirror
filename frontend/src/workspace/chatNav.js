@@ -112,8 +112,8 @@ export function runFromHref(href, origin = '') {
 
 /**
  * Where an app link in an answer points, for the chat: { run, tab } for a saved run (/workspace/runs/<name>?tab=..
- * or the chat link /?run=<name>&show=..), { path } for another page of this app (router.push keeps it a single-page
- * navigation), or null for anything else (another site, a mailto: link, a page anchor).
+ * or the chat link /?run=<name>&show=..), { path } for another same-origin path (the caller routes it only when the
+ * router knows the page), or null for anything else (another site, a mailto: link, an anchor, the /api/ endpoints).
  */
 export function appLinkTarget(href, origin = '') {
   const raw = text(href)
@@ -134,5 +134,7 @@ export function appLinkTarget(href, origin = '') {
   if ((url.pathname === '/' || url.pathname === '') && url.searchParams.get('run')) {
     return { run: url.searchParams.get('run'), tab: url.searchParams.get('show') || 'results' }
   }
+  // the API (downloads, health) is for the browser, never the router
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/')) return null
   return { path: url.pathname + url.search + url.hash }
 }

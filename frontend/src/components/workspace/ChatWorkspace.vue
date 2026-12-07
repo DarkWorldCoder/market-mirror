@@ -72,7 +72,7 @@
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
-      <p v-if="waiting.pending.value" class="direct-context direct-waiting" role="status"><LoaderCircle :size="15" aria-hidden="true" /><span>{{ waiting.pending.value.label }} opens when the current answer is done.</span><button type="button" @click="waiting.cancel()">Cancel</button></p>
+      <p v-if="waiting.pending.value.length" class="direct-context direct-waiting" role="status"><LoaderCircle :size="15" aria-hidden="true" /><span>{{ waiting.pending.value.map((p) => p.label).join(', then ') }} {{ waiting.pending.value.length === 1 ? 'opens' : 'open' }} when the current answer is done.</span><button type="button" @click="waiting.cancel()">Cancel</button></p>
       <p v-if="uploading" class="direct-context" role="status"><LoaderCircle :size="15" />Reading your files…</p>
       <p v-if="retainedContext.omitted" class="direct-context-limit">{{ retainedContext.omitted }} sources do not fit within the 24,000-character context limit.</p>
       <div v-if="selectedRunReview" class="direct-context">
@@ -269,6 +269,16 @@ function useChip(chip) {
 }
 // [chat-inline] every chip source: complete requests send at once, the rest fill the composer (chipAction.js)
 function fillComposer(a) { draft.value = a.text; composer.value?.setValue(a.text); composer.value?.place(a.select) }
+// [chat-inline] a card's draft never wipes what the user is typing: it goes after their text, with its placeholder
+// (or the cursor) selected in its new place
+function offerDraft(a) {
+  const typed = draft.value
+  if (!typed.trim() || typed.trim() === a.text.trim() || typed.trim().startsWith('/')) { fillComposer(a); return }
+  const prefix = `${typed.trimEnd()}\n\n`
+  fillComposer({ text: prefix + a.text, select: [a.select[0] + prefix.length, a.select[1] + prefix.length] })
+}
+// the run a card's draft is about; it becomes the selected run when that draft is sent
+const draftRun = ref('')
 function useSuggestion(chip) {
   if (busy.value || !chip) return
   const a = chipAction(chip)
@@ -281,35 +291,39 @@ function runCardAction({ type, run, other, title, person, prompt, panel, feature
   // from a workspace view card shown by the agent: open a full panel, use a skill, or open a run
   if (type === 'open-panel') { openPanel(panel); return true }
   if (type === 'feature' && feature) { selectFeature(feature); return true }
-  if (type === 'open-run' && run) return waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, 'results'))
+  if (type === 'open-run' && run) return waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, 'results'), `run:${run}:results`)
   if (!run) return false
   const label = shortTitle(displayTitle(title || runLabel(run)), 48)
-  if (type === 'compare') return waiting.run('The comparison', () => compareInChat(run, other))
+  if (type === 'compare') return waiting.run('The comparison', () => compareInChat(run, other), `compare:${run}:${other}`)
   // [chat-inline] the rest only fill the message box (nothing is sent), so they work while an answer is on its way;
   // sending a prompt waits for the answer like the other actions
-  if (type === 'agent-prompt' && prompt) return waiting.run('Your request', () => { selectedRun.value = run; send(prompt, { chip: { kind: 'agent' } }) })
-  selectedRun.value = run
-  // a person picked in the People tab: the draft names them; nothing is sent until the user presses send
-  if (type === 'ask' && person?.id != null) setDraft(`Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `)
-  else if (type === 'ask') setDraft(`Ask one of the simulated buyers from ${label}: `)
-  // [chat-inline] a focus group needs its topic: fill the box with the topic selected; the agent shows the cost before it runs
-  else if (type === 'focus') fillComposer(chipAction({ prompt: `Run a focus group with simulated buyers from ${label} about <your topic or questions>. Show me the cost before anything runs.`, behavior: 'fill' }))
+  if (type === 'agent-prompt' && prompt) return waiting.run('Your request', () => { selectedRun.value = run; send(prompt, { chip: { kind: 'agent' } }) }, `prompt:${run}:${prompt}`)
+  // a person picked in the People tab: the draft names them; nothing is sent until the user presses send.
+  // [chat-inline] the run applies when the message is sent (draftRun), never in the middle of a turn
+  let text = ''
+  if (type === 'ask' && person?.id != null) text = `Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `
+  else if (type === 'ask') text = `Ask one of the simulated buyers from ${label}: `
+  // a focus group needs its topic: the topic is selected; the agent shows the cost before it runs
+  else if (type === 'focus') text = `Run a focus group with simulated buyers from ${label} about <your topic or questions>. Show me the cost before anything runs.`
   // landing analysis: a new test only fills the box (testing a fix is sent above, once the chat is idle)
-  else if (type === 'draft' && prompt) setDraft(prompt)
+  else if (type === 'draft' && prompt) text = prompt
   else return false
+  draftRun.value = run
+  offerDraft(chipAction({ prompt: text, behavior: 'fill' }))
   return true
 }
 // [chat-inline] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
 // While an answer is on its way, opening a run, comparing or opening a view waits for it and then runs (idleQueue.js);
 // asking a person or a focus group only fills the box, so they work at once. Every handler says whether it acted.
-const waiting = createIdleQueue({ isBusy: () => busy.value || openingEvidence })
-watch(busy, (b) => { if (!b) nextTick(() => waiting.flush()) })
+const openingEvidence = ref(false)
+const waiting = createIdleQueue({ isBusy: () => busy.value || openingEvidence.value, scope: () => conversationId.value })
+watch(() => busy.value || openingEvidence.value, (b) => { if (!b) nextTick(() => waiting.flush()) })
 provideChatNav({
-  openRun: (run, tab) => waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, tab)),
+  openRun: (run, tab) => waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, tab), `run:${run}:${tab}`),
   askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),
   focusGroup: (run) => runCardAction({ type: 'focus', run }),
-  compare: (a, b) => waiting.run('The comparison', () => compareInChat(a, b)),
-  draft: (text) => { setDraft(text); return true },
+  compare: (a, b) => waiting.run('The comparison', () => compareInChat(a, b), `compare:${a}:${b}`),
+  draft: (text) => { offerDraft(chipAction({ prompt: text, behavior: 'fill' })); return true },
   openExperiments: () => waiting.run('All experiments', () => showView({ view: 'experiments' }, 'Show all my experiments'))
 })
 async function compareInChat(a, b) {
@@ -718,6 +732,8 @@ async function loadArtifacts() {
 }
 function openConversation() {
  if (route.query.chat && route.query.chat === conversationId.value) return
+ // [chat-inline] actions waiting for the old chat's answer never run in the chat being opened
+ waiting.cancel(); draftRun.value = ''
  ticket++; controller?.abort(); busy.value = false; error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
  selectedPage.value = null
  selectedRunReview.value = null
@@ -735,6 +751,7 @@ async function scrollBottom() { await nextTick(); if (scrollArea.value) scrollAr
 async function send(text, options = {}) {
  text = typeof text === 'string' ? text.trim() : ''
  if (!text || busy.value) return
+ if (draftRun.value) { selectedRun.value = draftRun.value; draftRun.value = '' } // [chat-inline] a card's draft is about its run
  const analyzeCommand = /^\/(?:analyze|browser|web-analysis)\s+(.+)$/s.exec(text)
  if (analyzeCommand && !options.retryId && answerMode.value !== 'note') {
   const url = webAddress(analyzeCommand[1])
@@ -949,11 +966,10 @@ async function attach(event) {
  } catch(e) { error.value = e.message }
  finally { uploading.value = false; event.target.value = '' }
 }
-let openingEvidence = false
 const evidenceViews = { results: 'Reports', reports: 'Reports', audience: 'Audience', market: 'Audience', world_map: 'Audience', feed: 'Social feed', social_feed: 'Social feed', thinking: 'Buyer responses', buyer_responses: 'Buyer responses', activity: 'Activity', people: 'People', landing: 'Landing page', brain: 'Brain response', brain_response: 'Brain response' } // [chat-inline] every tab
 async function openEvidenceInChat(name, show = 'reports') {
- if (busy.value || openingEvidence) return
- openingEvidence = true
+ if (busy.value || openingEvidence.value) return
+ openingEvidence.value = true
  try {
   const prompt = evidencePrompt(show)
   // from the home page, reopen the chat that already shows this evidence instead of starting another one
@@ -965,10 +981,10 @@ async function openEvidenceInChat(name, show = 'reports') {
    }
   }
   await send(prompt, { evidenceRun: name, evidenceView: evidenceViews[show] || evidenceViews[tabForView(show)] || 'Reports' })
- } catch (err) { error.value = err.message } finally { openingEvidence = false }
+ } catch (err) { error.value = err.message } finally { openingEvidence.value = false }
 }
 watch(() => [route.query.run, route.query.show], async ([name, show]) => {
- if (typeof name !== 'string' || !name || openingEvidence) return
+ if (typeof name !== 'string' || !name || openingEvidence.value) return
  await nextTick(); await openEvidenceInChat(name, typeof show === 'string' ? show : 'reports')
  const query = { ...route.query }; delete query.run; delete query.show
  await router.replace({path:route.path,query})
