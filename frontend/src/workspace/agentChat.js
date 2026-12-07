@@ -117,6 +117,7 @@ export function reduceAgentEvent(state, name, data = {}) {
     state.message = data.message || ''
     state.suggestions = data.suggestions || []
     state.chips = Array.isArray(data.chips) ? data.chips.slice(0, 3) : []   // [advisor] follow-up chips
+    state.used = Array.isArray(data.used) ? data.used.slice(0, 8) : [] // [routing] the "Used:" line
     if (data.status !== 'waiting') state.pending = null
   }
   return state
