@@ -115,6 +115,17 @@ test('the higher badge on would buy needs a 5-point gap and 30 answers in the sm
   assert.match(compareVerdict(run('a', 10, 40), { name: 'b', title: 'B', decision: 'go' }), /^Only a title has a buyer survey/)
 })
 
+test('verdict tells apart runs whose short titles are equal', () => {
+  const free = { name: 'fl_free', title: 'FitLoop launch: free week', decision: 'go', mk: { overall: { n: 40, convert_yes: 20 } } }
+  const paid = { name: 'fl_paid', title: 'FitLoop launch: paid trial', decision: 'iterate', mk: { overall: { n: 40, convert_yes: 10 } } }
+  const verdict = compareVerdict(free, paid)
+  assert.match(verdict, /^FitLoop launch: free week leans ahead: 20% would buy against 10%/)
+  assert.match(verdict, /FitLoop launch: free week says Go and FitLoop launch: paid trial says Iterate/)
+  assert.doesNotMatch(verdict, /^FitLoop launch leans ahead/)
+  // without equal short titles the short names stay
+  assert.match(compareVerdict(run('a', 10, 40), run('b', 20, 40)), /^b title leans ahead: 20% would buy against 10%, and both say Iterate\.$/)
+})
+
 test('compare lists every section with labelled rows', () => {
   const feed = { summary: { per_creative: { x: { expected_ctr: 2.1 }, y: { expected_ctr: 5.9 } } }, creatives: [{ id: 'x', name: 'Ad X' }, { id: 'y', name: 'Ad Y' }] }
   const pitch = { pitch_score: 39, verdict_after: { yes: 7.1 }, people_pitched: 28, hot_leads: [1, 2, 3] }
