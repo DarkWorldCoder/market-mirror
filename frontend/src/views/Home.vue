@@ -25,9 +25,9 @@
       </nav>
     </header>
     <component :is="standalone ? 'main' : 'div'" :id="standalone ? 'workspace' : undefined" class="app-main">
-      <p v-if="error" class="notice error" role="alert">
+      <p v-if="error" ref="errorNotice" class="notice error" role="alert" tabindex="-1">
         {{ error }}
-        <button class="text-button" @click="error = ''">Dismiss</button>
+        <button class="text-button" @click="dismissError">Dismiss</button>
       </p>
       <p v-if="message" class="notice" role="status">{{ message }}</p>
       <p v-if="!token" class="notice">
@@ -1086,6 +1086,23 @@ async function action(work) {
   } finally {
     busy.value = false
   }
+}
+// When an action fails, move focus to the error notice (focus() also scrolls it into view),
+// and remember the control that had focus so Dismiss can return to it.
+const errorNotice = ref(null)
+let errorReturn = null
+watch(error, (value, before) => {
+  if (!value) return
+  if (!before) errorReturn = document.activeElement
+  requestAnimationFrame(() => errorNotice.value?.focus())
+})
+function dismissError() {
+  const target = errorReturn
+  errorReturn = null
+  error.value = ''
+  requestAnimationFrame(() => {
+    if (target?.isConnected) target.focus()
+  })
 }
 function activity() {
   lastActivity = Date.now()
