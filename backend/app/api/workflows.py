@@ -118,7 +118,10 @@ def source():
             raise ValueError("Use a public HTTP(S) product page. Private addresses are not supported.")
         except Exception:
             raise ValueError("Could not read that public page. Paste the product details instead.")
-        return ok({"text": page["text"][:24000], "url": url, "method": "extracted page text; review and correct before testing"})
+        # Title, description and main heading let the chat form suggest a name and a one-line summary (still no model call).
+        return ok({"text": page["text"][:24000], "url": url, "title": page.get("title", "")[:300],
+                   "description": page.get("meta_description", "")[:600], "h1": page.get("h1", "")[:300],
+                   "method": "extracted page text; review and correct before testing"})
     upload = request.files.get("file")
     if upload is None:
         raise ValueError("Choose a PDF, Markdown or text document")
