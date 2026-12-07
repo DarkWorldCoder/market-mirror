@@ -389,3 +389,78 @@ def test_source_url_returns_title_and_description_without_model_calls(client, mo
     page = data(c.post("/api/workflows/source", json={"url": "https://fitloop.app"}))
     assert page["title"] == "Fitloop | Run your first 5k" and page["description"] == "A running app for beginners."
     assert page["h1"] == "Start running today" and page["text"] == "Fitloop helps beginners run." and not fake.calls
+
+
+def test_spend_limit_caps_both_approvals_on_the_server(client):
+    """$0.05 at $0.005 a call is 10 calls for the whole comparison, whatever call limit the page sends."""
+    c, fake, _ = client
+    record = new(c, {**INPUTS, "max_spend_usd": 0.05})
+    assert record["inputs"]["max_spend_usd"] == 0.05
+    quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
+    assert quote["spend_cap_calls"] == 10 and quote["suggested_call_limit"] == 3 and not quote["spend_limit_reached"]
+    record = approve(c, record, "prepare", limit=1000)
+    assert record["stages"]["prepare"]["call_limit"] == 10 and record["stages"]["prepare"]["calls_used"] == 1
+    quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))
+    assert quote["spend_cap_calls"] == 9 and quote["suggested_call_limit"] == 9    # 10 minus the call prepare used
+    record = approve(c, record, "test", limit=1000)
+    assert record["stages"]["test"]["call_limit"] == 9
+    assert record["stages"]["test"]["status"] == "completed" and len(fake.calls) == 9
+
+
+def test_spend_limit_used_up_refuses_a_retry(client, monkeypatch):
+    c, fake, _ = client
+    monkeypatch.setenv("MARKET_MIRROR_USD_PER_CALL", "0.025")
+    record = approve(c, new(c, {**INPUTS, "max_spend_usd": 0.05}), "prepare")      # 2 calls in all; prepare uses 1
+    record = approve(c, record, "test", limit=50)
+    assert record["stages"]["test"]["call_limit"] == 1 and record["stages"]["test"]["status"] == "failed"
+    quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))
+    assert quote["spend_limit_reached"]
+    response = c.post(f"/api/workflows/{record['id']}/approve", json={"phase": "test", "digest": quote["digest"],
+                      "call_limit": 50, "approved": True, "retry": True})
+    assert response.status_code == 409 and "spend limit" in response.get_json()["error"]
+    assert len(fake.calls) == 2
+
+
+@pytest.mark.parametrize("cap", [0.01, 51, "5", True])
+def test_spend_limit_is_checked(client, cap):
+    c, _, _ = client
+    assert c.post("/api/workflows", json={"inputs": {**INPUTS, "max_spend_usd": cap}}).status_code == 400
+
+
+class OneCall:
+    def __init__(self, answer):
+        self.calls, self.answer = [], answer
+
+    def chat_json(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        return self.answer
+
+
+def test_extract_makes_one_tool_free_call_with_the_chosen_model(client, monkeypatch):
+    c, fake, _ = client
+    from app.services import workspace_chat
+    model = OneCall({"name": "Fitloop", "audience": "Beginner runners", "ideas": ["a", "b", "c", "d", "e"], "people": 30,
+                     "action": "browse_page", "country": 7, "details": "  Price ₹299  "})
+    chosen = []
+    monkeypatch.setattr(workspace_chat, "_model", lambda model_id=None: chosen.append(model_id) or model)
+    out = data(c.post("/api/workflows/extract", json={"text": "fitloop, for beginner runners", "model": "m_" + "a" * 24}))
+    assert out == {"fields": {"name": "Fitloop", "audience": "Beginner runners", "details": "Price ₹299",
+                              "ideas": ["a", "b", "c", "d"], "people": 30}, "model_calls": 1}
+    assert chosen == ["m_" + "a" * 24] and len(model.calls) == 1 and not fake.calls
+    messages, kwargs = model.calls[0]
+    assert kwargs["max_attempts"] == 1 and [m["role"] for m in messages] == ["system", "user"]
+    assert "tools" not in kwargs and "browse_page" not in messages[0]["content"]
+
+
+def test_extract_checks_input_and_passes_model_errors(client, monkeypatch):
+    c, _, _ = client
+    from app.services import workspace_chat
+    assert c.post("/api/workflows/extract", json={"text": " "}).status_code == 400
+    assert c.post("/api/workflows/extract", json={"text": "x" * 2001}).status_code == 400
+    assert c.post("/api/workflows/extract", json={"text": "hi", "model": "gpt-4"}).status_code == 400
+
+    def refuse(model_id=None):
+        raise workspace_chat.ChatError("Connect a model in Model settings, then send your message again.", 409)
+    monkeypatch.setattr(workspace_chat, "_model", refuse)
+    response = c.post("/api/workflows/extract", json={"text": "runners"})
+    assert response.status_code == 409 and "Connect a model" in response.get_json()["error"]

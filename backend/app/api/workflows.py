@@ -105,6 +105,17 @@ def evidence(wid):
                              "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'"})
 
 
+@workflows_bp.post("/api/workflows/extract")
+def extract():
+    """Exactly one model call with no tools, on the person's request: place a note the browser could not place."""
+    from ..services import workspace_chat
+    value = body()
+    try:
+        return ok(service.extract(value.get("text"), value.get("model")))
+    except workspace_chat.ChatError as error:
+        return jsonify(success=False, error=str(error)), error.status
+
+
 @workflows_bp.post("/api/workflows/source")
 def source():
     """Extract source text only: no model call, inferred facts or paid operation."""

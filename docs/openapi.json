@@ -2944,7 +2944,7 @@
         ]
       },
       "post": {
-        "summary": "Save a draft or a new comparison revision; no model calls",
+        "summary": "Save a draft or a new comparison revision; no model calls. Two to four variants; max_spend_usd (0.05-50, optional) caps the model calls of both approvals together at the rough per-call price",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2993,7 +2993,8 @@
                     {
                       "text": "B"
                     }
-                  ]
+                  ],
+                  "max_spend_usd": 5
                 },
                 "parent_id": null
               }
@@ -3120,7 +3121,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{digest, provider, estimated_calls, calls_used, suggested_call_limit, cost_usd:null}",
+            "description": "{digest, provider, estimated_calls, calls_used, suggested_call_limit, later_calls, usd_per_call, rough_usd, rough_usd_total, rough_usd_high, max_spend_usd, spend_cap_calls, spend_limit_reached, cost_usd:null}",
             "content": {
               "application/json": {
                 "schema": {
@@ -3383,6 +3384,57 @@
             }
           }
         ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workflows/extract": {
+      "post": {
+        "summary": "Exactly one model call with no tools, only when the person asks: place a note the chat form could not read locally into form fields",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "{fields: {name?, product?, audience?, country?, city?, language?, ideas?, people?, details?}, model_calls: 1}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "text": "the mascot is a purple fox and onboarding takes ages",
+                "model": "server catalog ID"
+              }
+            }
+          }
+        },
         "security": [
           {
             "LocalSetupToken": []

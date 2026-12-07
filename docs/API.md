@@ -547,7 +547,7 @@ Returns: workflow summaries
 
 ### `POST /api/workflows`
 
-Save a draft or a new comparison revision; no model calls.
+Save a draft or a new comparison revision; no model calls. Two to four variants; max_spend_usd (0.05-50, optional) caps the model calls of both approvals together at the rough per-call price.
 
 Request body:
 
@@ -566,7 +566,8 @@ Request body:
       {
         "text": "B"
       }
-    ]
+    ],
+    "max_spend_usd": 5
   },
   "parent_id": null
 }
@@ -606,7 +607,7 @@ Request body:
 }
 ```
 
-Returns: {digest, provider, estimated_calls, calls_used, suggested_call_limit, cost_usd:null}
+Returns: {digest, provider, estimated_calls, calls_used, suggested_call_limit, later_calls, usd_per_call, rough_usd, rough_usd_total, rough_usd_high, max_spend_usd, spend_cap_calls, spend_limit_reached, cost_usd:null}
 
 ### `POST /api/workflows/{wid}/approve`
 
@@ -651,6 +652,21 @@ Returns: {saved}
 Escaped offline HTML evidence, no provider credentials.
 
 Returns: HTML evidence document
+
+### `POST /api/workflows/extract`
+
+Exactly one model call with no tools, only when the person asks: place a note the chat form could not read locally into form fields.
+
+Request body:
+
+```json
+{
+  "text": "the mascot is a purple fox and onboarding takes ages",
+  "model": "server catalog ID"
+}
+```
+
+Returns: {fields: {name?, product?, audience?, country?, city?, language?, ideas?, people?, details?}, model_calls: 1}
 
 ### `POST /api/workflows/source`
 
