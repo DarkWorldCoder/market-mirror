@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import textutil as tu
 from .query import chart_for, normalize, run_spec
@@ -56,22 +56,63 @@ def _verdicts(ix: RunIndex, by: Optional[str] = None, top: int = 8) -> Dict[str,
         for v in ("yes", "maybe", "no"):
             e.setdefault(v, {"pct": 0.0, "low": None, "high": None})
         out.append(e)
-    return {"by": by, "rows": out, "chart": r["chart"]}
+    overall = _verdicts(ix)
+    return {"by": by, "rows": out, "chart": r["chart"],
+            "shrink": shrink(out, overall["yes"]["pct"] if overall["n"] else None, by)}
+
+
+SEGMENT_SHRINK = 0.4          # claude_cli/marketing.py SEGMENT_SHRINK_PRIOR: simulated gaps run 2-4x larger than real
+CLOSE_CALL_POINTS = 3.0       # marketing.SEGMENT_CLOSE_CALL
+
+
+def shrink(rows: List[Dict[str, Any]], overall: Optional[float], by: str = "segment") -> Optional[Dict[str, Any]]:
+    """The dashboard's segment shrink (claude_cli/marketing.segment_shrink) on the yes shares: each group's yes is
+    pulled toward the overall yes by SEGMENT_SHRINK (in place: yes_shrunk), with the close-call note when the shrunk
+    lead is under 3 points or a top group has fewer than 10 people. Used for segments and countries alike."""
+    mk = _cli("marketing")
+    base = [{"key": r["key"], "n": r["n"], "convert_yes": r["yes"]["pct"]} for r in rows]
+    try:
+        res = mk.segment_shrink(base, overall, SEGMENT_SHRINK) if mk else None
+    except Exception:  # noqa: BLE001 - fall back to the same rule written out here
+        res = None
+    if res is None and overall is not None and len(base) >= 2:
+        for b in base:
+            b["convert_yes_shrunk"] = round(overall + SEGMENT_SHRINK * (b["convert_yes"] - overall), 1)
+        top = sorted(base, key=lambda b: -b["convert_yes"])
+        raw = round(top[0]["convert_yes"] - top[1]["convert_yes"], 1)
+        thin = [b["key"] for b in top[:2] if b["n"] < 10]
+        res = {"factor": SEGMENT_SHRINK, "leader": top[0]["key"], "runner_up": top[1]["key"], "raw_gap": raw,
+               "shrunk_gap": round(SEGMENT_SHRINK * raw, 1), "close_call": round(SEGMENT_SHRINK * raw, 1) < CLOSE_CALL_POINTS or bool(thin),
+               "thin_segments": thin, "note": ""}
+    if res is None:
+        return None
+    shrunk = {b["key"]: b.get("convert_yes_shrunk") for b in base}
+    for r in rows:
+        r["yes_shrunk"] = shrunk.get(r["key"])
+    word = "country" if by == "country" else "segment"
+    res["note"] = (res.get("note") or "").replace("choice of segment", f"choice of {word}")
+    return res
 
 
 def _objections(ix: RunIndex, n: int, top: int = 6) -> List[Dict[str, Any]]:
-    rows = ix.rows("SELECT type, COUNT(DISTINCT COALESCE(agent_id, rowid)) AS people, COUNT(*) AS mentions, "
-                   "GROUP_CONCAT(DISTINCT source) AS sources FROM objections GROUP BY type ORDER BY people DESC LIMIT ?", (top,))
-    base = n or ix.one("SELECT COUNT(DISTINCT agent_id) AS n FROM objections")["n"] or 0
+    """Objections by type. `share` is the survey's own: people whose survey objection is this type, over the survey's
+    answers n (with a Wilson interval). The pitch and the landing page are counted apart (`pitch`, `landing`: people),
+    never folded into that share; `people` is everyone who raised it anywhere."""
+    rows = ix.rows("SELECT type, COUNT(DISTINCT CASE WHEN source = 'survey' THEN agent_id END) AS survey, "
+                   "COUNT(DISTINCT CASE WHEN source = 'pitch' THEN agent_id END) AS pitch, "
+                   "COUNT(DISTINCT CASE WHEN source = 'landing' THEN agent_id END) AS landing, "
+                   "COUNT(DISTINCT COALESCE(agent_id, -rowid)) AS people, COUNT(*) AS mentions "
+                   "FROM objections GROUP BY type ORDER BY survey DESC, people DESC LIMIT ?", (top,))
     out = []
     for r in rows:
         quotes = ix.rows("SELECT text, segment, country FROM objections WHERE type = ? AND text IS NOT NULL AND length(text) > 20 "
                          "GROUP BY agent_id ORDER BY CASE source WHEN 'survey' THEN 0 WHEN 'pitch' THEN 1 ELSE 2 END, "
                          "length(text) LIMIT 3", (r["type"],))
-        lo, hi = tu.wilson(min(r["people"], base), base) if base else (None, None)
-        out.append({"type": r["type"], "label": tu.label(r["type"]), "people": r["people"], "mentions": r["mentions"],
-                    "share": tu.pct(min(r["people"], base), base) if base else None, "low": lo, "high": hi,
-                    "sources": (r["sources"] or "").split(","),
+        lo, hi = tu.wilson(r["survey"], n) if n else (None, None)
+        out.append({"type": r["type"], "label": tu.label(r["type"]), "survey": r["survey"], "pitch": r["pitch"],
+                    "landing": r["landing"], "people": r["people"], "mentions": r["mentions"],
+                    "share": tu.pct(r["survey"], n) if n else None, "low": lo, "high": hi,
+                    "share_basis": "survey answers" if n else None,
                     "quotes": [{"text": tu.short(q["text"], 220), "segment": q["segment"], "country": q["country"]} for q in quotes]})
     return out
 
@@ -226,9 +267,10 @@ def _status_line(meta: Dict[str, Any]) -> Dict[str, Any]:
             "error": st.get("error"), "started_at": st.get("started_at"), "finished_at": st.get("finished_at")}
 
 
-def related_runs(run_dir: Path, meta: Dict[str, Any]) -> List[Dict[str, Any]]:
+def related_runs(run_dir: Path, meta: Dict[str, Any], allowed: Optional[Callable[[str], bool]] = None) -> List[Dict[str, Any]]:
     """Other saved runs of the same brief (same title, or the folder this run's manifest says it wrote to) that have
-    results. Reads only their manifests and summaries."""
+    results. Reads only their manifests and summaries. `allowed` (auth.run_allowed in the app) hides runs outside the
+    caller's workspace; it is applied before a sibling's files are even opened."""
     root = run_dir.parent
     title = str(meta.get("title") or "").strip().lower()
     out_dir = os.path.basename(str((meta.get("manifest") or {}).get("out_dir") or "").rstrip("/"))
@@ -238,6 +280,8 @@ def related_runs(run_dir: Path, meta: Dict[str, Any]) -> List[Dict[str, Any]]:
     except OSError:
         return []
     for d in siblings:
+        if allowed is not None and not allowed(d.name):
+            continue
         if not ((d / "summary.json").is_file() or (d / "survey.json").is_file()):
             continue
         same = d.name == out_dir
@@ -291,6 +335,8 @@ def summarize(ix: RunIndex) -> Dict[str, Any]:
             v = _verdicts(ix, by)
             if len(v["rows"]) > 1:
                 out["verdicts"][f"by_{by}"] = v["rows"]
+                if v.get("shrink"):
+                    out.setdefault("shrink", {})[by] = v["shrink"]
                 if v["chart"]:
                     charts.append({**v["chart"], "title": f"Verdict by {by}", "id": f"verdict_{by}"})
         out["positives"] = _reasons(ix, True)
@@ -301,12 +347,13 @@ def summarize(ix: RunIndex) -> Dict[str, Any]:
             missing.append("The survey was saved part-way (survey_partial.json); these are the answers that came in.")
     elif not dec.get("missing"):
         missing.append("No buyer survey answers were saved.")
-    objections = _objections(ix, n or counts.get("personas") or 0)
+    objections = _objections(ix, n)
     if objections:
         out["objections"] = objections
-        charts.append({"type": "bar", "title": "Top objections", "x": [o["label"] for o in objections], "x_label": "Objection",
+        title = "Main objection in the survey (share of answers)" if n else "Objections raised (people)"
+        charts.append({"type": "bar", "title": title, "x": [o["label"] for o in objections], "x_label": "Objection",
                        "unit": "%" if n else "", "id": "objections",
-                       "series": [{"name": "People", "data": [o["share"] if n else o["people"] for o in objections]}],
+                       "series": [{"name": "Survey answers" if n else "People", "data": [o["share"] if n else o["people"] for o in objections]}],
                        **({"margins": [[o["low"], o["high"]] for o in objections]} if n else {})})
     minds = _minds(ix, meta)
     if minds:
@@ -343,10 +390,6 @@ def summarize(ix: RunIndex) -> Dict[str, Any]:
         missing.append("Some saved files could not be read: " + ", ".join(f"{p['file']} ({p['note'] or p['status']})" for p in problems) + ".")
     if status["note"]:
         missing.insert(0, status["note"])
-    if status["stage"] in ("seed_only", "people_only"):
-        rel = related_runs(ix.run_dir, meta)
-        if rel:
-            out["related_runs"] = rel
     out["missing"] = missing
     out["charts"] = charts
     out["models"] = meta.get("models")
@@ -360,21 +403,34 @@ _CACHE_LOCK = threading.Lock()
 CACHE_S = 60.0
 
 
-def results_summary(run_dir: Path, *, max_stale_s: float = 0.0) -> Dict[str, Any]:
-    """The summary, cached in this process per index fingerprint for a minute (related runs can change meanwhile)."""
+def with_related(ix: RunIndex, out: Dict[str, Any], allowed: Optional[Callable[[str], bool]] = None) -> Dict[str, Any]:
+    """Add the sibling runs of a run that got no answers, for this caller only (never cached across callers)."""
+    out = dict(out)
+    out.pop("related_runs", None)
+    if (out.get("status") or {}).get("stage") in ("seed_only", "people_only"):
+        rel = related_runs(ix.run_dir, ix.meta(), allowed)
+        if rel:
+            out["related_runs"] = rel
+    return out
+
+
+def results_summary(run_dir: Path, *, max_stale_s: Optional[float] = None,
+                    allowed: Optional[Callable[[str], bool]] = None) -> Dict[str, Any]:
+    """The summary, cached in this process per index fingerprint for a minute. The cached part holds only this run's
+    own data; related runs are looked up per call with the caller's `allowed` (auth.run_allowed)."""
     ix = open_index(run_dir, max_stale_s=max_stale_s)
     fp = str(ix.meta().get("fingerprint"))
     key = str(ix.path)
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
     if hit and hit[0] == fp and time.time() - hit[1] < CACHE_S:
-        return {**hit[2], "built": ix.built, "build_ms": ix.build_ms, "cached": True}
+        return with_related(ix, {**hit[2], "built": ix.built, "build_ms": ix.build_ms, "cached": True}, allowed)
     out = summarize(ix)
     with _CACHE_LOCK:
         if len(_CACHE) > 64:
             _CACHE.clear()
         _CACHE[key] = (fp, time.time(), out)
-    return out
+    return with_related(ix, out, allowed)
 
 
 def compare(run_a: Path, run_b: Path) -> Dict[str, Any]:

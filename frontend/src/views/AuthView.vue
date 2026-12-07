@@ -214,9 +214,9 @@ async function submit() {
 .mm-auth [data-slot='input'][aria-invalid='true']{border-color:var(--no)}
 .mm-auth [data-slot='input']:focus-visible{border-color:var(--ring)}
 .mm-auth [data-slot='button']{height:40px}
-.mm-auth-alert{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--no) 40%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--no) 8%,var(--panel));color:var(--text);font-size:var(--text-label);line-height:1.5}
+.mm-auth-alert{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border:1px solid color-mix(in srgb,var(--no) 40%,var(--line));border-radius:8px;background:color-mix(in srgb,var(--no) 8%,var(--panel));color:var(--text);font-size:13px;line-height:1.5}
 .mm-auth-alert svg{margin-top:2px;color:var(--no)}
-.mm-auth-field-error{color:var(--no);font-size:var(--text-caption);line-height:1.5}
+.mm-auth-field-error{color:var(--no);font-size:12px;line-height:1.5}
 .mm-auth-link{display:inline;min-height:24px;padding:0;text-decoration:underline;text-underline-offset:4px;color:var(--text)}
 .mm-auth-link:hover{color:var(--accent)}
 .mm-auth a:focus-visible,.mm-auth-link:focus-visible{outline:2px solid var(--ring);outline-offset:2px;border-radius:4px}

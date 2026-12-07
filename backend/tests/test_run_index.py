@@ -1,4 +1,5 @@
 """The run index: build, freshness, queries, safety, full-text search, the graph, results and the free intents."""
+import importlib
 import json
 import sqlite3
 import threading
@@ -14,6 +15,7 @@ from run_index_fixtures import touch, write_full, write_no_survey, write_seed_on
 @pytest.fixture(autouse=True)
 def index_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("MM_RUN_INDEX_DIR", str(tmp_path / "index"))
+    monkeypatch.setenv("MM_RUN_INDEX_STALE_S", "0")
     RI.results._CACHE.clear()
 
 
@@ -68,11 +70,101 @@ def test_changed_file_rebuilds(full):
     assert again.built and again.meta()["counts"]["survey"] == 10
 
 
-def test_stale_index_is_served_inside_the_window(full):
+def test_stale_index_is_served_inside_the_window(full, monkeypatch):
     RI.open_index(full)
-    touch(full / "progress.log", "round 2")
+    touch(full / "timeline.json", "[]")
     assert not RI.open_index(full, max_stale_s=60).built
+    monkeypatch.setenv("MM_RUN_INDEX_STALE_S", "60")           # every reader shares the default window
+    stale = RI.open_index(full)
+    assert stale.stale and not stale.built
+    monkeypatch.setenv("MM_RUN_INDEX_STALE_S", "0")
     assert RI.open_index(full).built
+
+
+def test_progress_log_is_not_in_the_fingerprint(full):
+    from app.services.run_index import store
+    before = store.fingerprint(full)
+    touch(full / "progress.log", "[12:00] round 3 of 4")
+    assert store.fingerprint(full) == before
+    RI.open_index(full)
+    assert not RI.open_index(full).built
+
+
+def test_index_files_are_private_and_orphans_are_pruned(tmp_path):
+    import os
+    import shutil
+    from app.services.run_index import store
+    run = write_full(tmp_path / "runs" / "gone")
+    ix = RI.open_index(run)
+    assert oct(os.stat(ix.path).st_mode & 0o777) == "0o600"
+    assert oct(os.stat(ix.path.parent).st_mode & 0o777) == "0o700"
+    sidecar = ix.path.with_name(ix.path.name + ".json")
+    assert sidecar.is_file() and oct(os.stat(sidecar).st_mode & 0o777) == "0o600"
+    keep = write_full(tmp_path / "runs" / "kept", n=5)
+    kept = RI.open_index(keep)
+    shutil.rmtree(run)
+    assert store.prune() == [str(run.resolve())]
+    assert not ix.path.exists() and not sidecar.exists() and kept.path.exists()
+
+
+def test_a_failed_build_is_remembered_until_the_files_change(full, monkeypatch):
+    from app.services.run_index import build, store
+    calls = []
+    real = build.build_index
+
+    def broken(run_dir, dest, fp):
+        calls.append(fp)
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(build, "build_index", broken)
+    with pytest.raises(store.IndexBuildFailed):
+        RI.open_index(full)
+    with pytest.raises(store.IndexBuildFailed, match="disk on fire"):
+        RI.open_index(full)
+    assert len(calls) == 1                                  # not rebuilt on every request
+    monkeypatch.setattr(build, "build_index", real)
+    touch(full / "timeline.json", "[]")
+    assert RI.open_index(full).built                        # changed files retry
+
+
+def test_a_slow_build_answers_busy_then_finishes(full, monkeypatch):
+    import threading
+    from app.services.run_index import build, store
+    gate = threading.Event()
+    real = build.build_index
+
+    def slow(run_dir, dest, fp):
+        gate.wait(10)
+        return real(run_dir, dest, fp)
+    monkeypatch.setattr(build, "build_index", slow)
+    with pytest.raises(store.IndexBusy):
+        RI.open_index(full, timeout_s=0.2)
+    gate.set()
+    ix = RI.open_index(full, timeout_s=20)
+    assert ix.meta()["counts"]["survey"] == 40
+
+
+def test_malformed_values_never_reach_sqlite_as_objects(full):
+    pitch = json.loads((full / "pitch.json").read_text())
+    pitch["people"][0]["name"] = {"first": "Ann"}
+    pitch["people"][1]["agent_id"] = [3]
+    touch(full / "pitch.json", json.dumps(pitch))
+    feed = json.loads((full / "feed_test.json").read_text())
+    feed["sessions"][0]["name"] = ["x"]
+    feed["sessions"][0]["segment"] = {"a": 1}
+    touch(full / "feed_test.json", json.dumps(feed))
+    focus = json.loads((full / "focus_group.json").read_text())
+    focus["participants"][0]["id"] = {"p": 1}
+    touch(full / "focus_group.json", json.dumps(focus))
+    ix = RI.open_index(full)
+    assert ix.meta()["counts"]["pitch_turns"] >= 78 and ix.meta()["counts"]["feed_sessions"] == 40
+
+
+def test_oversized_files_are_skipped(full, monkeypatch):
+    from app.services.run_index import build
+    monkeypatch.setattr(build, "MAX_JSON", 1000)
+    ix = RI.open_index(full)
+    status = {r["file"]: r["status"] for r in ix.rows("SELECT file, status FROM sources")}
+    assert status["survey.json"] == "too_large" and status["config.json"] == "too_large"
 
 
 def test_concurrent_readers_and_one_build(full):
@@ -344,3 +436,96 @@ def test_keyword_contrast_survives_one_word_groups():
 def test_tiny_survey_summary_does_not_fail(tmp_path):
     run = write_full(tmp_path / "runs" / "same", n=3, summary=False, market_report=False)
     assert RI.results_summary(run)["verdicts"]["overall"]["n"] == 3
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------
+
+def test_related_runs_respect_the_callers_workspace_and_are_not_cached_across_callers(tmp_path):
+    write_full(tmp_path / "runs" / "full")
+    seed = write_seed_only(tmp_path / "runs" / "seed")
+    assert RI.results_summary(seed)["related_runs"][0]["name"] == "full"           # local: every run
+    hidden = RI.results_summary(seed, allowed=lambda name: name == "seed")         # another workspace's run is hidden
+    assert "related_runs" not in hidden
+    assert RI.results_summary(seed)["related_runs"][0]["name"] == "full"
+
+
+def test_segment_and_country_shares_are_shrunk_with_a_close_call_note(full):
+    res = RI.results_summary(full)
+    rows = res["verdicts"]["by_segment"]
+    overall = res["verdicts"]["overall"]["yes"]["pct"]
+    for r in rows:
+        assert r["yes_shrunk"] == pytest.approx(overall + 0.4 * (r["yes"]["pct"] - overall), abs=0.11)
+    assert {"segment", "country"} <= set(res["shrink"])
+    assert res["shrink"]["segment"]["factor"] == 0.4 and "close_call" in res["shrink"]["segment"]
+    msg = RI.answer(full, "verdict by segment")["message"]
+    assert "once simulated gaps are shrunk" in msg and "maybe" in msg and msg.count("–") >= 6
+
+
+def test_every_composed_share_carries_a_margin(full):
+    for text in ("who said no and why", "what were the top objections", "objections by country", "show the results"):
+        msg = RI.answer(full, text)["message"]
+        shares = [line for line in msg.splitlines() if "%" in line]
+        assert shares and all("–" in line for line in shares), (text, msg)
+
+
+def test_objection_share_is_the_surveys_own(full):
+    res = RI.results_summary(full)
+    n = res["verdicts"]["overall"]["n"]
+    ix = RI.open_index(full)
+    for o in res["objections"]:
+        survey = ix.one("SELECT COUNT(DISTINCT agent_id) AS k FROM objections WHERE source = 'survey' AND type = ?", (o["type"],))["k"]
+        assert o["survey"] == survey and o["share"] == round(100 * survey / n, 1)
+    price = next(o for o in res["objections"] if o["type"] == "price")
+    assert price["pitch"] == 40 and price["landing"] > 0 and price["share"] < 100   # counted apart, never in the share
+
+
+def test_influencers_rank_is_exact_with_no_walk_cap(full, monkeypatch):
+    G = importlib.import_module("app.services.run_index.graph")
+    before = RI.graph(full, pattern="influencers", verdict="no")
+    monkeypatch.setattr(G, "WALK_CAP", 3)
+    after = RI.graph(full, pattern="influencers", verdict="no")
+    assert after["influencers"] == before["influencers"]
+    wide = RI.graph(full, "segment:Kenya parents", "any", 3, direction="both")
+    assert wide["capped"] and "lower bound" in wide["note"]
+
+
+def test_semantic_search_never_downloads_the_model(full, monkeypatch, tmp_path):
+    Q = importlib.import_module("app.services.run_index.query")
+    from app.utils import embeddings
+
+    class NotDownloaded:
+        model_name = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+        cache_dir = str(tmp_path / "empty_cache")
+        _model = None
+        _failed = False
+
+        def embed(self, *a, **k):  # pragma: no cover - must not be called
+            raise AssertionError("embed would download the model")
+    monkeypatch.setattr(embeddings, "get_default_embedder", lambda: NotDownloaded())
+    out = RI.search(full, "price", semantic=True)
+    assert out["hits"] and "not on this computer" in out["method"]
+    (tmp_path / "empty_cache" / "models--qdrant--paraphrase-multilingual-MiniLM-L12-v2-onnx").mkdir(parents=True)
+    assert Q.model_on_disk(NotDownloaded())
+
+
+@pytest.mark.parametrize("kwargs", [{"limit": "abc"}, {"limit": [1]}, {"depth": "deep"}, {"objection": ["price"]}])
+def test_bad_numbers_and_lists_are_query_errors(full, kwargs):
+    pattern = "objection_spread" if "objection" in kwargs else "influencers" if "limit" in kwargs else "neighbourhood"
+    with pytest.raises(QueryError):
+        RI.graph(full, "segment:Kenya parents", pattern=pattern, **kwargs)
+    if "limit" in kwargs:
+        with pytest.raises(QueryError):
+            RI.search(full, "price", limit=kwargs["limit"])
+
+
+def test_second_group_field_is_capped():
+    from app.services.run_index.query import SECOND_TOP, _ordered
+    rows = [{"group": ["A", f"city{i}"], "n": 100 - i} for i in range(25)]
+    out = _ordered(rows, {"group_by": ["segment", "city"], "top": 12, "metric": "count", "order": "desc"})
+    assert len({r["group"][1] for r in out}) == SECOND_TOP and out[0]["group"][1] == "city0"
+
+
+def test_path_cycle_check_uses_whole_ids(full):
+    # person:1 and person:10 share a prefix; the walk must still reach person:10 through a shared segment
+    p = RI.graph(full, "person:1", pattern="path", target="person:10", depth=3)
+    assert p["found"] and p["steps"][-1]["to"] == "person:10"

@@ -10,7 +10,7 @@
         </div>
         <span v-if="stats.decision" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Verdict: </span><VerdictBadge :decision="stats.decision" :label="stats.decisionLabel" size="sm" /></span>
         <!-- [run-index] a verdict derived from the run's index when the run saved none; "No verdict yet" only when nothing can be derived -->
-        <span v-else-if="indexVerdict" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Derived verdict: </span><VerdictBadge :decision="indexVerdict" :label="`${decisionText(indexVerdict)} (derived)`" size="sm" /></span>
+        <span v-else-if="indexVerdict" class="rcc-verdict rcc-verdict-badge"><span class="sr-only">Derived verdict: </span><VerdictBadge :decision="indexVerdict" :label="`Derived: ${decisionText(indexVerdict)}`" size="sm" /></span>
         <span v-else class="dw-decision rcc-verdict">No verdict yet</span>
       </header>
       <p v-if="stats.summary" class="rcc-summary">{{ stats.summary }}</p>
@@ -31,7 +31,6 @@
             <p v-else-if="results.error" class="rcc-error" role="alert">{{ results.error }} <button type="button" class="rcc-link" @click="loadResults">Try again</button></p>
             <ReadableReport v-else-if="results.report" :report="results.report" />
             <ResultsSummary v-else :name="name" :theme="theme" @loaded="(d) => { indexVerdict = d?.decision?.decision || '' }" /><!-- [run-index] results from the run index -->
-
             <div v-if="detail.files?.length" class="rcc-more">
               <button type="button" class="rcc-link" :aria-expanded="allReports" @click="allReports = !allReports">{{ allReports ? 'Hide saved reports' : `Browse all ${detail.files.length} saved reports` }}</button>
             </div>

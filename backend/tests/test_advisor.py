@@ -772,3 +772,23 @@ def test_a_failed_model_import_frees_the_workspace(client, root, monkeypatch):
     assert api._EXPLAIN_BUSY == set()
     assert client.post("/api/advisor/explain", json=body, headers=H).status_code == 502   # not 429 busy
     api._EXPLAIN_CALLS.clear()
+
+
+
+@pytest.mark.parametrize("error,state", [("IndexBusy", "busy"), ("IndexBuildFailed", "failed")])
+def test_a_busy_or_broken_index_falls_back_to_the_saved_files(root, monkeypatch, error, state):
+    """The run index raising IndexBusy or IndexBuildFailed never loses the advice: the files alone give it."""
+    from app.services import run_index as ri
+    exc = getattr(ri, error)
+
+    class Busy:
+        IndexBusy, IndexBuildFailed = ri.IndexBusy, ri.IndexBuildFailed
+
+        @staticmethod
+        def results_summary(path):
+            raise exc("not now")
+    monkeypatch.setattr(A, "_run_index", lambda: Busy)
+    path = os.path.join(root, "people_only")
+    _write(path, "run_manifest.json", {"title": "People", "simulation_id": "sim_p"})
+    adv = A.advise(root, "people_only")
+    assert adv["run_index"] == state and adv["best_next"]["id"] == "first_survey"

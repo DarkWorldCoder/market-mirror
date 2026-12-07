@@ -31,9 +31,21 @@ EDGE_TYPES = ("belongs_to", "lives_in", "follows", "posted", "replied_to", "like
 NODE_TYPES = ("person", "segment", "community", "country", "post", "comment", "objection", "message", "creative",
               "report", "entity")
 PATTERNS = ("neighbourhood", "influencers", "objection_spread", "brand_replies", "path")
-INFLUENCE = ("liked", "disliked", "posted", "replied_to", "reposted", "quoted", "follows")
 MAX_DEPTH, MAX_ROWS, WALK_CAP = 3, 200, 60000
 NODE_ID = re.compile(r"^[a-z_]+:.{1,200}$", re.S)
+
+
+def whole(value: Any, field: str, default: int, lo: int, hi: int) -> int:
+    """A bounded whole number from a caller's value, or QueryError (never a 500 for "abc" or a list)."""
+    if value in (None, ""):
+        return default
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        raise QueryError(f"{field} must be a whole number.")
+    try:
+        n = int(value)
+    except ValueError:
+        raise QueryError(f"{field} must be a whole number.") from None
+    return max(lo, min(n, hi))
 
 
 def _props(raw: Optional[str]) -> Dict[str, Any]:
@@ -77,8 +89,8 @@ def neighbourhood(c, start: Any, relation: str = "any", depth: int = 2, directio
         raise QueryError(f"relation is any or one of: {', '.join(EDGE_TYPES)}.")
     if direction not in ("out", "in", "both"):
         raise QueryError("direction is out, in or both.")
-    depth = max(1, min(int(depth or 1), MAX_DEPTH))
-    limit = max(1, min(int(limit or 40), MAX_ROWS))
+    depth = whole(depth, "depth", 1, 1, MAX_DEPTH)
+    limit = whole(limit, "limit", 40, 1, MAX_ROWS)
     rel = "" if relation == "any" else " AND e.type = ?"
     rel_params = [] if relation == "any" else [relation]
     steps = []
@@ -94,6 +106,7 @@ def neighbourhood(c, start: Any, relation: str = "any", depth: int = 2, directio
     for _ in steps:
         params += [depth, *rel_params]
     rows = c.execute(sql, params).fetchall()
+    capped = len(ids) + sum(r["paths"] for r in rows) >= WALK_CAP
     by_type: Dict[str, int] = {}
     for r in rows:
         by_type[r["type"] or "unknown"] = by_type.get(r["type"] or "unknown", 0) + 1
@@ -106,7 +119,9 @@ def neighbourhood(c, start: Any, relation: str = "any", depth: int = 2, directio
                        "via": (r["via"] or "").split(",")[:4], **{k: v for k, v in _props(r["props"]).items() if k in
                                                                 ("segment", "country", "platform", "round", "sentiment", "kind")}}
                       for r in top],
-            "capped": len(rows) >= WALK_CAP}
+            "capped": capped,
+            **({"note": f"The walk stopped after {WALK_CAP:,} steps, so these counts are a lower bound; start from "
+                        "something narrower or use depth 1."} if capped else {})}
 
 
 def influencers(c, verdict: str = "no", depth: int = 2, limit: int = 12) -> Dict[str, Any]:
@@ -115,19 +130,24 @@ def influencers(c, verdict: str = "no", depth: int = 2, limit: int = 12) -> Dict
     reached. Influence here means exposure in the simulated feed, not proven persuasion."""
     if verdict not in ("yes", "maybe", "no"):
         raise QueryError("verdict is yes, maybe or no.")
-    depth = max(1, min(int(depth or 2), 2))
-    marks = ",".join("?" * len(INFLUENCE))
-    sql = (f"WITH RECURSIVE walk(node, depth, root) AS ("
-           f" SELECT 'person:' || agent_id, 0, 'person:' || agent_id FROM survey WHERE verdict = ? AND agent_id IS NOT NULL"
-           f" UNION SELECT e.dst, w.depth + 1, w.root FROM walk w JOIN edges e ON e.src = w.node"
-           f" WHERE w.depth < ? AND e.type IN ({marks}) AND (w.depth = 0 OR e.type = 'replied_to') LIMIT {WALK_CAP})"
-           " SELECT author, COUNT(DISTINCT root) AS reached, COUNT(*) AS touches FROM ("
-           "  SELECT a.src AS author, w.root FROM walk w JOIN edges a ON a.dst = w.node AND a.type = 'posted'"
-           "   WHERE w.depth >= 1 AND w.node NOT LIKE 'person:%'"
-           "  UNION ALL SELECT w.node AS author, w.root FROM walk w WHERE w.depth = 1 AND w.node LIKE 'person:%')"
-           " WHERE author != root GROUP BY author ORDER BY reached DESC, touches DESC LIMIT ?")
+    whole(depth, "depth", 2, 1, 2)            # kept for the API; the paths below are always one or two hops
+    limit = whole(limit, "limit", 12, 1, 50)
+    # one hop (liked, disliked, reposted, quoted, followed) and the two-hop reply (posted a comment -> replied_to a
+    # post), joined and grouped exactly: no walk, so no row cap can cut the ranking short
+    sql = ("WITH voters AS (SELECT DISTINCT 'person:' || agent_id AS v FROM survey WHERE verdict = ? AND agent_id IS NOT NULL),"
+           " touch AS ("
+           "  SELECT e.src AS v, e.dst AS node FROM edges e JOIN voters ON voters.v = e.src"
+           "   WHERE e.type IN ('liked', 'disliked', 'reposted', 'quoted', 'follows')"
+           "  UNION ALL SELECT e.src, r.dst FROM edges e JOIN voters ON voters.v = e.src"
+           "   JOIN edges r ON r.src = e.dst AND r.type = 'replied_to' WHERE e.type = 'posted' AND e.dst LIKE 'comment:%'),"
+           " authors AS ("
+           "  SELECT a.src AS author, t.v FROM touch t JOIN edges a ON a.dst = t.node AND a.type = 'posted'"
+           "   WHERE t.node NOT LIKE 'person:%'"
+           "  UNION ALL SELECT t.node, t.v FROM touch t WHERE t.node LIKE 'person:%')"
+           " SELECT author, COUNT(DISTINCT v) AS reached, COUNT(*) AS touches FROM authors WHERE author != v"
+           " GROUP BY author ORDER BY reached DESC, touches DESC LIMIT ?")
     voters = c.execute("SELECT COUNT(*) FROM survey WHERE verdict = ?", (verdict,)).fetchone()[0]
-    rows = c.execute(sql, (verdict, depth, *INFLUENCE, max(1, min(int(limit or 12), 50)))).fetchall()
+    rows = c.execute(sql, (verdict, limit)).fetchall()
     out = []
     for r in rows:
         aid = int(r["author"].split(":", 1)[1]) if r["author"].startswith("person:") else None
@@ -156,6 +176,8 @@ def influencers(c, verdict: str = "no", depth: int = 2, limit: int = 12) -> Dict
 def objection_spread(c, objection: str = "price") -> Dict[str, Any]:
     """Which communities carried an objection: members who raised it (survey, pitch, landing), posts and comments by
     members that mention it, and the likes and reposts those got."""
+    if not isinstance(objection, str) or len(objection) > 80:
+        raise QueryError(f"objection is one of: {', '.join(tu.OBJECTION_LABELS)}.")
     kind = objection if objection in tu.OBJECTION_LABELS else tu.objection_type(None, objection)
     if not kind:
         raise QueryError(f"objection is one of: {', '.join(tu.OBJECTION_LABELS)}.")
@@ -227,16 +249,17 @@ def path(c, start: Any, target: Any, depth: int = 4) -> Dict[str, Any]:
     a, b = resolve(c, start), resolve(c, target)
     if not a or not b:
         return {"pattern": "path", "found": False, "note": "One of the two ends is not in this run."}
-    depth = max(1, min(int(depth or 4), 4))
+    depth = whole(depth, "depth", 4, 1, 4)
     sql = ("WITH RECURSIVE walk(node, depth, trail) AS (SELECT ?, 0, ?"
            " UNION SELECT CASE WHEN e.src = w.node THEN e.dst ELSE e.src END, w.depth + 1,"
            "  w.trail || '|' || e.type || '|' || CASE WHEN e.src = w.node THEN e.dst ELSE e.src END"
            " FROM walk w JOIN edges e ON (e.src = w.node OR e.dst = w.node) WHERE w.depth < ?"
-           "  AND instr(w.trail, '|' || CASE WHEN e.src = w.node THEN e.dst ELSE e.src END) = 0 LIMIT ?)"
+           "  AND instr('|' || w.trail || '|', '|' || CASE WHEN e.src = w.node THEN e.dst ELSE e.src END || '|') = 0 LIMIT ?)"
            " SELECT trail, depth FROM walk WHERE node = ? ORDER BY depth LIMIT 1")
     row = c.execute(sql, (a[0], a[0], depth, WALK_CAP, b[0])).fetchone()
     if not row:
-        return {"pattern": "path", "found": False, "from": a[0], "to": b[0], "note": f"No chain within {depth} steps."}
+        return {"pattern": "path", "found": False, "from": a[0], "to": b[0],
+                "note": f"No chain within {depth} steps (the search also stops after {WALK_CAP:,} steps)."}
     parts = row["trail"].split("|")
     steps = []
     for i in range(0, len(parts) - 2, 2):
@@ -255,7 +278,7 @@ def run_graph(ix: RunIndex, start: Any = None, relation: str = "any", depth: int
         raise QueryError(f"pattern is one of: {', '.join(PATTERNS)}.")
     with ix.conn() as c:
         if pattern == "influencers":
-            return influencers(c, verdict, depth, min(limit, 50))
+            return influencers(c, verdict, depth, limit)
         if pattern == "objection_spread":
             return objection_spread(c, objection)
         if pattern == "brand_replies":

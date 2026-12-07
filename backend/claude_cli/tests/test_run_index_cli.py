@@ -71,6 +71,10 @@ class CliTest(unittest.TestCase):
         code, out, err = self.cli("query", "--run-dir", self.run_dir, "--spec", json.dumps({"source": "survey; DROP TABLE people"}))
         self.assertNotEqual(code, 0)
         self.assertIn("source must be one of", err + json.dumps(out))
+        code, out, err = self.cli("query", "--run-dir", self.run_dir, "--graph", json.dumps({"pattern": "influencers", "bogus": 1}))
+        self.assertNotEqual(code, 0)
+        self.assertIn("--graph takes an object with", err + json.dumps(out))
+        self.assertNotIn("Traceback", err)
 
 
 class McpTest(unittest.TestCase):

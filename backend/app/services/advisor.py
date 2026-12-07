@@ -288,11 +288,15 @@ def _fill_from_index(run: Dict[str, Any]) -> None:
     if ri is None:
         run["index"] = "unavailable"
         return
+    from pathlib import Path
+    busy = getattr(ri, "IndexBusy", None)
+    broken = getattr(ri, "IndexBuildFailed", None)
     try:
-        from pathlib import Path
         idx = ri.results_summary(Path(run["dir"]))
-    except Exception:  # noqa: BLE001 - the index is a fallback; the advice still comes from whatever files exist
-        run["index"] = "failed"
+    except Exception as e:  # noqa: BLE001 - the index is a fallback; the advice still comes from whatever files exist
+        # IndexBusy: another worker is still building it; IndexBuildFailed: these files failed to build before.
+        # Either way the saved files alone give the advice, and the advice says why the index was not used.
+        run["index"] = "busy" if busy and isinstance(e, busy) else "failed"
         return
     run["index"] = "used"
     summary = dict(summary)

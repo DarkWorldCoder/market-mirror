@@ -30,6 +30,8 @@ test('decision tone and text follow the saved decision', () => {
   assert.equal(decisionText('no_go'), 'No go')
   assert.equal(decisionText('iterate'), 'Iterate')
   assert.equal(decisionText(null), '')
+  assert.equal(decisionText('ITERATE'), 'Iterate')
+  assert.equal(decisionText('no-go'), 'No-go')
 })
 
 test('neutral bars use the data colour, not the accent that reads as maybe', () => {
