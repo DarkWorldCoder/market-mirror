@@ -53,6 +53,9 @@ class DisclosureTests(unittest.TestCase):
         self.assertEqual(facts["Simulated people"], "2 invented people, 1 built from real customer records")
         self.assertIn("claude-haiku-4-5 (claude)", facts["Model and access"])
         self.assertIn("abcdef123456 with local changes", facts["Repeat this run"])
+        self.assertNotIn("reasoning effort", facts["Repeat this run"])
+        with_effort = {**BUNDLE, "run_manifest": {"provenance": {**BUNDLE["run_manifest"]["provenance"], "effort": "medium"}}}
+        self.assertIn("; reasoning effort medium", dict(disclosure.facts(with_effort))["Repeat this run"])
         self.assertIn("approved explicitly", facts["Human review"])
         self.assertEqual(facts["Dates"], "23 Nov 2026, 10:00 to 23 Nov 2026, 10:20")
         older = dict(disclosure.facts({"config": {"persona_index": [
@@ -116,6 +119,34 @@ class ProvenanceTests(unittest.TestCase):
         state = {}
         mirofish.record_provenance(Old(), state)
         self.assertEqual(state["provenance"]["models"], [])
+
+    def test_effort_comes_from_the_backend_then_this_shell(self):
+        class Client:
+            def __init__(self, effort):
+                self.effort = effort
+
+            def data(self, method, path, **kw):
+                out = {"models": [], "engine": {}, "at": "now"}
+                if self.effort is not None:
+                    out["effort"] = self.effort
+                return out
+
+        with mock.patch.dict(os.environ, {"MM_CLAUDE_EFFORT": "high"}):
+            state = {}
+            mirofish.record_provenance(Client("medium"), state)
+            self.assertEqual(state["provenance"]["effort"], "medium")      # the server's value wins
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # older backend: this shell's value
+            self.assertEqual(state["provenance"]["effort"], "high")
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("MM_CLAUDE_EFFORT", None)
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # unset means low
+            self.assertEqual(state["provenance"]["effort"], "low")
+        with mock.patch.dict(os.environ, {"MM_CLAUDE_EFFORT": "  "}):
+            state = {}
+            mirofish.record_provenance(Client(None), state)                # empty sends no effort: model default
+            self.assertEqual(state["provenance"]["effort"], "model default")
 
 
 if __name__ == "__main__":
