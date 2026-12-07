@@ -180,3 +180,21 @@ test('a run cannot be compared with itself (#667)', () => {
   assert.equal(sameRun('a', 'b'), false)
   assert.equal(sameRun('', ''), false)
 })
+
+test('Compare audience rows name the metric: stated chance only when every audience of both runs has it', () => {
+  const seg = (rows) => ({ key: rows[0], n: 40, convert_yes: 2, expected_convert_yes: 13.3 })
+  const stated = [seg(['Parents']), { key: 'Students', n: 30, convert_yes: 1.7, expected_convert_yes: 4 }]
+  const audiences = (sections) => sections.find((s) => s.title === 'Audiences').rows
+  const allStated = audiences(compareSections(
+    run('a', 10, 40, { mk: { ...run('a', 10, 40).mk, by_segment: stated } }),
+    run('b', 12, 40, { mk: { ...run('b', 12, 40).mk, by_segment: stated } })))
+  assert.match(allStated.find((r) => r.label === 'Strongest').values[0], /^Parents: .* stated chance$/)
+  assert.match(allStated.find((r) => r.label === 'Weakest').values[1], /^Students: .* stated chance$/)
+  // one run's audiences lack the stated chance: both runs fall back to the yes share, labelled "would buy"
+  const mixed = audiences(compareSections(
+    run('a', 10, 40, { mk: { ...run('a', 10, 40).mk, by_segment: stated } }),
+    run('b', 12, 40)))
+  assert.match(mixed.find((r) => r.label === 'Strongest').values[0], /^Parents: .* would buy$/)
+  assert.match(mixed.find((r) => r.label === 'Strongest').values[1], /^Parents: .* would buy$/)
+  assert.doesNotMatch(JSON.stringify(mixed), /stated chance/)
+})
