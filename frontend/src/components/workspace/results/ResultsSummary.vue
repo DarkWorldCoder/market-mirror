@@ -32,6 +32,10 @@
         <p class="rs-muted">of {{ overall.n.toLocaleString('en-US') }} answers<template v-if="data.offer?.goal"> to “{{ data.offer.goal }}”</template></p>
       </div>
 
+      <p v-if="closeCalls.length" class="rs-close">
+        <span>Close call between {{ closeCalls.map((c) => `${c.leader} and ${c.runner_up}`).join('; ') }}</span>
+        <InfoHint label="Why this is a close call" :theme="theme">{{ closeCalls.map((c) => c.note).join(' ') }}</InfoHint>
+      </p>
       <div v-if="charts.length" class="rs-charts">
         <RunIndexChart v-for="c in charts" :key="c.id || c.title" :chart="c" :theme="theme" />
       </div>
@@ -40,7 +44,7 @@
         <h4>What held people back</h4>
         <ol class="rs-list">
           <li v-for="o in data.objections" :key="o.type">
-            <p><b>{{ o.label }}</b> <span class="rs-muted">{{ o.share != null ? `${o.share}%${o.low != null ? ` (${o.low}–${o.high})` : ''}` : `${o.people} people` }}</span></p>
+            <p><b>{{ o.label }}</b> <span class="rs-muted">{{ objectionCounts(o) }}</span></p>
             <blockquote v-for="(q, i) in o.quotes.slice(0, compact ? 1 : 2)" :key="i">“{{ q.text }}”<cite v-if="q.segment"> {{ q.segment }}<template v-if="q.country">, {{ q.country }}</template></cite></blockquote>
           </li>
         </ol>
@@ -98,7 +102,7 @@ import InfoHint from '../InfoHint.vue'
 import RunIndexChart from './RunIndexChart.vue'
 import { api } from '../../../workspace/api.js'
 import { decisionTone } from '../../../workspace/charts.js'
-import { headlineTiles, shareText, summaryDecision, verdictLabel } from '../../../workspace/runIndex.js'
+import { headlineTiles, objectionText, shareText, summaryDecision, verdictLabel } from '../../../workspace/runIndex.js'
 
 const props = defineProps({
   name: { type: String, required: true },
@@ -138,6 +142,9 @@ const minds = computed(() => {
   const m = data.value?.minds_changed
   return m && (m.pitch || m.would_change?.themes?.length) ? m : null
 })
+// the dashboard's segment shrink: a lead under 3 points once simulated gaps are shrunk, or a thin top group
+const closeCalls = computed(() => Object.values(data.value?.shrink || {}).filter((s) => s && s.close_call && s.leader && s.runner_up))
+const objectionCounts = (o) => objectionText(o)
 const bestAd = computed(() => {
   const f = data.value?.feed
   const row = (f?.creatives || []).find((c) => c.id === f?.best)
@@ -160,6 +167,7 @@ defineExpose({ load })
 .rs-tiles dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .rs-shares { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: baseline; font-size: 13.5px; }
 .rs-shares p { margin: 0; font-variant-numeric: tabular-nums; }
+.rs-close { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; }
 .rs-charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 12px; }
 .rs-block h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .rs-block p { margin: 0 0 6px; font-size: 13px; line-height: 1.6; }

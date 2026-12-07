@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from . import textutil as tu
 
@@ -38,8 +38,11 @@ def _stem(word: str) -> str:
     return w
 
 
-def _who_filter(who: str, segments: Sequence[str], countries: Sequence[str]) -> Optional[Dict[str, Any]]:
-    """Filters for "parents", "students in kenya", "people", "the no-voters"; None when the words name nobody known."""
+def _who_filter(who: str, segments: Optional[Sequence[str]], countries: Optional[Sequence[str]]) -> Optional[Dict[str, Any]]:
+    """Filters for "parents", "students in kenya", "people", "the no-voters"; None when the words name nobody known.
+    segments=None is the cheap pre-check before any index is opened: every "who" is accepted then."""
+    if segments is None or countries is None:
+        return {}
     w = re.sub(r"^(the|our|my) ", "", who.strip())
     if w in ("people", "everyone", "buyers", "they", "customers", "users", "persons", "personas", "simulated people"):
         return {}
@@ -70,8 +73,9 @@ def _who_filter(who: str, segments: Sequence[str], countries: Sequence[str]) -> 
     return out
 
 
-def match(text: str, *, segments: Sequence[str] = (), countries: Sequence[str] = ()) -> Optional[Dict[str, Any]]:
-    """{intent, tool, args} for a plain request about the selected run, or None."""
+def match(text: str, *, segments: Optional[Sequence[str]] = (), countries: Optional[Sequence[str]] = ()) -> Optional[Dict[str, Any]]:
+    """{intent, tool, args} for a plain request about the selected run, or None. With segments=None (no index opened
+    yet) it only says whether the words could be a plain request at all."""
     t = _clean(text)
     if not t or len(t) > 160 or "\n" in t:
         return None
@@ -95,8 +99,8 @@ def match(text: str, *, segments: Sequence[str] = (), countries: Sequence[str] =
             if dim == "round":
                 return None
             return {"intent": "objections_by", "tool": "run_query",
-                    "args": {"spec": {"source": "objections", "group_by": [dim if dim != "objection_type" else "type", "type"],
-                                      "metric": "share", "top": 8}}, "dim": dim}
+                    "args": {"spec": {"source": "objections", "group_by": [dim, "type"], "metric": "share", "top": 8,
+                                      "filters": {"source": "survey"}}}, "dim": dim}
         if what == "sentiment":
             if dim == "round":
                 return {"intent": "sentiment_rounds", "tool": "run_query",
@@ -110,7 +114,8 @@ def match(text: str, *, segments: Sequence[str] = (), countries: Sequence[str] =
     m = re.fullmatch(r"(?:show |what were |list )?(?:the )?(?:top |main )?objections", t)
     if m:
         return {"intent": "objections", "tool": "run_query",
-                "args": {"spec": {"source": "objections", "group_by": ["type"], "metric": "count", "quotes": 2, "top": 8}}}
+                "args": {"spec": {"source": "objections", "group_by": ["type"], "metric": "share", "quotes": 2, "top": 8,
+                                  "filters": {"source": "survey"}}}}
     m = re.fullmatch(r"(?:what|how) did (.+?) (?:say|think|feel|write) (?:about|of|on) (?:the )?(.+)", t)
     if m:
         who, topic = m.group(1), m.group(2)
@@ -172,12 +177,16 @@ def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> 
             lines.append(f"No verdict yet for {run}.")
         v = ((result.get("verdicts") or {}).get("overall")) or {}
         if v.get("n"):
-            lines.append(f"{v['n']:,} people answered: yes {_pct(v['yes']['pct'])}{_range(v['yes']['low'], v['yes']['high'])}, "
-                         f"maybe {_pct(v['maybe']['pct'])}, no {_pct(v['no']['pct'])}.")
+            lines.append(f"{v['n']:,} people answered: " + ", ".join(
+                f"{k} {_pct(v[k]['pct'])}{_range(v[k]['low'], v[k]['high'])}" for k in ("yes", "maybe", "no")) + ".")
         objs = result.get("objections") or []
         if objs:
-            lines.append("Top objections: " + ", ".join(f"{o['label'].lower()} ({_pct(o['share']) if o.get('share') is not None else o['people']})"
-                                                       for o in objs[:3]) + ".")
+            lines.append("Main objection in the survey: " + ", ".join(
+                f"{o['label'].lower()} ({_pct(o['share'])}{_range(o.get('low'), o.get('high'))})" if o.get("share") is not None
+                else f"{o['label'].lower()} ({o['people']:,} people)" for o in objs[:3]) + ".")
+        for by, sh in (result.get("shrink") or {}).items():
+            if sh.get("close_call") and sh.get("note"):
+                lines.append(sh["note"])
         for m in (result.get("missing") or [])[:3]:
             lines.append(m)
         rel = result.get("related_runs") or []
@@ -197,20 +206,21 @@ def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> 
             key = r["group"][0]
             label = tu.label(key) if key in tu.OBJECTION_LABELS else ("No objection given" if key == "unknown" else key)
             share = tu.pct(r["n"], total)
+            lo, hi = tu.wilson(r["n"], total)
             q = (quotes.get(key) or [{}])[0].get("text")
-            lines.append(f"- **{label}**: {r['n']:,} ({_pct(share)})" + (f": “{q}”" if q else ""))
+            lines.append(f"- **{label}**: {r['n']:,} ({_pct(share)}{_range(lo, hi)})" + (f": “{q}”" if q else ""))
         return "\n".join(lines)
     if name in ("objections_by", "verdicts_by", "sentiment_by", "sentiment_rounds", "objections"):
         rows = result.get("rows") or []
         if not rows:
             return f"{run.capitalize() if not title else run} saved nothing to break down that way."
         if name == "objections":
-            total = sum(r["n"] for r in rows) or 1
             quotes = result.get("quotes") or {}
-            out = [f"Objections raised in {run} (survey, pitch and landing page together):"]
+            out = [f"Main objection named in the survey of {run} ({result.get('total', 0):,} people named one):"]
             for r in rows[:6]:
                 q = (quotes.get(r["group"][0]) or [{}])[0].get("text")
-                out.append(f"- **{tu.label(r['group'][0])}**: {r['n']:,} ({_pct(tu.pct(r['n'], total))})" + (f": “{q}”" if q else ""))
+                out.append(f"- **{tu.label(r['group'][0])}**: {r['n']:,} ({_pct(r.get('value'))}{_range(r.get('low'), r.get('high'))})"
+                           + (f": “{q}”" if q else ""))
             return "\n".join(out)
         firsts: List[str] = []
         top: Dict[str, Dict[str, Any]] = {}
@@ -224,16 +234,29 @@ def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> 
             out = [f"Main objection in each {intent.get('dim', 'group').replace('_band', '').replace('_', ' ')} of {run}:"]
             for g in firsts[:8]:
                 r = top[g]
-                out.append(f"- **{g}**: {tu.label(r['group'][1]).lower()}, {_pct(r.get('value'))}{_range(r.get('low'), r.get('high'))} of its objections")
+                out.append(f"- **{g}**: {tu.label(r['group'][1]).lower()}, {_pct(r.get('value'))}{_range(r.get('low'), r.get('high'))} of the objections named there")
             return "\n".join(out)
         if name == "verdicts_by":
             out = [f"Would they do it, by {intent.get('dim', 'group').replace('_band', '').replace('_', ' ')} ({run}):"]
             cell = {(r["group"][0], r["group"][1]): r for r in rows}
+            groups = []
             for g in firsts[:10]:
-                y, m_, n = cell.get((g, "yes"), {}), cell.get((g, "maybe"), {}), cell.get((g, "no"), {})
-                size = sum(x.get("n", 0) for x in (y, m_, n))
-                out.append(f"- **{g}** (n={size:,}): yes {_pct(y.get('value') or 0)}{_range(y.get('low'), y.get('high'))}, "
-                           f"maybe {_pct(m_.get('value') or 0)}, no {_pct(n.get('value') or 0)}")
+                parts = {v: cell.get((g, v), {}) for v in ("yes", "maybe", "no")}
+                size = sum(x.get("n", 0) for x in parts.values())
+                groups.append({"key": g, "n": size, "yes": {"pct": parts["yes"].get("value") or 0.0}, "parts": parts})
+            yes_n = sum(cell.get((g["key"], "yes"), {}).get("n", 0) for g in groups)
+            total = sum(g["n"] for g in groups)
+            from .results import shrink
+            sh = shrink(groups, tu.pct(yes_n, total), intent.get("dim", "segment")) if total else None
+            for g in groups:
+                p = g["parts"]
+                shrunk = f", about {g['yes_shrunk']:g}% once simulated gaps are shrunk" if g.get("yes_shrunk") is not None else ""
+                # every share with its interval, a verdict nobody gave included (0% still has an upper bound)
+                out.append(f"- **{g['key']}** (n={g['n']:,}): " + ", ".join(
+                    f"{v} {_pct(tu.pct(p[v].get('n', 0), g['n']))}{_range(*tu.wilson(p[v].get('n', 0), g['n']))}"
+                    for v in ("yes", "maybe", "no")) + shrunk)
+            if sh and sh.get("note"):
+                out.append(sh["note"])
             return "\n".join(out)
         if name == "sentiment_rounds":
             by: Dict[str, Dict[str, int]] = {}
@@ -283,12 +306,14 @@ def compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") -> 
     return ""
 
 
-def answer(run_dir: Path, text: str) -> Optional[Dict[str, Any]]:
+def answer(run_dir: Path, text: str, allowed: Optional[Callable[[str], bool]] = None) -> Optional[Dict[str, Any]]:
     """Match and run a plain request against one run folder (no model call), or None."""
     from .store import open_index
-    from .results import summarize
+    from .results import results_summary
     from .query import run_search, run_spec
     from .graph import run_graph
+    if not match(text, segments=None, countries=None):
+        return None                       # ordinary questions never open (or build) the index
     ix = open_index(run_dir)
     segs = [r["segment"] for r in ix.rows("SELECT DISTINCT segment FROM people WHERE segment IS NOT NULL")]
     countries = [r["country"] for r in ix.rows("SELECT DISTINCT country FROM people WHERE country IS NOT NULL")]
@@ -297,7 +322,7 @@ def answer(run_dir: Path, text: str) -> Optional[Dict[str, Any]]:
         return None
     args = intent["args"]
     if intent["tool"] == "run_results":
-        result = summarize(ix)
+        result = results_summary(run_dir, allowed=allowed)
     elif intent["tool"] == "run_query":
         result = run_spec(ix, args["spec"])
     elif intent["tool"] == "run_search":

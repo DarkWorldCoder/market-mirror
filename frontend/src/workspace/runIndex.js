@@ -136,6 +136,16 @@ export function shareText(cell) {
   return valueText(cell.pct, '%', [cell.low, cell.high])
 }
 
+/** "21.3% (19.9–22.8) of survey answers · 1,328 in the pitch · 4 on the landing page": the survey share and the other
+ *  tests' people counted apart, never added into that share. */
+export function objectionText(o) {
+  if (!o) return ''
+  const parts = [num(o.share) !== null ? `${valueText(o.share, '%', [o.low, o.high])} of survey answers` : `${(num(o.people) ?? 0).toLocaleString('en-US')} people`]
+  if (num(o.pitch)) parts.push(`${o.pitch.toLocaleString('en-US')} in the pitch`)
+  if (num(o.landing)) parts.push(`${o.landing.toLocaleString('en-US')} on the landing page`)
+  return parts.join(' · ')
+}
+
 /** A short line for a run_index chat card that carries no chart: what the tool returned, in numbers. */
 export function cardSummary(card) {
   const d = card?.data || {}

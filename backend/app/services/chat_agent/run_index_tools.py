@@ -1,7 +1,8 @@
 """The run index as free, read-only chat agent tools, and the plain requests they answer with no model call.
 
-Tools (all cost class ``free``: they read the saved run through its local index, never call a model and never
-contact anything outside this computer):
+Tools (all cost class ``free``: they read the saved run through its local index and never call a model. Nothing
+leaves this computer: run_search's semantic re-rank uses the local embedding model only when it is already on disk,
+and otherwise stays with full-text search instead of downloading it):
 
 * run_results(run): what the run found, always (verdicts with margins, objections, reasons, minds changed, social
   sentiment, feed and landing, saved reports), or what is missing and why.
@@ -56,7 +57,7 @@ TOOLS: Dict[str, Dict[str, Any]] = {
                        "replies, posts, comments, feed thoughts, landing page drop reasons) by words; price-like words "
                        "also match the price objection (free). filters: segment, country, verdict, objection_type, "
                        "source, round ({contains: 'parent'} matches every parents segment). semantic: re-rank with "
-                       "local embeddings.",
+                       "the local embedding model when it is already downloaded (never fetched here).",
         "parameters": {"type": "object", "properties": {
             "run": {"type": "string"}, "text": {"type": "string"}, "filters": {"type": "object"},
             "semantic": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
@@ -89,6 +90,11 @@ LABELS = {"run_results": "Reading the results", "run_query": "Counting in the ru
 NAMES = tuple(TOOLS)
 
 
+def _allowed(name: str) -> bool:
+    from ... import auth
+    return auth.run_allowed(name)
+
+
 def _dir(name: Any):
     from ...api import runs
     try:
@@ -100,7 +106,7 @@ def _dir(name: Any):
 def execute(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
     """Run one tool. ValueError (including run_index.QueryError) carries a plain reason the model can act on."""
     if name == "run_results":
-        return RI.results_summary(_dir(args.get("run")))
+        return RI.results_summary(_dir(args.get("run")), allowed=_allowed)
     if name == "run_query":
         return RI.query(_dir(args.get("run")), args.get("spec"))
     if name == "run_search":
@@ -156,10 +162,10 @@ def artifact(name: str, args: Dict[str, Any], result: Any, intent: Optional[str]
 
 def free_answer(text: str, run: Optional[str]) -> Optional[Dict[str, Any]]:
     """{tool, args, intent} when a plain request about `run` can be answered from its index with no model call."""
-    if not run or not isinstance(text, str):
-        return None
+    if not run or not isinstance(text, str) or not RI.match(text, segments=None, countries=None):
+        return None                         # an ordinary question never opens (or builds) an index
     try:
-        ix = RI.open_index(_dir(run), max_stale_s=10.0)
+        ix = RI.open_index(_dir(run))
         segs = [r["segment"] for r in ix.rows("SELECT DISTINCT segment FROM people WHERE segment IS NOT NULL")]
         countries = [r["country"] for r in ix.rows("SELECT DISTINCT country FROM people WHERE country IS NOT NULL")]
     except Exception:  # noqa: BLE001 - an unreadable run goes to the model as before

@@ -21,7 +21,7 @@ from . import textutil as tu
 from .schema import DDL, INDEXES, SCHEMA_VERSION
 from .store import source_files
 
-MAX_JSON = 400 * 1024 * 1024
+MAX_JSON = int(float(os.environ.get("MM_RUN_INDEX_MAX_MB") or 64) * 1024 * 1024)   # per file; larger ones are skipped
 MAX_TEXT = 4000
 CACHE_BYTES = 12 * 1024 * 1024          # parsed files up to this size are kept for the report lines
 REPORT_FILE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.(json|md|csv|html)$")
@@ -116,6 +116,10 @@ class Builder:
         path = self.dir / name
         if path.is_symlink() or not path.is_file():
             return None
+        size = path.stat().st_size
+        if size > MAX_JSON:
+            self.mark(name, "too_large", note=f"{size // (1024 * 1024)} MB, over the index limit")
+            return None
         try:
             with path.open(encoding="utf-8", newline="") as f:
                 rows = list(csv.DictReader(f))
@@ -166,6 +170,8 @@ class Builder:
             return
         p = self.people.setdefault(aid, {"agent_id": aid})
         for k, v in fields.items():
+            if k not in ("traits", "communities") and isinstance(v, (dict, list)):
+                v = _str(v, 300)          # a malformed file never reaches SQLite as an object
             if v not in (None, "") and not p.get(k):
                 p[k] = v
         if p.get("name"):
@@ -187,7 +193,7 @@ class Builder:
             traits = {k: v for k, v in (("habits", habits), ("psych_traits", p.get("psych_traits")),
                                         ("languages", p.get("languages")), ("decision_role", p.get("decision_role")))
                       if v}
-            self.ensure_person(aid, name=_str(p.get("name"), 200), kind=p.get("kind"), segment=_str(p.get("segment"), 200),
+            self.ensure_person(aid, name=_str(p.get("name"), 200), kind=_str(p.get("kind"), 40), segment=_str(p.get("segment"), 200),
                                country=_str(p.get("country"), 100), city=_str(p.get("city"), 100), age=_int(p.get("age")),
                                gender=_str(p.get("gender"), 40), income=_str(p.get("income_level") or p.get("income"), 60),
                                occupation=_str(p.get("occupation"), 300), life_stage=_str(p.get("life_stage"), 120),
@@ -225,7 +231,7 @@ class Builder:
         story = _obj(self.read("feed_story.json"))
         for key, p in _obj(story.get("people")).items():
             if isinstance(p, dict):
-                self.ensure_person(_int(p.get("agent_id", key)), name=_str(p.get("name"), 200), kind=p.get("kind"),
+                self.ensure_person(_int(p.get("agent_id", key)), name=_str(p.get("name"), 200), kind=_str(p.get("kind"), 40),
                                    segment=_str(p.get("segment"), 200), country=_str(p.get("country"), 100))
         self.story = story
         brand = str(_obj(self.manifest.get("profile")).get("name") or "").strip().lower()
@@ -384,7 +390,7 @@ class Builder:
                 v = tu.verdict(t.get("verdict") if turn == 1 else t.get("verdict") or p.get("final_verdict"))
                 otype = tu.objection_type(t.get("objection_type"), t.get("objection") or t.get("remaining_objection"))
                 text = t.get("reply")
-                rows.append((aid, p.get("name"), seg, country, turn, v, otype, _str(text), _str(t.get("moved"), 40)))
+                rows.append((aid, _str(p.get("name"), 200), seg, country, turn, v, otype, _str(text), _str(t.get("moved"), 40)))
                 self.text("pitch", f"pitch:{aid}:{turn}", aid, text, verdict=v, objection=otype)
                 if turn == 1 and otype:
                     self.add_objection(aid, "pitch", otype, t.get("objection"), v)
@@ -405,16 +411,17 @@ class Builder:
             if not isinstance(p, dict):
                 continue
             aid = _int(p.get("agent_id"))
-            ids[p.get("id")] = aid
+            pid = _str(p.get("id"), 40)
+            ids[pid] = aid
             for kind, vkey, tkey in (("private_before", "pre", "pre_text"), ("private_after", "post", "post_text")):
-                rows.append((i, None, p.get("id"), aid, _str(p.get("segment"), 200), kind, tu.verdict(p.get(vkey)),
+                rows.append((i, None, pid, aid, _str(p.get("segment"), 200), kind, tu.verdict(p.get(vkey)),
                              _str(p.get(tkey))))
                 i += 1
-                self.text("focus_group", f"focus:{p.get('id')}:{kind}", aid, p.get(tkey), verdict=tu.verdict(p.get(vkey)))
+                self.text("focus_group", f"focus:{pid}:{kind}", aid, p.get(tkey), verdict=tu.verdict(p.get(vkey)))
         for t in _list(data.get("transcript")):
             if not isinstance(t, dict):
                 continue
-            aid = ids.get(t.get("speaker"))
+            aid = ids.get(_str(t.get("speaker"), 40))
             rows.append((i, _int(t.get("q")), _str(t.get("speaker"), 40), aid, _str(t.get("segment"), 200),
                          "moderator" if t.get("speaker") == "Moderator" else "said", None, _str(t.get("text"))))
             if t.get("speaker") != "Moderator":
@@ -602,7 +609,7 @@ class Builder:
             seg, country = self.who(aid)
             cid = _str(s.get("creative_id"), 120)
             clicked = _bool(ad.get("click"))
-            rows.append((aid, s.get("name"), seg or s.get("segment"), country or s.get("country"), cid,
+            rows.append((aid, _str(s.get("name"), 200), seg or _str(s.get("segment"), 200), country or _str(s.get("country"), 100), cid,
                          _str(s.get("platform"), 40), _int(s.get("exposure")), _bool(ad.get("noticed")),
                          _bool(ad.get("stopped")), clicked, _bool(ad.get("hide")), _str(ad.get("reaction"), 40),
                          int(str(ad.get("share") or "none") != "none"), _bool(ad.get("save")), _num(ad.get("dwell")),

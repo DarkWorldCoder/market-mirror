@@ -84,3 +84,6 @@ benchmarks/bench/cache/
 *.run_index.sqlite
 *.run_index.sqlite.lock
 .run_index.sqlite
+*.run_index.sqlite.tmp-*
+*.run_index.sqlite.json
+*.run_index.sqlite.failed

@@ -2604,7 +2604,10 @@ def _run_folder(a) -> str:
 def cmd_index(c: Optional[Client], a) -> Any:
     """[run-index] Build (or reuse) the run's local SQLite index and graph; no model call."""
     ri = run_index_module()
-    ix = ri.open_index(_run_folder(a))
+    try:
+        ix = ri.open_index(_run_folder(a))
+    except RuntimeError as e:                        # IndexBusy, IndexBuildFailed
+        raise CLIError(str(e))
     meta = ix.meta()
     log(f"index: {'built' if ix.built else 'up to date'} {ix.path}")
     return {"index": str(ix.path), "built": ix.built, "build_ms": meta.get("build_ms"), "build_cpu_ms": meta.get("build_cpu_ms"),
@@ -2630,9 +2633,13 @@ def cmd_query(c: Optional[Client], a) -> Any:
         if a.search:
             return ri.search(run, a.search, json.loads(a.filters) if a.filters else None, limit=a.limit)
         if a.graph:
-            return ri.graph(run, **json.loads(read_text_arg(a.graph) or "{}"))
+            spec = json.loads(read_text_arg(a.graph) or "{}")
+            allowed = {"start", "relation", "depth", "pattern", "direction", "verdict", "objection", "target", "limit"}
+            if not isinstance(spec, dict) or set(spec) - allowed:
+                raise CLIError("--graph takes an object with: " + ", ".join(sorted(allowed)))
+            return ri.graph(run, **spec)
         return ri.results_summary(run)
-    except ValueError as e:          # QueryError and bad JSON
+    except (ValueError, RuntimeError) as e:          # QueryError, bad JSON, IndexBusy, IndexBuildFailed
         raise CLIError(str(e))
 
 

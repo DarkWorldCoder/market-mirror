@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cardSummary, chartHeight, headlineTiles, seriesColor, shareText, specOption, specTable, summaryDecision, validSpec, valueText, verdictLabel } from '../runIndex.js'
+import { cardSummary, chartHeight, headlineTiles, objectionText, seriesColor, shareText, specOption, specTable, summaryDecision, validSpec, valueText, verdictLabel } from '../runIndex.js'
 
 const p = { text: '#111', muted: '#666', line: '#ddd', data: '#444', yes: 'Y', maybe: 'M', no: 'N', series: ['a', 'b', 'c'] }
 
@@ -66,4 +66,10 @@ test('decision, tiles and card summaries', () => {
   assert.deepEqual(headlineTiles({ headline: [{ key: 'people', label: 'People', value: 0 }, { key: 'posts', label: 'Posts', value: 0 }, { key: 'feed', label: 'Feed', value: 5140 }] }).map((t) => t.value), ['0', '5,140'])
   assert.equal(cardSummary({ data: { hits: [1, 2], matched: 729 } }), '729 matching sayings')
   assert.equal(cardSummary({ view: 'compare', data: { gap: { reading: 'Within the noise.' } } }), 'Within the noise.')
+})
+
+test('objection counts keep the survey share apart from the pitch and landing page', () => {
+  assert.equal(objectionText({ share: 21.3, low: 19.9, high: 22.8, pitch: 1328, landing: 4 }), '21.3% (19.9–22.8) of survey answers · 1,328 in the pitch · 4 on the landing page')
+  assert.equal(objectionText({ share: null, people: 12 }), '12 people')
+  assert.equal(objectionText(null), '')
 })

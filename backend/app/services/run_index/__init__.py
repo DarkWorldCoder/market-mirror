@@ -27,7 +27,7 @@ SQL of your own. Every number comes from simulated people; report shares with th
 """
 from __future__ import annotations
 
-from .store import RunIndex, index_dir, index_path, open_index  # noqa: F401
+from .store import IndexBuildFailed, IndexBusy, RunIndex, index_dir, index_path, open_index, prune  # noqa: F401
 from .results import compare, results_summary  # noqa: F401
 from .query import query, search, QueryError  # noqa: F401
 from .graph import graph  # noqa: F401

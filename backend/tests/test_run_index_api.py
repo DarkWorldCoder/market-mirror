@@ -19,6 +19,7 @@ def root(tmp_path, monkeypatch):
     write_seed_only(root / "fitloop_v1")
     monkeypatch.setenv("MIROFISH_RUNS_DIR", str(root))
     monkeypatch.setenv("MM_RUN_INDEX_DIR", str(tmp_path / "index"))
+    monkeypatch.setenv("MM_RUN_INDEX_STALE_S", "0")
     RI.results._CACHE.clear()
     return root
 
@@ -134,6 +135,54 @@ def test_other_questions_still_go_to_the_model(root):
     ex, adapter = IndexExecutor(), FakeAdapter([say("Here is a plan.")])
     out = run(ask("Plan a pricing test for next week", run="fitloop_v2"), ex, adapter)
     assert adapter.offered and out["message"] == "Here is a plan."
+
+
+@pytest.mark.parametrize("path,body", [("search", {"text": "price", "limit": "abc"}), ("graph", {"pattern": "influencers", "limit": "x"}),
+                                       ("graph", {"depth": [2]}), ("graph", {"pattern": "objection_spread", "objection": ["price"]})])
+def test_bad_numbers_are_400_not_500(client, path, body):
+    r = client.post(f"/api/workspace/runs/fitloop_v2/{path}", headers=H, json=body)
+    assert r.status_code == 400 and r.get_json()["error"]
+
+
+def test_busy_and_failed_builds_map_to_503_and_422(client, monkeypatch):
+    from app.services.run_index import store
+    monkeypatch.setattr(RI, "results_summary", lambda *a, **k: (_ for _ in ()).throw(store.IndexBusy("still indexing")))
+    r = client.get("/api/workspace/runs/fitloop_v2/results", headers=H)
+    assert r.status_code == 503 and r.headers["Retry-After"] == "5"
+    monkeypatch.setattr(RI, "results_summary", lambda *a, **k: (_ for _ in ()).throw(store.IndexBuildFailed("bad file")))
+    r = client.get("/api/workspace/runs/fitloop_v2/results", headers=H)
+    assert r.status_code == 422 and r.get_json()["code"] == "index_failed"
+
+
+def test_related_runs_in_the_api_follow_the_workspace(client, monkeypatch):
+    from app import auth
+    local = client.get("/api/workspace/runs/fitloop_v1/results", headers=H).get_json()["data"]
+    assert local["related_runs"][0]["name"] == "fitloop_v2"          # same title, has results
+    monkeypatch.setattr(auth, "run_allowed", lambda name: name == "fitloop_v1")
+    data = client.get("/api/workspace/runs/fitloop_v1/results", headers=H).get_json()["data"]
+    assert "related_runs" not in data
+
+
+def test_ordinary_questions_never_open_an_index(root, monkeypatch):
+    opened = []
+    monkeypatch.setattr(RI, "open_index", lambda *a, **k: opened.append(a) or (_ for _ in ()).throw(AssertionError("opened")))
+    assert RIT.free_answer("Plan a pricing test for next week", "fitloop_v2") is None
+    assert opened == []
+
+
+def test_agent_turn_runs_in_the_callers_scope(client, monkeypatch):
+    from app import auth
+    wrapped = []
+    real = auth.run_in_scope
+
+    def spy(fn):
+        wrapped.append(fn)
+        return real(fn)
+    monkeypatch.setattr(auth, "run_in_scope", spy)
+    client.post("/api/workspace/agent/stream", headers=H, json={"session_id": "scope-check-01",
+                                                                 "messages": [{"role": "user", "content": "who said no and why"}],
+                                                                 "run": "fitloop_v2"})
+    assert wrapped and getattr(wrapped[0], "__name__", "") == "work"
 
 
 def test_model_can_call_the_tools_and_reads_a_slim_result(root):

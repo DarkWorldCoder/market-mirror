@@ -12,6 +12,7 @@ means a normal-approximation interval.
 from __future__ import annotations
 
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -62,6 +63,7 @@ ALIASES = {"objection": "objection_type", "objection_type": "objection_type", "m
 METRICS = ("count", "share", "rate", "mean", "sum")
 SPEC_KEYS = {"source", "group_by", "metric", "field", "filters", "top", "quotes", "order"}
 MAX_GROUPS, MAX_TOP, MAX_QUOTES, MAX_IN = 2, 50, 5, 50
+SECOND_TOP = 10               # values kept of the second group_by field (a chart shows at most 10 series)
 VERDICT_ORDER = {"yes": 0, "maybe": 1, "no": 2}
 
 
@@ -251,6 +253,13 @@ def _ordered(rows: List[Dict[str, Any]], q: Dict[str, Any]) -> List[Dict[str, An
             totals[r["group"][0]] = totals.get(r["group"][0], 0) + r["n"]
         keep = sorted(totals, key=lambda k: -totals[k])[: q["top"]]
         rows = [r for r in rows if r["group"][0] in keep]
+        # the second field is capped too: its SECOND_TOP values with the most rows across the kept groups
+        seconds: Dict[str, int] = {}
+        for r in rows:
+            seconds[r["group"][1]] = seconds.get(r["group"][1], 0) + r["n"]
+        if len(seconds) > SECOND_TOP:
+            kept2 = set(sorted(seconds, key=lambda k: -seconds[k])[:SECOND_TOP])
+            rows = [r for r in rows if r["group"][1] in kept2]
         rows.sort(key=lambda r: (keep.index(r["group"][0]), VERDICT_ORDER.get(r["group"][1], 9), -r["n"]))
         return rows
     if g[0] in ("verdict", "would_click"):
@@ -384,7 +393,14 @@ def run_search(ix: RunIndex, text: str, filters: Optional[Dict[str, Any]] = None
                limit: int = 20) -> Dict[str, Any]:
     if not isinstance(text, str) or not text.strip() or len(text) > 400:
         raise QueryError("Search for 1 to 400 characters of text.")
-    limit = max(1, min(int(limit or 20), 50))
+    if limit in (None, ""):
+        limit = 20
+    if isinstance(limit, bool) or not isinstance(limit, (int, float, str)):
+        raise QueryError("limit must be a whole number.")
+    try:
+        limit = max(1, min(int(limit), 50))
+    except ValueError:
+        raise QueryError("limit must be a whole number.") from None
     src = {"table": "texts", "dims": TEXT_FILTERS, "flags": (), "nums": ()}
     where, params = _filters(src, filters or {})
     match, topics = fts_query(text)
@@ -411,6 +427,8 @@ def run_search(ix: RunIndex, text: str, filters: Optional[Dict[str, Any]] = None
         reranked = _semantic(text, ranked[:200])
         if reranked is not None:
             ranked, method = reranked + ranked[200:], "fts5+embeddings"
+        else:
+            method = "fts5 (the local embedding model is not on this computer, so no re-rank)"
     by_segment: Dict[str, int] = {}
     by_source: Dict[str, int] = {}
     for h in ranked:
@@ -436,15 +454,36 @@ def run_search(ix: RunIndex, text: str, filters: Optional[Dict[str, Any]] = None
             "by_segment": dict(segs), "chart": chart}
 
 
+def model_on_disk(emb: Any) -> bool:
+    """True when the embedder's model is loaded or its files sit in its cache folder. fastembed would otherwise
+    download about 220 MB on first use, on the request thread; a search never does that."""
+    if getattr(emb, "_model", None) is not None:
+        return True
+    if getattr(emb, "_failed", False):
+        return False
+    folder = getattr(emb, "cache_dir", None)
+    name = str(getattr(emb, "model_name", "") or "").split("/")[-1].lower()
+    if not folder or not name or not os.path.isdir(folder):
+        return False
+    base = str(folder).rstrip(os.sep).count(os.sep)
+    for root, dirs, _files in os.walk(folder):
+        if any(name in d.lower() for d in dirs):
+            return True
+        if root.count(os.sep) - base >= 2:        # the model folder sits near the top of the cache
+            dirs[:] = []
+    return False
+
+
 def _semantic(text: str, hits: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
     """Re-rank candidates by cosine similarity with the local multilingual embedder (app/utils/embeddings.py), fused
-    with the FTS order by reciprocal rank fusion. None when embeddings are unavailable (the CLI, or no fastembed)."""
+    with the FTS order by reciprocal rank fusion. None when embeddings are unavailable (the CLI, no fastembed, or the
+    model not downloaded yet: it is never fetched from here)."""
     try:
         from ...utils.embeddings import cosine_rank, get_default_embedder, reciprocal_rank_fusion  # type: ignore
     except (ImportError, ValueError):
         return None
     emb = get_default_embedder()
-    if emb is None:
+    if emb is None or not model_on_disk(emb):
         return None
     vecs = emb.embed([h["text"][:500] for h in hits])
     qv = emb.embed([text], query=True)
