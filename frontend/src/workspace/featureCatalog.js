@@ -1,18 +1,17 @@
 import { reactive, ref } from 'vue'
 import { api } from './api.js'
-import { chipBehavior } from './chipAction.js'
 // Discovery describes real engine capabilities. Selecting a feature prepares a request;
 // it never implies that an experiment has run or a data account is connected.
 // `cost` is the badge in the slash menu: 'free' answers from saved files or opens a local page with no model call;
 // 'approval' goes to the chat agent (one chat-model reply), and anything that runs simulated buyers shows its cost on
 // an approval card first.
 const FREE_ACTIONS = new Set(['settings', 'models', 'connectors', 'project', 'runs'])
-// `behavior` (see chipAction.js): views and actions act at once ('send'); a prompt that needs more from the user
-// ("Research public buyer feedback for …") fills the composer ('fill'), a complete prompt is sent.
+// `behavior` (see chipAction.js): views and actions act at once ('send'); a prompt only fills the composer ('fill'),
+// so picking a skill prepares the request and the user sends it.
 const feature = (id, label, group, description, prompt, extra = {}) => ({
   id, command: `/${id}`, label, group, description, prompt, mode: 'model', ...extra,
   cost: extra.cost || (extra.view || FREE_ACTIONS.has(extra.action) ? 'free' : 'approval'),
-  behavior: extra.behavior || (extra.view || (extra.action && extra.action !== 'runs') || !prompt ? 'send' : chipBehavior({ prompt }))
+  behavior: extra.behavior || (extra.view || extra.action || !prompt ? 'send' : 'fill')
 })
 // Every view the app has, opened inline in the chat (the same names as the chat agent's open_view). Free.
 const view = (id, label, description, viewName, aliases = [], extra = {}) =>

@@ -35,38 +35,39 @@ export function placeholderRange(text) {
 const bare = (s) => str(s).trim().replace(/[.!?…:]+$/, '').replace(/\.\.\.$/, '').trim()
 const singular = (s) => s.replace(/ies$/i, 'y').replace(/(ss)$/i, '$1').replace(/s$/i, '')
 
-// "Here's my product link", "Share my website", "Paste the landing page URL"
-const LINK = /\b(link|url|website|web site|site|landing page|web page|page)$/i
-const OFFER_LINK = /^(here'?s|here is|this is|share|paste|send|use|add|i'?ll (share|paste|send)|let me (share|paste|send))\b/i
-// "Compare two ad headlines" (but not "Compare my last two experiments", which the saved runs answer)
+// The rules below only fire on narrow phrasings where the user plainly has to supply something; anything else an
+// agent suggests is a request the agent can act on, so it is sent ("Use the landing page", "Compare two segments",
+// "Compare the pricing of both runs" all send).
+// "Here's my product link", "Paste our website", "My landing page URL": the user hands over a link
+const LINK = /\b(link|url|website|web site|site|landing page|web page)$/i
+const OFFER = /^(?:here'?s|here is|this is|i'?ll (?:share|paste|send)|let me (?:share|paste|send)) (?:my|our)\b|^(?:paste|share) (?:my|our|the)\b|^(?:my|our)\b/i
+// "Compare two ad headlines": two things only the user can write (not runs, segments or audiences the app has)
 const COMPARE_TWO = /^compare (?:two|2) (.+)$/i
-const SAVED = /\b(runs?|experiments?|tests?|reports?)\b/i
-// "Test a price point", "Try a different price" (with no price in the text)
-const PRICE = /\b(price|prices|price point|price points|pricing)\b/i
-const PRICE_VERB = /^(test|try|check|compare|set|change|pick|use)\b/i
-const HAS_AMOUNT = /\d|[$€£₹¥]/
-// "Here's my product", "Tell you about my product", "Describe my audience"
-const ABOUT_ME = /^(here'?s|here is|this is|my|our|tell you about|describe|let me describe|share)\b.*\b(my|our|the) (?:[\w-]+ )?(product|offer|audience|brand|idea|ideas|company|business|app|service)s?$/i
+const SUPPLIED = /^(?:ad |email |)(?:headlines?|ads?|ad copy|copies|messages?|taglines?|slogans?|subject lines?|emails?|captions?|names?|ideas?|offers?|versions?|drafts?|landing pages?|creatives?|images?|videos?|hooks?|posts?|prices?|price points?|pitches?|calls to action|ctas?)$/i
+// "Test a price point", "Try a different price": a price the user has not given yet
+const PRICE = /^(?:test|try|check) (?:a|another|a new|a different|a cheaper|a higher|a lower|one more) (?:price|price point)$/i
+// "Here's my product", "Describe my audience": the user describes their own product or buyers
+const ABOUT_ME = /^(?:here'?s|here is|this is|describe|let me describe|i'?ll describe) (?:my|our) (?:[\w-]+ )?(?:product|offer|audience|brand|idea|company|business|app|service)s?$/i
 
 /**
- * The composer text a chip that needs input should fill, or '' when the text is already a complete request.
- * Pure and deterministic; the tests list the cases.
+ * The composer text for a chip that needs input, or '' when the text is a complete request. Pure; the tests list
+ * the phrasings, including agent suggestions that must stay complete requests.
  */
 export function needsInput(text) {
   const t = str(text).trim()
   if (!t) return ''
   if (placeholderRange(t)) return t
   const b = bare(t)
-  if (LINK.test(b) && (OFFER_LINK.test(b) || /^(my|our) /i.test(b))) return `${b}: <paste your link>`
+  if (LINK.test(b) && OFFER.test(b)) return `${b}: <paste your link>`
   const two = COMPARE_TWO.exec(b)
-  if (two && !SAVED.test(two[1])) {
+  if (two && SUPPLIED.test(two[1].trim())) {
     const one = singular(two[1].trim())
     return `Compare these two ${two[1].trim()}:\nA: <first ${one}>\nB: <second ${one}>`
   }
-  if (PRICE.test(t) && PRICE_VERB.test(t) && !HAS_AMOUNT.test(t)) return `${b}: <price, for example $9 a month>`
-  if (ABOUT_ME.test(b) && !/\?$/.test(t)) return `${b}: <describe it in a sentence or two>`
-  // an unfinished sentence ("Research buyer feedback for ", "Ask the buyers: ")
-  if (/[:…]$|\.\.\.$|\b(for|about|to|with|of|is|are|the|my|a)$/i.test(t) || /\s$/.test(str(text))) return str(text).replace(/(\.\.\.|…)$/, '').replace(/\s+$/, ' ').replace(/:$/, ': ')
+  if (PRICE.test(b)) return `${b}: <price, for example $9 a month>`
+  if (ABOUT_ME.test(b)) return `${b}: <describe it in a sentence or two>`
+  // an unfinished prompt: it ends with a colon, an ellipsis or a space ("Research buyer feedback for ")
+  if (/[:…]$|\.\.\.$/.test(t) || /\s$/.test(str(text))) return str(text).replace(/(\.\.\.|…)$/, '').replace(/\s+$/, ' ').replace(/:$/, ': ')
   return ''
 }
 

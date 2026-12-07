@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { chipAction, chipBehavior, needsInput, placeholderRange } from '../chipAction.js'
 import { featureCatalog } from '../featureCatalog.js'
@@ -78,4 +79,23 @@ test('every featureCatalog entry says whether it fills or sends, and prompts tha
   assert.equal(featureCatalog.find((f) => f.id === 'research').behavior, 'fill')
   assert.equal(featureCatalog.find((f) => f.id === 'people').behavior, 'send')
   assert.equal(featureCatalog.find((f) => f.id === 'runs').behavior, 'send')
+})
+
+test('agent suggestions that are complete requests stay sends (review of #1009)', () => {
+  for (const t of ['Compare the pricing of both runs', 'Use the landing page', 'Compare two segments', 'Compare two audiences',
+    'Check the pricing results', 'Show what people talked about', 'Add the landing page fixes to the plan', 'Set a price test for next week',
+    'Compare my two latest runs', 'Change the price to $7 and rerun']) assert.equal(chipBehavior(t), 'send', t)
+  // the narrow phrasings where the user must supply something still fill
+  for (const t of ["Here's my product link", 'Paste our website', 'My landing page URL', 'Compare two ad headlines', 'Compare two subject lines',
+    'Test a price point', 'Try a different price', "Here's my product", 'Describe my audience', 'Ask the buyers…', 'Next question:']) assert.equal(chipBehavior(t), 'fill', t)
+})
+
+test('the slash menu prepares a request: every prompt skill fills, only views and actions act at once', () => {
+  for (const f of featureCatalog) {
+    if (f.view || f.action) assert.equal(f.behavior, 'send', f.id)
+    else if (f.prompt) assert.equal(f.behavior, 'fill', f.id)
+  }
+  assert.equal(featureCatalog.find((f) => f.id === 'market-test').behavior, 'fill')
+  const chat = readFileSync(new URL('../../components/workspace/ChatWorkspace.vue', import.meta.url), 'utf8')
+  assert.match(chat, /if \(feature\.prompt && !feature\.view && !feature\.action\) \{ fillComposer\(chipAction\(\{ \.\.\.feature, behavior: 'fill' \}\)\); return \}/)
 })
