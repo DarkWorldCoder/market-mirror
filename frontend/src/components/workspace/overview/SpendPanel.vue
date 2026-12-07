@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><Wallet :size="16" aria-hidden="true" />Model spend</h2></div><InfoHint label="How spend is estimated">What the AI model calls probably cost, from the spending cap each run recorded. An estimate at list prices, not a bill. Only runs started with a spending cap record one.</InfoHint></div>
+    <div class="ovi-head"><div><h2 :id="headingId" :aria-level="headingLevel === 2 ? undefined : headingLevel"><Wallet :size="16" aria-hidden="true" />Model spend</h2></div><InfoHint label="How spend is estimated">What the AI model calls probably cost, from the spending cap each run recorded. An estimate at list prices, not a bill. Only runs started with a spending cap record one.</InfoHint></div>
     <p v-if="!rows.length" class="ovi-empty">No spend recorded yet.</p>
     <template v-else>
       <div class="ovi-spend-top">
@@ -29,7 +29,8 @@ import { CircularGauge, StatTile } from '../../fx'
 import { plural } from '../../../workspace/plural.js'
 import InfoHint from '../InfoHint.vue'
 
-const props = defineProps({ spend: { type: Object, required: true } })
+const props = defineProps({ spend: { type: Object, required: true }, headingLevel: { type: Number, default: 2 } })
+// [chat-inline] headingLevel: the level this panel's heading has where it is shown (4 inside a chat card)
 const headingId = `ovi-spend-heading-${useId()}`
 const rows = computed(() => props.spend.runs.filter((r) => r && typeof r.spent_usd === 'number'))
 const widths = computed(() => barWidths(rows.value.slice(0, 8), 'spent_usd'))

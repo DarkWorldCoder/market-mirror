@@ -29,11 +29,11 @@
           <LiveNow :runs="liveRuns" @changed="load" />
           <div class="ovi-grid cvc-grid">
             <ActivityCalendar :activity="insights.activity" :selected="day" @select-day="selectDay" />
-            <IntentPanel :intent="insights.intent" />
-            <ObjectionsPanel :objections="insights.objections" />
+            <IntentPanel :heading-level="4" :intent="insights.intent" />
+            <ObjectionsPanel :heading-level="4" :objections="insights.objections" />
             <AudiencesPanel :segments="insights.segments" />
-            <TrustPanel :trust="insights.trust" :forecasts="insights.forecasts" :total-runs="insights.total_runs" />
-            <SpendPanel :spend="insights.spend" />
+            <TrustPanel :heading-level="4" :trust="insights.trust" :forecasts="insights.forecasts" :total-runs="insights.total_runs" />
+            <SpendPanel :heading-level="4" :spend="insights.spend" />
           </div>
         </template>
         <div v-if="dayRuns.length" class="cvc-day" role="group" :aria-label="`Runs saved on ${day}`">
@@ -115,7 +115,7 @@
           <li><b>{{ spending.process_limit_usd ? usd(spending.process_limit_usd) : 'None' }}</b><span>spending limit</span></li>
           <li v-if="spending.run_cap"><b>{{ usd(spending.run_cap.spent_usd) }} of {{ usd(spending.run_cap.limit_usd) }}</b><span>running test’s cap{{ spending.run_cap.reached ? ', reached' : '' }}</span></li>
         </ul>
-        <SpendPanel v-if="insights.total_runs" :spend="insights.spend" />
+        <SpendPanel v-if="insights.total_runs" :heading-level="4" :spend="insights.spend" />
         <p class="cvc-note">{{ spending.enforcement || 'Estimated at list prices per call; your provider’s bill is the real figure.' }}</p>
       </template>
     </div>

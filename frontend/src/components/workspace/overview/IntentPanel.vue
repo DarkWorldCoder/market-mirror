@@ -1,6 +1,6 @@
 <template>
   <section class="ovi-panel" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><Target :size="16" aria-hidden="true" />Buying intent across runs</h2></div><InfoHint label="How buying intent is shown">Share of simulated people who said they would take the offer. The bar shows the likely range for that many people. Hollow dots mark runs with fewer than 30 people, where the range is wide.</InfoHint></div>
+    <div class="ovi-head"><div><h2 :id="headingId" :aria-level="headingLevel === 2 ? undefined : headingLevel"><Target :size="16" aria-hidden="true" />Buying intent across runs</h2></div><InfoHint label="How buying intent is shown">Share of simulated people who said they would take the offer. The bar shows the likely range for that many people. Hollow dots mark runs with fewer than 30 people, where the range is wide.</InfoHint></div>
     <p v-if="!data.rows.length" class="ovi-empty">No run has a buyer survey yet, so there is no buying intent to compare.</p>
     <template v-else>
       <ul :id="listId" class="ovi-intent-list" :aria-label="`Simulated buying intent for ${data.total} runs, newest first`">
@@ -26,7 +26,8 @@ import { Button } from '../../ui/button'
 import { intentRows, pct, position } from '../../../workspace/overviewInsights.js'
 import InfoHint from '../InfoHint.vue'
 
-const props = defineProps({ intent: { type: Array, default: () => [] } })
+const props = defineProps({ intent: { type: Array, default: () => [] }, headingLevel: { type: Number, default: 2 } })
+// [chat-inline] headingLevel: the level this panel's heading has where it is shown (4 inside a chat card)
 const headingId = `ovi-intent-heading-${useId()}`
 const limit = 8
 const all = ref(false)

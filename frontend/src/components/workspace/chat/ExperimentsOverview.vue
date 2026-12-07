@@ -50,10 +50,10 @@
     </section>
 
     <div class="xo-panels">
-      <IntentPanel :intent="insights.intent" />
-      <ObjectionsPanel :objections="insights.objections" />
-      <TrustPanel :trust="insights.trust" :forecasts="insights.forecasts" :total-runs="insights.total_runs" :runs="runs" />
-      <SpendPanel :spend="insights.spend" />
+      <IntentPanel :heading-level="4" :intent="insights.intent" />
+      <ObjectionsPanel :heading-level="4" :objections="insights.objections" />
+      <TrustPanel :heading-level="4" :trust="insights.trust" :forecasts="insights.forecasts" :total-runs="insights.total_runs" :runs="runs" />
+      <SpendPanel :heading-level="4" :spend="insights.spend" />
     </div>
   </div>
 </template>
