@@ -26,3 +26,20 @@ test('feed-test exposures are labelled per person and marked simulated, never ca
  assert.match(card.note, /simulated/i)
  assert.ok(!report.cards.some((c) => c.label === 'Views'), 'no card claims a total views count the data does not hold')
 })
+
+test('segment bars use the stated chance only when every segment has it, never a mix', () => {
+ const summary = (segs) => ({ marketing: { overall: { convert_yes: 5 }, by_segment: segs } })
+ const bars = (d) => presentReport('summary.json', d).sections.find((s) => s.type === 'bars' && /audience/.test(s.title))
+ const mixed = bars(summary([
+  { key: 'Parents', convert_yes: 2, expected_convert_yes: 13.3, n: 40 },
+  { key: 'Students', convert_yes: 1.7, n: 30 }
+]))
+ assert.equal(mixed.title, 'Would buy, by audience')
+ assert.deepEqual(mixed.rows.map((r) => r.value), [2, 1.7])
+ const full = bars(summary([
+  { key: 'Parents', convert_yes: 2, expected_convert_yes: 13.3, n: 40 },
+  { key: 'Students', convert_yes: 1.7, expected_convert_yes: 4, n: 30 }
+]))
+ assert.equal(full.title, 'Chance of buying they stated, by audience')
+ assert.deepEqual(full.rows.map((r) => r.value), [13.3, 4])
+})

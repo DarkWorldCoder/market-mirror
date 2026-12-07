@@ -164,16 +164,22 @@ export function trustRow(overalls) {
   return list.map((o) => (num(o.trust) !== null ? `${o.trust} / 10 (stated)` : null))
 }
 
-const segRate = (s) => num(s?.expected_convert_yes) ?? num(s?.convert_yes)
+/** One metric per row: the stated chance only when every audience of every run has it, else the yes share. */
+const statedAll = (runs) => runs.every((r) => {
+  const seg = r.mk?.by_segment || []
+  return seg.length > 0 && seg.every((s) => num(s?.expected_convert_yes) !== null)
+})
 
-function segments(mk) {
-  return (mk?.by_segment || []).filter((s) => s && segRate(s) !== null)
+const segRate = (s, stated) => (stated ? num(s?.expected_convert_yes) : num(s?.convert_yes))
+
+function segments(mk, stated) {
+  return (mk?.by_segment || []).filter((s) => s && segRate(s, stated) !== null)
 }
 
 /** Strongest or weakest audience per run, formatted together so both read alike. */
-function segmentRow(picks) {
-  const shares = shareRow(picks.map((s) => (s ? { pct: segRate(s), n: num(s.n) } : null)))
-  return picks.map((s, i) => (s && shares[i] ? `${s.key}: ${shares[i]} would buy` : null))
+function segmentRow(picks, stated) {
+  const shares = shareRow(picks.map((s) => (s ? { pct: segRate(s, stated), n: num(s.n) } : null)))
+  return picks.map((s, i) => (s && shares[i] ? `${s.key}: ${shares[i]} ${stated ? 'stated chance' : 'would buy'}` : null))
 }
 
 export function rankedAds(feed) {
@@ -246,6 +252,7 @@ export function compareSections(A, B) {
   const o = (r) => r.mk?.overall || {}
   const n = (r) => num(o(r).n)
   const gap = wouldBuyGap(A, B)
+  const stated = statedAll(runs)
   const sections = []
 
   sections.push({ title: 'At a glance', rows: [
@@ -265,8 +272,8 @@ export function compareSections(A, B) {
   ] })
 
   sections.push({ title: 'Audiences', rows: [
-    { label: 'Strongest', values: segmentRow(each((r) => [...segments(r.mk)].sort((x, y) => segRate(y) - segRate(x))[0] || null)) },
-    { label: 'Weakest', values: segmentRow(each((r) => { const s = segments(r.mk); return s.length > 1 ? [...s].sort((x, y) => segRate(x) - segRate(y))[0] : null })) },
+    { label: 'Strongest', values: segmentRow(each((r) => [...segments(r.mk, stated)].sort((x, y) => segRate(y, stated) - segRate(x, stated))[0] || null), stated) },
+    { label: 'Weakest', values: segmentRow(each((r) => { const s = segments(r.mk, stated); return s.length > 1 ? [...s].sort((x, y) => segRate(x, stated) - segRate(y, stated))[0] : null }), stated) },
     { label: 'Audiences tested', values: each((r) => (r.mk?.by_segment?.length ? String(r.mk.by_segment.length) : null)) }
   ] })
 
