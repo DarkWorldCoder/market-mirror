@@ -123,6 +123,20 @@ export function reduceAgentEvent(state, name, data = {}) {
   return state
 }
 
+/** [advisor] An advice card without the parts the card never shows (chats live in localStorage). */
+export function slimAdvice(data) {
+  const advice = { ...(data.advice || {}) }
+  for (const key of ['sources', 'missing', 'label', 'chips']) delete advice[key]
+  const strip = (i) => {
+    if (!i || typeof i !== 'object') return i
+    const { args, ...rest } = i
+    return { ...rest, ...(i.autopilot ? { autopilot: { available: !!i.autopilot.available } } : {}) }
+  }
+  if (advice.best_next) advice.best_next = strip(advice.best_next)
+  if (Array.isArray(advice.ideas)) advice.ideas = advice.ideas.map(strip)
+  return { ...data, advice }
+}
+
 /**
  * After the stream's `done`: a turn never ends silently. A failed turn (an approved call that failed) and a turn that
  * ended with nothing to show (no answer, no card, no approval) become an error with Retry; a turn still marked as
@@ -164,20 +178,6 @@ export function consumeApprovalAnnouncement(card, answered = null) {
 export function approvalFocusWanted(el) {
   if (!el) return true
   return !(el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
-}
-
-/** [advisor] An advice card without the parts the card never shows (chats live in localStorage). */
-export function slimAdvice(data) {
-  const advice = { ...(data.advice || {}) }
-  for (const key of ['sources', 'missing', 'label', 'chips']) delete advice[key]
-  const strip = (i) => {
-    if (!i || typeof i !== 'object') return i
-    const { args, ...rest } = i
-    return { ...rest, ...(i.autopilot ? { autopilot: { available: !!i.autopilot.available } } : {}) }
-  }
-  if (advice.best_next) advice.best_next = strip(advice.best_next)
-  if (Array.isArray(advice.ideas)) advice.ideas = advice.ideas.map(strip)
-  return { ...data, advice }
 }
 
 /** Mark the card a user answered, so it shows what they chose and cannot be answered twice. */

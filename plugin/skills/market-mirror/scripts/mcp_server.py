@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import contextvars
 import hmac
 import itertools
 import math
@@ -39,6 +40,9 @@ PROTOCOL = "2025-03-26"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 STATELESS_PROTOCOLS = {"2026-07-28"}          # per-request _meta, server/discover, no initialize
 JOBS: Dict[str, Dict[str, Any]] = {}
+# Who started a job, written into its metadata (the in-app chat's Autopilot sets it: plan, step, workspace,
+# attempt), so a caller can find its own job again after a restart and never another caller's.
+JOB_OWNER: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("mm_job_owner", default=None)
 LIVE: Dict[str, Any] = {}
 
 
@@ -87,9 +91,13 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
     out_path = os.path.join(logdir, f"{jid}.out")
     meta_path = os.path.join(logdir, f"{jid}.json")
     started = time.time()
+    meta = {"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
+            "started": started, "status": "running"}
+    owner = JOB_OWNER.get()
+    if isinstance(owner, dict):
+        meta["owner"] = {k: str(v)[:120] for k, v in owner.items()}
     with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump({"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
-                   "started": started, "status": "running"}, f)
+        json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
@@ -1211,6 +1219,21 @@ TOOLS = [
          "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
          "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
          "required": ["run"]}},
+    {"name": "advise", "description": (
+        "Advice from saved files, no model call (free). For one run (`run`, default the newest): what worked "
+        "(strongest message, creative, audience, price, each with its margin), what did not (weakest ones, top "
+        "objections, where people dropped off), one best next step and why, 3-5 ranked ideas each with its cost class "
+        "(free, or spend with a rough estimate) and the tool that does it, what to check with real people "
+        "(real_check.md and the triage plan) and how far to trust it (evidence grade, answer flags, fit-check "
+        "warnings). scope=workspace: which audiences and messages keep leading or trailing across every run, "
+        "objections that keep coming back, the simulated-vs-real track record and win rates, with misses kept and "
+        "'too few to judge' under 5. Writes nothing. explain=true adds a plain-words explanation: one model call, "
+        "only after the user approves the spend. Report the numbers as directions with their margins."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs (default: the newest run)"},
+         "scope": {"type": "string", "enum": ["auto", "run", "workspace"],
+                   "description": "run: one run; workspace: across every run (auto: the run when one is given)"},
+         "explain": {"type": "boolean", "description": "add a plain-words explanation (one model call; off by default)"}}}},
     {"name": "forecast_lock", "description": (
         "Pre-register a run's predictions before the real result exists: writes forecast_lock.json (decision, overall "
         "rate, segment / message / creative order) hashed with SHA-256 and appends the hash to the append-only forecast "
@@ -1232,21 +1255,6 @@ TOOLS = [
          "actual": {"type": "object", "description": "{rate, segment_rates, message_rates, creative_rates, decision_held}"},
          "source": {"type": "string", "description": "where the real numbers come from"}},
          "required": ["run", "actual"]}},
-    {"name": "advise", "description": (
-        "Advice from saved files, no model call (free). For one run (`run`, default the newest): what worked "
-        "(strongest message, creative, audience, price, each with its margin), what did not (weakest ones, top "
-        "objections, where people dropped off), one best next step and why, 3-5 ranked ideas each with its cost class "
-        "(free, or spend with a rough estimate) and the tool that does it, what to check with real people "
-        "(real_check.md and the triage plan) and how far to trust it (evidence grade, answer flags, fit-check "
-        "warnings). scope=workspace: which audiences and messages keep leading or trailing across every run, "
-        "objections that keep coming back, the simulated-vs-real track record and win rates, with misses kept and "
-        "'too few to judge' under 5. Writes nothing. explain=true adds a plain-words explanation: one model call, "
-        "only after the user approves the spend. Report the numbers as directions with their margins."),
-     "inputSchema": {"type": "object", "properties": {
-         "run": {"type": "string", "description": "run name under mirofish_runs (default: the newest run)"},
-         "scope": {"type": "string", "enum": ["auto", "run", "workspace"],
-                   "description": "run: one run; workspace: across every run (auto: the run when one is given)"},
-         "explain": {"type": "boolean", "description": "add a plain-words explanation (one model call; off by default)"}}}},
     {"name": "triage", "description": (
         "Narrow many variants from a run's simulated split test or feed test to the few worth a real test. Ranks them by "
         "the simulated rate shrunk toward the average, with 95% intervals; drops variants clearly below the leader; "

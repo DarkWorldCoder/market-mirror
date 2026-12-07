@@ -83,7 +83,7 @@
               <span class="mp-auth-icon"><BrandIcon v-if="activePreset" :brand="activePreset.brand" :size="18" /><KeyRound v-else :size="16" aria-hidden="true" /></span>
               <div class="mp-auth-text">
                 <b id="mp-auth-title">{{ need.signedIn ? (need.account ? `Signed in as ${need.account}` : `Signed in with ${need.provider}`) : expired ? 'Sign-in expired' : `Sign in with ${need.provider}` }}</b>
-                <span v-if="!need.signedIn">{{ expired ? 'Reconnect to keep using this server.' : need.usable === false ? need.error : 'Opens a sign-in window. MarketMirror never sees your password.' }}</span>
+                <span v-if="!need.signedIn">{{ expired ? 'Reconnect to keep using this server.' : need.usable === false ? need.error : need.issuerHost ? `Opens ${need.issuerHost} in a sign-in window.` : 'Opens a sign-in window. MarketMirror never sees your password.' }}</span>
               </div>
               <Button v-if="need.signedIn && editing" type="button" variant="ghost" size="sm" :disabled="!!busy" @click="signOut">Sign out</Button>
             </div>
@@ -98,7 +98,7 @@
               </div>
               <div class="mm-field">
                 <span class="mp-label-row"><label for="mcp-redirect">Redirect address</label><InfoTip label="About the redirect address" :theme="theme"><p>Add this exact address to the app's allowed redirect URLs. The sign-in window returns here.</p></InfoTip></span>
-                <div class="mm-secret"><input id="mcp-redirect" class="mm-input mm-mono" :value="redirectUri" readonly @focus="$event.target.select()" /><Button type="button" variant="outline" size="sm" class="mp-secondary" @click="copyRedirect"><Check v-if="copied" /><Copy v-else />{{ copied ? 'Copied' : 'Copy' }}</Button></div>
+                <div class="mm-secret"><input id="mcp-redirect" class="mm-input mm-mono" :value="redirectUri" readonly placeholder="Test the server to get this address" @focus="$event.target.select()" /><Button type="button" variant="outline" size="sm" class="mp-secondary" :disabled="!redirectUri" @click="copyRedirect"><Check v-if="copied" /><Copy v-else />{{ copied ? 'Copied' : 'Copy' }}</Button></div>
               </div>
             </div>
             <p v-if="signin.url" class="mp-blocked">The sign-in window was blocked. <a :href="signin.url" target="_blank" rel="noopener">Open the sign-in page<span class="ws-sr-only"> (opens in a new tab)</span> ↗</a></p>
@@ -160,13 +160,12 @@ import InfoTip from './InfoTip.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api.js'
 import {
-  MCP_PRESETS, authLine, authNeed, connectorStatus, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction,
+  MCP_PRESETS, activePresetFor, authLine, authNeed, connectorStatus, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction,
   relativeTime, tokenMoveError, toolHint, transportLabel, validateServerDraft
 } from '../../workspace/connections.js'
 
 defineProps({ theme: { type: String, default: 'light' }, heading: { type: String, default: 'Your MCP servers' } })
 const emit = defineEmits(['changed'])
-const CALLBACK = '/api/workspace/connectors/oauth/callback'
 const connectors = ref([]), loading = ref(false), loaded = ref(false), error = ref(''), announce = ref(''), busy = ref(''), confirming = ref('')
 const open = ref([]), toolSearch = reactive({})
 const dialogOpen = ref(false), editing = ref(''), addedHere = ref(false), savedToken = ref(false), clearToken = ref(false), showToken = ref(false)
@@ -183,12 +182,13 @@ function plainError(e) {
     : message
 }
 function blank() { return { name: '', url: '', token: '', protocol_version: '2025-11-25' } }
-const redirectUri = computed(() => (typeof location === 'undefined' ? '' : location.origin) + CALLBACK)
+// Each sign-in service has its own callback path, so the address comes from the server's check.
+const redirectUri = computed(() => need.value.redirectUri || '')
 const errors = computed(() => validateServerDraft(draft.value))
 const shownErrors = computed(() => ({ name: (touched.name || submitted.value) ? errors.value.name : '', url: (touched.url || submitted.value) ? errors.value.url : '' }))
 const sameUrl = computed(() => !!editing.value && draft.value.url.trim() === savedUrl.value)
 const current = computed(() => connectors.value.find(c => c.id === editing.value) || null)
-const activePreset = computed(() => presetByName(presetId.value) || presetForUrl(draft.value.url))
+const activePreset = computed(() => activePresetFor(presetId.value, draft.value.url))
 const need = computed(() => authNeed({ test: test.value, connector: sameUrl.value ? current.value : null, preset: activePreset.value }))
 const expired = computed(() => sameUrl.value && current.value?.status === 'expired')
 const savedClientId = computed(() => sameUrl.value && current.value?.auth?.client_id_configured ? current.value.auth.client_id : '')

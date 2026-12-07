@@ -285,6 +285,12 @@ Stop for good: cancels the queue job and the running tool job, stops new model c
 
 Returns: plan (status stopped)
 
+### `POST /api/workspace/autopilot/plans/{plan_id}/lift-cap`
+
+Editor: lift the spending cap a stopped plan still holds because a stopped job does not end (the app asks to confirm first). What was spent under it is booked from the ledger, then the cap is disarmed.
+
+Returns: plan (caps_held 0)
+
 ### `POST /api/workspace/autopilot/plans/{plan_id}/change`
 
 Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.
@@ -434,13 +440,13 @@ Returns: image/png
 
 ### `GET /api/workspace/browser/support`
 
-Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install.
+Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install; refresh=1 only for callers who may install, at most one launch check per 30 s.
 
 Returns: {ready,package,chromium,sandbox,problem,reason,command,download_mb,install:{allowed,reason},install_job}
 
 ### `POST /api/workspace/browser/support/install`
 
-Queue the browser preview install job (fixed uv steps, one at a time); this computer with the setup token or a team workspace owner; off with MM_ALLOW_BROWSER_INSTALL=0.
+Queue the browser preview install job (uv sync --locked, then Playwright's Chromium unless Google Chrome is installed; one at a time); this computer with the setup token only, from a writable backend/.venv; off with MM_ALLOW_BROWSER_INSTALL=0, the default with MM_ACCOUNTS=on.
 
 Request body:
 
@@ -454,7 +460,13 @@ Returns: {job_id,started,ready,progress}
 
 ### `GET /api/workspace/browser/support/install/{job_id}`
 
-Progress of the browser preview install: state, step, percent, output lines, error and the final readiness.
+Progress of the browser preview install: state, step and percent; output lines and the error text only for callers who may install.
+
+Returns: {job_id,state,progress,step,steps,label,lines,error,status}
+
+### `POST /api/workspace/browser/support/install/{job_id}/cancel`
+
+Cancel the browser preview install; ends the running step's whole process group; same callers as the install.
 
 Returns: {job_id,state,progress,step,steps,label,lines,error,status}
 
@@ -523,16 +535,17 @@ Returns: {id,deleted:true,revoked}
 
 Begin OAuth sign-in (MCP authorization spec): discovery from the 401, dynamic registration or the pasted client ID, PKCE S256, state and the resource parameter; sets a short-lived HttpOnly cookie for the callback.
 
-Returns: {authorization_url, provider, redirect_uri}
+Returns: {authorization_url, provider, issuer_host, redirect_uri}
 
-### `GET /api/workspace/connectors/oauth/callback`
+### `GET /api/workspace/connectors/oauth/callback/{issuer_key}`
 
-Loopback redirect target for the sign-in popup: checks the single-use state and the browser cookie, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
+Loopback redirect target for the sign-in popup, one path per sign-in service (issuer_key: 16 hex characters of the issuer's SHA-256): checks the single-use state, the browser cookie, the issuer path and iss, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
 
 Query parameters:
 
 - `code`: Authorization code from the provider
 - `state`: The state sent with the authorization request
+- `iss`: The issuer (RFC 9207); required when the server's metadata says it sends it
 
 Returns: HTML page that reports the result to the app and closes
 

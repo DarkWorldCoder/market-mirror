@@ -375,7 +375,7 @@ def test_design_audience_flags_and_saves_the_edited_table():
     assert done["status"] == "complete"
 
 
-@pytest.mark.usefixtures("no_routing")  # [fix→agent-routing] a scripted model turn; the router is tested on its own
+@pytest.mark.usefixtures("no_routing")
 def test_results_artifact_carries_the_saved_run_title():
     ex = FakeExecutor(results={"results": {"decision": "iterate", "overall": {"n": 24}}})
     events = []

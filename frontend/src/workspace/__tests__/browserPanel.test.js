@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  DEFAULT_WIDTH, MAX_HISTORY, MIN_WIDTH, VIEWPORTS, WIDTH_KEY, back, browserClient, canBack, canForward, clampWidth,
+  DEFAULT_WIDTH, MAX_HISTORY, MIN_WIDTH, VIEWPORTS, WIDTH_KEY, afterInstall, back, browserClient, canBack, canForward, clampWidth,
   current, displayUrl, downloadText, emptyHistory, entryFromObservation, forward, historyFrom, isBrowserMissing,
   keyWidth, loadWidth, newCaptures, normalizeUrl, push, replace, safeImagePath, saveWidth, viewportOf, widthBounds,
 } from '../browserPanel.js'
@@ -119,16 +119,22 @@ test('the missing-browser error is recognised from both server messages', () => 
   assert.equal(isBrowserMissing(undefined), false)
 })
 
+test('after an install the chat card offers a retry instead of resending; the panel retakes its snapshot', () => {
+  assert.equal(afterInstall(false), 'offer')
+  assert.equal(afterInstall(true), 'retry')
+})
+
 test('client calls only the browser routes with fixed bodies', async () => {
   const calls = []
   const client = browserClient(async (path, options = {}) => { calls.push([path, options.method || 'GET', options.body]); return {} })
-  await client.status(); await client.status(true); await client.install(); await client.progress('a/b'); await client.observe('https://example.com/', 'phone')
+  await client.status(); await client.status(true); await client.install(); await client.progress('a/b'); await client.cancel('a/b'); await client.observe('https://example.com/', 'phone')
   await client.observe('https://example.com/', 'fridge')
   assert.deepEqual(calls, [
     ['/api/workspace/browser/support', 'GET', undefined],
     ['/api/workspace/browser/support?refresh=1', 'GET', undefined],
     ['/api/workspace/browser/support/install', 'POST', { confirm: true }],
     ['/api/workspace/browser/support/install/a%2Fb', 'GET', undefined],
+    ['/api/workspace/browser/support/install/a%2Fb/cancel', 'POST', {}],
     ['/api/workspace/browser/observe', 'POST', { url: 'https://example.com/', viewport: 'phone' }],
     ['/api/workspace/browser/observe', 'POST', { url: 'https://example.com/', viewport: 'desktop' }],
   ])

@@ -36,6 +36,9 @@ export function resumePlan(id, { decision = 'resume', capUsd } = {}, request = a
 export function stopPlan(id, request = api) {
   return request(path(id, 'stop'), { method: 'POST', body: {} })
 }
+export function liftCap(id, request = api) {
+  return request(path(id, 'lift-cap'), { method: 'POST', body: {} })
+}
 export function changePlan(id, { revision, steps }, request = api) {
   return request(path(id, 'change'), { method: 'POST', body: { revision, steps } })
 }
@@ -155,6 +158,13 @@ export function stepCost(step) {
   const est = step.estimate || {}
   if (est.usd == null) return 'Spends (cost known once it runs)'
   return `~${est.calls ?? '?'} model calls, about ${money(est.usd)}`
+}
+
+/** A step's one visible line on the plan card: its cost, people and reason, and a marker when it carries an
+ * approved fallback (the fallback itself is in the card's (i)). */
+export function stepLine(step) {
+  return [step.cost === 'spend' ? stepCost(step) : '', step.people ? `${step.people} people` : '',
+    step.fallback ? 'Has a fallback' : '', step.why].filter(Boolean).join(' · ')
 }
 
 /** The plan's missing inputs as a card for MissingInputsCard. */

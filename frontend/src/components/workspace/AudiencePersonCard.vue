@@ -10,7 +10,7 @@
           <span v-if="person.segment && !account" class="apc-seg"><i :style="{ background: color }" aria-hidden="true"></i>{{ person.segment }}</span>
         </p>
       </div>
-      <span v-if="verdict && !account" class="apc-verdict-chip" :class="verdict.tone">{{ verdict.label }}</span>
+      <VerdictChip v-if="!account" class="apc-verdict-chip" :verdict="answer?.would_convert || ''" />
     </header>
 
     <p v-if="account" class="apc-account"><UsersRound :size="15" aria-hidden="true" />{{ account }}. It posts and replies like a person but is not a buyer, so it was not asked whether it would buy.</p>
@@ -96,6 +96,7 @@ import { RouterLink } from 'vue-router'
 import { Activity, Brain, Heart, Lightbulb, MapPin, MessageCircle, MessagesSquare, Repeat2, ThumbsDown, UserRound, UsersRound } from 'lucide-vue-next'
 import { describeActivity, plainDid, verdictOf } from '../../workspace/runActivity'
 import { readableOn } from '../../workspace/geoPlace'
+import VerdictChip from './VerdictChip.vue'
 
 const props = defineProps({
   askTo: { type: Object, default: null },
@@ -192,10 +193,7 @@ const shownThoughts = computed(() => (all.value ? props.thoughts : props.thought
 .apc-meta > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .apc-seg { color: var(--text); }
 .apc-seg i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.apc-verdict-chip { align-self: start; padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; font-size: 12px; font-weight: 650; white-space: nowrap; }
-.apc-verdict-chip.yes { color: var(--yes); background: color-mix(in srgb, var(--yes) 10%, var(--panel)); }
-.apc-verdict-chip.maybe { color: var(--maybe); background: color-mix(in srgb, var(--maybe) 10%, var(--panel)); }
-.apc-verdict-chip.no { color: var(--no); background: color-mix(in srgb, var(--no) 10%, var(--panel)); }
+.apc-verdict-chip { align-self: start; }
 
 .apc-account { display: flex; gap: 8px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--panel-2); color: var(--muted); font-size: 12.5px; }
 

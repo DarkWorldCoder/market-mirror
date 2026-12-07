@@ -17,9 +17,9 @@
         <FocusGroupCard v-else-if="c.kind === 'focus_group'" :artifact="c" :theme="theme" />
       </template>
     </template>
-    <UsedLine v-if="turn.status !== 'working' && turn.used?.length" :used="turn.used" /><!-- [routing] -->
     <SuggestionChips v-if="turn.status === 'complete' && turn.chips?.length" :chips="turn.chips" :busy="busy" @chip="(c) => advisorAct(c, c.run)" /><!-- [advisor] -->
     <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
+    <UsedLine v-if="turn.status !== 'working' && turn.used?.length" :used="turn.used" /><!-- [routing] -->
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
       <p><CircleAlert :size="15" aria-hidden="true" />{{ turn.error.message }}</p>
       <div v-if="turn.error.actions?.length || (turn.error.retry && canRetry)" class="agent-actions">
@@ -44,9 +44,9 @@ import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStat
 import AdviceCard from '../advisor/AdviceCard.vue' // [advisor]
 import SuggestionChips from '../advisor/SuggestionChips.vue' // [advisor]
 import { chipRunAction } from '../../../workspace/advisor.js' // [advisor]
-import UsedLine from './UsedLine.vue' // [routing]
 import { defineAsyncComponent } from 'vue'
 const RunIndexCard = defineAsyncComponent(() => import('../results/RunIndexCard.vue')) // [run-index]
+import UsedLine from './UsedLine.vue' // [routing]
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' }, canRetry: Boolean })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded', 'retry'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)

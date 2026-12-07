@@ -219,6 +219,14 @@ export const MCP_PRESETS = [
 ]
 
 export function presetByName(name) { return MCP_PRESETS.find(p => p.name === name || p.id === name) || null }
+/** The preset that describes this address: the chosen chip while its address is untouched, else one matching the URL. */
+export function activePresetFor(chosen, url) {
+  const preset = presetByName(chosen)
+  const value = String(url || '').trim().replace(/\/+$/, '')
+  if (preset && (!value || (preset.url && preset.url === value) || (preset.auth === 'self_hosted' && !presetForUrl(value)))) return preset
+  return presetForUrl(value)
+}
+
 export function presetForUrl(url) {
   const value = String(url || '').trim().replace(/\/+$/, '')
   return value ? MCP_PRESETS.find(p => p.url && p.url === value) || null : null
@@ -230,9 +238,11 @@ export function presetForUrl(url) {
  */
 export function authNeed({ test = null, connector = null, preset = null } = {}) {
   const detected = test?.auth || connector?.auth?.detected || null
-  const provider = (name) => preset?.provider || name || preset?.name || 'the provider'
+  // The server names the provider from the verified sign-in service (a fixed list, else its domain); a preset's
+  // fixed name is used only before anything was checked. Never the MCP server's own words.
+  const provider = (name) => name || preset?.provider || preset?.name || 'the provider'
   if (detected?.type === 'oauth' && test?.status !== 'connected') {
-    return { type: 'oauth', provider: provider(detected.provider), usable: detected.usable !== false, error: detected.error || '',
+    return { type: 'oauth', provider: provider(detected.provider), issuerHost: detected.issuer_host || '', usable: detected.usable !== false, error: detected.error || '',
       needsClientId: detected.registration === 'manual', redirectUri: detected.redirect_uri || '', signedIn: false, account: '' }
   }
   if (test?.status === 'connected') {
@@ -240,7 +250,8 @@ export function authNeed({ test = null, connector = null, preset = null } = {}) 
   }
   if (detected?.type === 'bearer') return { type: 'bearer' }
   if (connector?.auth?.type === 'oauth') {
-    return { type: 'oauth', provider: provider(connector.auth.provider), usable: true, needsClientId: !!connector.auth.client_id_configured,
+    return { type: 'oauth', provider: provider(connector.auth.provider), issuerHost: connector.auth.issuer_host || '', usable: true,
+      needsClientId: !!connector.auth.client_id_configured,
       signedIn: !!connector.auth.signed_in && connector.status !== 'expired', account: connector.auth.account || '', redirectUri: '' }
   }
   if (connector?.token_configured) return { type: 'bearer' }
@@ -276,7 +287,10 @@ export function authLine(connector = {}) {
   const auth = connector.auth || {}
   if (auth.type === 'oauth') {
     if (connector.status === 'expired') return { text: '', action: 'Reconnect' }   // the badge already says it
-    if (auth.signed_in) return { text: auth.account ? `Signed in as ${auth.account}` : `Signed in${auth.provider ? ` with ${auth.provider}` : ''}`, action: '' }
+    if (auth.signed_in) {
+      const text = auth.account ? `Signed in as ${auth.account}` : `Signed in${auth.provider ? ` with ${auth.provider}` : ''}`
+      return { text, action: connector.status === 'auth_required' ? 'Reconnect' : '' }   // the server refused the saved sign-in
+    }
     return { text: `Not signed in${auth.provider ? ` to ${auth.provider}` : ''}`, action: 'Sign in' }
   }
   if (connector.token_configured) return { text: 'Access token saved', action: '' }

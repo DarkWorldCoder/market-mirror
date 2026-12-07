@@ -64,7 +64,7 @@
           <div v-if="m.role === 'assistant' && (m.content || m.run_card || m.agent?.status !== 'working')" class="direct-message-actions" role="group" aria-label="Message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Response copied' : 'Copy response'" :title="copiedMessage === m.id ? 'Copied' : 'Copy response'" :disabled="!m.content" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /><span>{{ copiedMessage === m.id ? 'Copied' : 'Copy' }}</span></button><button v-if="m.id === lastMessageId && previousUser(m)" type="button" aria-label="Ask again" title="Ask again: sends your last message again" :disabled="busy" @click="retryAnswer(m)"><RotateCcw :size="14" /><span>Retry</span></button><button v-if="m.id === lastAssistantId" type="button" aria-label="Download this chat as Markdown" title="Download this chat as Markdown" @click="exportChat"><Download :size="14" /><span>Download chat</span></button></div>
           <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
           <!-- [browser-panel] browser preview not installed: offer the install, then retry this message -->
-          <BrowserEnableCard v-if="m.failed && isBrowserMissing(m.error)" @ready="retryAfterBrowserInstall(m)" />
+          <BrowserEnableCard v-if="m.failed && isBrowserMissing(m.error)" :auto-retry="false" @ready="retryAfterBrowserInstall(m)" />
           <div v-else-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
         </article>
         <section v-if="busy && !agentAnswering" class="direct-live" aria-label="Live request activity">
@@ -229,7 +229,7 @@ import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [cha
 import { asksPeople } from '../../workspace/chatViews.js' // [chat-inline]
 import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
-import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
+import { provideChatNav } from '../../workspace/chatNav.js' // [chatNav]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
@@ -318,7 +318,7 @@ function runCardAction({ type, run, other, title, person, prompt, panel, feature
   else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
   else if (type === 'draft' && prompt) setDraft(prompt)
 }
-// [chat-inline] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+// [chatNav] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
 provideChatNav({
   openRun: (run, tab) => openEvidenceInChat(run, tab),
   askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),

@@ -2,9 +2,9 @@
 // [browser-panel] Browser preview is not installed: the plain reason, an install button that asks first,
 // live progress from the install job, then `ready` so the caller can retry the preview.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId } from 'vue'
-import { Check, CircleAlert, Copy, Globe, LoaderCircle, RotateCcw } from 'lucide-vue-next'
+import { Check, CircleAlert, Copy, Globe, LoaderCircle, RotateCcw, X } from 'lucide-vue-next'
 import { api } from '../../../workspace/api.js'
-import { INSTALL_DONE, browserClient, downloadText } from '../../../workspace/browserPanel.js'
+import { INSTALL_DONE, afterInstall, browserClient, downloadText } from '../../../workspace/browserPanel.js'
 
 const props = defineProps({
   compact: Boolean,          // the settings row: no heading, no retry wording
@@ -14,7 +14,7 @@ const emit = defineEmits(['ready', 'status'])
 const client = browserClient(api)
 const id = useId()
 const status = ref(null), loading = ref(true), loadError = ref(''), confirming = ref(false), starting = ref(false)
-const job = ref(null), startError = ref(''), copied = ref(false), finished = ref(false)
+const job = ref(null), startError = ref(''), copied = ref(false), finished = ref(false), cancelling = ref(false)
 const confirmButton = ref(null), enableButton = ref(null), logBox = ref(null)
 let timer = null, alive = true
 
@@ -36,6 +36,14 @@ async function load(refresh = false) {
   } catch (error) {
     loadError.value = error.message || 'Browser preview status could not be read.'
   } finally { loading.value = false }
+}
+
+async function cancel() {
+  if (!job.value?.job_id || cancelling.value) return
+  cancelling.value = true; startError.value = ''
+  try { follow(await client.cancel(job.value.job_id)) }
+  catch (error) { startError.value = error.message || 'The install could not be cancelled.' }
+  finally { cancelling.value = false }
 }
 
 async function start() {
@@ -83,7 +91,7 @@ async function settle() {
 
 function done() {
   finished.value = true
-  if (props.autoRetry) emit('ready')
+  if (afterInstall(props.autoRetry) === 'retry') emit('ready')
 }
 
 async function askFirst() {
@@ -118,7 +126,7 @@ defineExpose({ reload: () => load(true) })
       <p v-if="compact && (status.ready || finished)" class="bp-enable-ok" role="status"><Check :size="15" aria-hidden="true" />Ready. Chat can preview public pages.</p>
       <p v-else-if="finished && autoRetry" class="bp-enable-ok" role="status"><Check :size="15" aria-hidden="true" />Installed. Opening the page again…</p>
       <div v-else-if="status.ready || finished" class="bp-actions">
-        <p class="bp-enable-ok" role="status"><Check :size="15" aria-hidden="true" />Browser preview is ready now.</p>
+        <p class="bp-enable-ok" role="status"><Check :size="15" aria-hidden="true" />{{ finished ? 'Installed. Open the page when you are ready.' : 'It is ready now.' }}</p>
         <button type="button" class="bp-btn" @click="emit('ready')"><RotateCcw :size="14" aria-hidden="true" />Try the page again</button>
       </div>
       <template v-else>
@@ -132,7 +140,10 @@ defineExpose({ reload: () => load(true) })
           <div v-if="!failed" class="bp-bar" role="progressbar" :aria-labelledby="`${id}-label`" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="job.progress || 0"><span :style="{ width: `${job.progress || 0}%` }" /></div>
           <p v-if="failed && job.error" class="bp-enable-error" role="alert"><CircleAlert :size="15" aria-hidden="true" />{{ job.error }}</p>
           <pre v-if="lines.length" ref="logBox" class="bp-log" tabindex="0" aria-label="Install output">{{ lines.join('\n') }}</pre>
-          <p class="bp-sr" aria-live="polite">{{ failed ? 'Install failed.' : job.label }}</p>
+          <p class="bp-sr" aria-live="polite">{{ failed ? (job.state === 'cancelled' ? 'Install cancelled.' : 'Install failed.') : job.label }}</p>
+          <div v-if="installing && allowed" class="bp-actions bp-cancel">
+            <button type="button" class="bp-btn" :disabled="cancelling" @click="cancel"><LoaderCircle v-if="cancelling" class="bp-spin" :size="14" aria-hidden="true" /><X v-else :size="14" aria-hidden="true" />{{ cancelling ? 'Cancelling…' : 'Cancel install' }}</button>
+          </div>
         </div>
 
         <template v-if="allowed && !installing">
@@ -174,7 +185,7 @@ defineExpose({ reload: () => load(true) })
 .bp-enable .bp-btn.primary{background:var(--text);border-color:var(--text);color:var(--panel)}.bp-enable .bp-btn.primary:hover{opacity:.9;background:var(--text)}
 .bp-hint{font-size:11px;color:var(--muted)}
 .bp-confirm{border:1px solid var(--line);background:var(--panel-2);border-radius:10px;padding:11px 12px;margin-bottom:8px}.bp-confirm p{margin:0 0 10px}
-.bp-progress{margin:4px 0 12px}.bp-progress-top{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:6px}
+.bp-progress{margin:4px 0 12px}.bp-cancel{margin-top:10px}.bp-progress-top{display:flex;justify-content:space-between;gap:10px;font-size:12px;margin-bottom:6px}
 .bp-bar{height:6px;border-radius:6px;background:var(--panel-2);border:1px solid var(--line);overflow:hidden}.bp-bar span{display:block;height:100%;background:var(--accent);transition:width .4s ease}
 .bp-log{max-height:150px;overflow:auto;margin:8px 0 0;padding:8px 10px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);font:11px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--muted)}
 .bp-diy{margin-top:12px;font-size:12px;color:var(--muted)}.bp-diy summary{cursor:pointer;color:var(--text);font-weight:500}.bp-diy p{margin:8px 0 6px}

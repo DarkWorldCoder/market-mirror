@@ -1889,6 +1889,53 @@
         ]
       }
     },
+    "/api/workspace/autopilot/plans/{plan_id}/lift-cap": {
+      "post": {
+        "summary": "Editor: lift the spending cap a stopped plan still holds because a stopped job does not end (the app asks to confirm first). What was spent under it is booked from the ledger, then the cap is disarmed",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "plan (caps_held 0)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "plan_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
     "/api/workspace/autopilot/plans/{plan_id}/change": {
       "post": {
         "summary": "Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached",
@@ -2481,7 +2528,7 @@
     },
     "/api/workspace/browser/support": {
       "get": {
-        "summary": "Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install",
+        "summary": "Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install; refresh=1 only for callers who may install, at most one launch check per 30 s",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2518,7 +2565,7 @@
     },
     "/api/workspace/browser/support/install": {
       "post": {
-        "summary": "Queue the browser preview install job (fixed uv steps, one at a time); this computer with the setup token or a team workspace owner; off with MM_ALLOW_BROWSER_INSTALL=0",
+        "summary": "Queue the browser preview install job (uv sync --locked, then Playwright's Chromium unless Google Chrome is installed; one at a time); this computer with the setup token only, from a writable backend/.venv; off with MM_ALLOW_BROWSER_INSTALL=0, the default with MM_ACCOUNTS=on",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2568,7 +2615,54 @@
     },
     "/api/workspace/browser/support/install/{job_id}": {
       "get": {
-        "summary": "Progress of the browser preview install: state, step, percent, output lines, error and the final readiness",
+        "summary": "Progress of the browser preview install: state, step and percent; output lines and the error text only for callers who may install",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "{job_id,state,progress,step,steps,label,lines,error,status}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/browser/support/install/{job_id}/cancel": {
+      "post": {
+        "summary": "Cancel the browser preview install; ends the running step's whole process group; same callers as the install",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2863,7 +2957,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{authorization_url, provider, redirect_uri}",
+            "description": "{authorization_url, provider, issuer_host, redirect_uri}",
             "content": {
               "application/json": {
                 "schema": {
@@ -2902,9 +2996,9 @@
         ]
       }
     },
-    "/api/workspace/connectors/oauth/callback": {
+    "/api/workspace/connectors/oauth/callback/{issuer_key}": {
       "get": {
-        "summary": "Loopback redirect target for the sign-in popup: checks the single-use state and the browser cookie, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only",
+        "summary": "Loopback redirect target for the sign-in popup, one path per sign-in service (issuer_key: 16 hex characters of the issuer's SHA-256): checks the single-use state, the browser cookie, the issuer path and iss, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only",
         "tags": [
           "Local guided workflows (X-Setup-Token required)"
         ],
@@ -2934,6 +3028,14 @@
         },
         "parameters": [
           {
+            "name": "issuer_key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "code",
             "in": "query",
             "required": false,
@@ -2947,6 +3049,15 @@
             "in": "query",
             "required": false,
             "description": "The state sent with the authorization request",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "iss",
+            "in": "query",
+            "required": false,
+            "description": "The issuer (RFC 9207); required when the server's metadata says it sends it",
             "schema": {
               "type": "string"
             }

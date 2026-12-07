@@ -63,6 +63,18 @@
       </span>
     </div>
 
+    <div v-if="ended && plan.caps_held" class="ap-pause" role="status">
+      <p>This stopped plan still holds a spending cap, so model calls on this server stay blocked until its job ends.</p>
+      <div v-if="!confirmLift" class="agent-options">
+        <button type="button" class="primary" :disabled="busy" @click="confirmLift = true">Lift the cap</button>
+      </div>
+      <span v-else class="ap-confirm" role="group" aria-label="Confirm lifting the cap">
+        <span>Lift it now? A job that is still running could then spend without a cap.</span>
+        <button ref="yesLift" type="button" class="primary" :disabled="busy" @click="confirmLift = false; emit('act', { kind: 'lift' })">Yes, lift it</button>
+        <button type="button" :disabled="busy" @click="confirmLift = false">Keep it</button>
+      </span>
+    </div>
+
     <details v-if="plan.events?.length" class="ap-events">
       <summary>Activity ({{ plan.events.length }})</summary>
       <ol>
@@ -80,10 +92,11 @@ import { MAX_CAP, capError, costLabel, isEnded, meter, pauseOptions, statusLabel
 
 const props = defineProps({ plan: { type: Object, required: true }, busy: Boolean, theme: { type: String, default: 'light' } })
 const emit = defineEmits(['act'])
-const confirmStop = ref(false), yesStop = ref(null)
+const confirmStop = ref(false), yesStop = ref(null), confirmLift = ref(false), yesLift = ref(null)
 const newCap = ref(props.plan.pause?.suggested_cap ?? '')
 watch(() => props.plan.pause?.suggested_cap, (v) => { if (v != null) newCap.value = v })
 watch(confirmStop, async (on) => { if (on) { await nextTick(); yesStop.value?.focus() } })
+watch(confirmLift, async (on) => { if (on) { await nextTick(); yesLift.value?.focus() } })
 
 const ended = computed(() => isEnded(props.plan))
 const spend = computed(() => meter(props.plan.spent_usd, props.plan.cap_usd))
@@ -100,6 +113,7 @@ const tips = computed(() => {
     if (s.added_by === 'adapt') out.push(`Step ${s.n} was added from an earlier result, within your cap.`)
   }
   if (p.pause?.kind === 'team_cap') out.push(p.pause.message)
+  if (p.cap_stuck) out.push(p.cap_stuck)
   if (p.simulated) out.push('Results come from simulated buyers.')
   return out
 })

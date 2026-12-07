@@ -4,7 +4,7 @@
     <ComboboxRoot v-model="model" v-model:open="open" ignore-filter :reset-search-term-on-blur="false" :reset-search-term-on-select="false" open-on-click class="pp-root">
       <ComboboxAnchor class="pp-anchor">
         <Search :size="15" class="pp-search" aria-hidden="true" />
-        <ComboboxInput :id="inputId" v-model="term" class="pp-input" :display-value="nameOf" placeholder="Search by name, city, country or segment" autocomplete="off" @focus="onFocus" />
+        <ComboboxInput :id="inputId" v-model="term" class="pp-input" :display-value="nameOf" placeholder="Search by name, city, country or segment" autocomplete="off" @focus="onFocus" @input="edited = true" />
         <ComboboxTrigger class="pp-trigger" aria-label="Show people"><ChevronDown :size="16" aria-hidden="true" /></ComboboxTrigger>
       </ComboboxAnchor>
       <ComboboxContent class="pp-content" position="popper" :side-offset="4" :avoid-collisions="true" :collision-padding="8">
@@ -16,7 +16,7 @@
             <ComboboxItem v-for="p in g.items" :key="p.agent_id" :value="String(p.agent_id)" class="pp-item" :text-value="p.name || `Person ${p.agent_id}`">
               <span class="pp-name">{{ p.name || `Person ${p.agent_id}` }}</span>
               <span class="pp-where">{{ [p.city, p.country].filter(Boolean).join(', ') || 'No place saved' }}</span>
-              <span v-if="verdicts[String(p.agent_id)]" class="pp-verdict" :class="verdicts[String(p.agent_id)]">{{ VERDICT_LABELS[verdicts[String(p.agent_id)]] }}</span>
+              <VerdictChip v-if="verdicts[String(p.agent_id)]" class="pp-verdict" :verdict="verdicts[String(p.agent_id)]" />
               <ComboboxItemIndicator class="pp-check"><Check :size="14" aria-hidden="true" /></ComboboxItemIndicator>
             </ComboboxItem>
           </ComboboxGroup>
@@ -32,7 +32,8 @@
 import { computed, ref, useId, watch } from 'vue'
 import { ComboboxAnchor, ComboboxContent, ComboboxEmpty, ComboboxGroup, ComboboxInput, ComboboxItem, ComboboxItemIndicator, ComboboxLabel, ComboboxRoot, ComboboxTrigger, ComboboxViewport } from 'reka-ui'
 import { Check, ChevronDown, Search } from 'lucide-vue-next'
-import { VERDICT_LABELS, searchPeople, segmentPalette } from '../../workspace/geoPlace'
+import VerdictChip from './VerdictChip.vue'
+import { searchPeople, segmentPalette } from '../../workspace/geoPlace'
 
 const props = defineProps({
   people: { type: Array, default: () => [] },
@@ -42,15 +43,18 @@ const props = defineProps({
   limit: { type: Number, default: 50 }
 })
 const model = defineModel({ type: String, default: '' })
-const open = ref(false), term = ref('')
+// edited: the reader has typed since the input last showed the chosen name, so the text is a search
+const open = ref(false), term = ref(''), edited = ref(false)
 const inputId = `pp-${useId()}`
 const byId = computed(() => new Map(props.people.map((p) => [String(p.agent_id), p])))
 const nameOf = (id) => { const p = byId.value.get(String(id ?? '')); return p ? p.name || `Person ${p.agent_id}` : '' }
 // the input shows the chosen name; until the reader types something else, the list shows everyone
 // after a choice (or a selection made elsewhere, such as the map) the input shows that person's name
-watch([model, () => props.people.length], () => { term.value = nameOf(model.value) }, { immediate: true })
-watch(open, (v) => { if (!v) term.value = nameOf(model.value) })
-const query = computed(() => (term.value.trim() === nameOf(model.value) ? '' : term.value.trim()))
+watch([model, () => props.people.length], () => { term.value = nameOf(model.value); edited.value = false }, { immediate: true })
+watch(open, (v) => { if (!v) { term.value = nameOf(model.value); edited.value = false } })
+// until the reader types, the input only shows the chosen name and the list shows everyone; once they type, even the
+// same name is a search (two people can share it)
+const query = computed(() => (edited.value ? term.value.trim() : ''))
 const found = computed(() => searchPeople(props.people, query.value, props.limit))
 const palette = computed(() => segmentPalette([...new Set(props.people.map((p) => p.segment || 'Unspecified segment'))]))
 const colorOf = (seg) => palette.value.colorOf(seg)
@@ -85,10 +89,7 @@ function onFocus(e) { e.target?.select?.() }
 .pp :deep(.pp-item[data-state='checked'] .pp-name) { font-weight: 700; }
 .pp :deep(.pp-name) { grid-area: name; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pp :deep(.pp-where) { grid-area: where; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pp :deep(.pp-verdict) { grid-area: verdict; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid currentColor; }
-.pp :deep(.pp-verdict.yes) { color: var(--yes); }
-.pp :deep(.pp-verdict.maybe) { color: var(--maybe); }
-.pp :deep(.pp-verdict.no) { color: var(--no); }
+.pp :deep(.pp-verdict) { grid-area: verdict; }
 .pp :deep(.pp-check) { grid-area: check; color: var(--accent, #25785d); }
 @media (pointer: coarse) { .pp :deep(.pp-item) { min-height: 44px; } }
 </style>

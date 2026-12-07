@@ -74,8 +74,12 @@ BACKOFF_S = _env_float("MM_AUTOPILOT_BACKOFF_S", 5.0)
 TICK_S = _env_float("MM_AUTOPILOT_TICK_S", 3.0)
 JOB_TIMEOUT_S = _env_float("MM_AUTOPILOT_JOB_TIMEOUT_S", 6 * 3600)
 STOP_GRACE_S = _env_float("MM_AUTOPILOT_STOP_GRACE_S", 20.0)
-PENDING_S = 30.0
-FALLBACK_CHARS = 300                # a fallback is shown on the plan card in full, so it is kept this short                    # a stretch being queued counts as active this long
+PENDING_S = 30.0                    # a stretch being queued counts as active this long
+FALLBACK_CHARS = 300                # a fallback is shown on the plan card in full, so it is kept this short
+KILL_AFTER = 5                      # ticks of SIGTERM before a stuck job's process group gets SIGKILL
+STUCK_S = _env_float("MM_AUTOPILOT_STUCK_S", 600.0)   # then, past this, the user is told how to lift the cap
+CLEAR_HINT = ("Its worker does not stop, so its spending cap stays reached and blocks model calls on this server. "
+              "Lift it with “Lift the cap” on this plan, or run: python backend/claude_cli/mirofish.py spend-cap --clear")
 
 
 class PlanError(ValueError):
@@ -897,7 +901,7 @@ class Autopilot:
             self.event(plan, f"Started: {step['label']}" + (f" (try {step['attempts']})" if step["attempts"] > 1 else ""),
                        step["id"], kind="start")
             return {"step": copy.deepcopy(step), "args": args, "remaining": remaining, "plan_id": plan["id"],
-                    "allowed_urls": plan.get("allowed_urls") or []}
+                    "allowed_urls": plan.get("allowed_urls") or [], "owner": _owner(plan, step)}
 
     def _book(self, plan: Dict[str, Any], step: Dict[str, Any], spent: Optional[float]) -> float:
         """Add a spend step's spend: the measured figure, or its estimate when nothing was measured."""
@@ -965,7 +969,8 @@ class Autopilot:
                 args = {**args, "config": cfg}
                 answers = {"approve_spend": {"action": "accept", "content": {"decision": "run"}}}
         try:
-            result = self.ex.call(name, args, answers=answers, allowed_urls=action["allowed_urls"], approval=approval)
+            result = self.ex.call(name, args, answers=answers, allowed_urls=action["allowed_urls"], approval=approval,
+                                  owner=action.get("owner"))
         except Exception as e:  # noqa: BLE001 - the step's failure, shown in the timeline
             return {"error": (str(e) or type(e).__name__)[:600], "spent": _lift(cap_id)}
         if isinstance(result, dict) and result.get("job_id") and "result_path" in result:
@@ -1041,7 +1046,7 @@ class Autopilot:
         options = {"user": ["resume", "stop"], "cap": ["raise_cap", "skip", "stop"],
                    "out_of_plan": ["approve_step", "skip", "stop"], "failed": ["retry", "skip", "stop"],
                    "restart": ["approve_step", "skip", "stop"], "grew": ["approve_step", "skip", "stop"],
-                   "team_cap": ["skip", "stop"]}[kind]
+                   "team_cap": ["skip", "stop"], "stuck": ["stop"]}[kind]
         plan["status"] = PAUSED
         plan["pause"] = {"kind": kind, "step": step["id"] if step else None, "message": message, "options": options}
         if kind == "cap" and step:
@@ -1109,29 +1114,58 @@ class Autopilot:
         if step and step["status"] == STEP_RUNNING and step.get("job"):
             js = self._job_status(step["job"]["id"])
             state = js.get("status")
-            if state == "running" and self.clock() - float(step["job"].get("started") or 0) < JOB_TIMEOUT_S:
-                tail = [line for line in js.get("log_tail") or [] if str(line).strip()]
-                note = _short(tail[-1], 160) if tail else "Running in the background…"
-                mt_cap = None if step.get("mt_cap_id") or step["tool"] != "market_test" else self._find_mt_cap(step)
-                if note != step.get("note") or mt_cap:
-                    def seen(p):
-                        _set_note(p, step["id"], note)
-                        if mt_cap:                    # the market test's own cap, matched by its exact run folder
-                            for s_ in p["steps"]:
-                                if s_["id"] == step["id"]:
-                                    s_["mt_cap_id"] = mt_cap
-                    self.mutate(plan_id, seen)
+            alive = self._job_alive(step["job"])              # None: cannot tell, so treated as still running
+            ended = state in ("done", "succeeded", "failed", "cancelled")
+            if state == "running" and alive is False:
+                state, ended = "lost (its worker stopped)", True
+            if ended and (alive is True or (alive is None and state == "cancelled")):
+                return                    # its file says it ended, but its worker runs (or may: another writer said so)
+            if not ended:
+                if self.clock() - float(step["job"].get("started") or 0) < JOB_TIMEOUT_S and not step.get("timed_out"):
+                    tail = [line for line in js.get("log_tail") or [] if str(line).strip()]
+                    note = _short(tail[-1], 160) if tail else "Running in the background…"
+                    mt_cap = None if step.get("mt_cap_id") or step["tool"] != "market_test" else self._find_mt_cap(step)
+                    if note != step.get("note") or mt_cap:
+                        def seen(p):
+                            _set_note(p, step["id"], note)
+                            if mt_cap:                # the market test's own cap, matched by its exact run folder
+                                for s_ in p["steps"]:
+                                    if s_["id"] == step["id"]:
+                                        s_["mt_cap_id"] = mt_cap
+                        self.mutate(plan_id, seen)
+                    return
+                # past the time limit: stop it; its caps stay reached until it (and its simulation) is gone
+                self._hold_caps(step)
+                self._stop_market_sim(step)
+                tries = int(step.get("stop_tries") or 0) + 1
+                self._signal_stop(step["job"], tries)
+                stuck = self.clock() - float(step.get("stop_at") or self.clock()) >= STUCK_S
+
+                def stopping(p):
+                    for s_ in p["steps"]:
+                        if s_["id"] == step["id"]:
+                            s_.update(timed_out=True, stop_tries=tries, stop_at=s_.get("stop_at") or self.clock(),
+                                      note="Past the time limit; stopping its background job…")
+                    if stuck and p["status"] == RUNNING:
+                        self._pause(p, "stuck", next(s_ for s_ in p["steps"] if s_["id"] == step["id"]),
+                                    f"“{step['label']}” ran past the time limit and does not stop. " + CLEAR_HINT)
+                self.mutate(plan_id, stopping)
                 return
-            if state == "running":
-                self._cancel_job(step)
-                outcome = {"error": f"the background job ran longer than {JOB_TIMEOUT_S / 3600:.0f} h and was stopped",
-                           "spent": self._job_spent(step)}
-            elif state in ("done", "succeeded"):
+            if step["tool"] == "market_test" and state not in ("done", "succeeded"):
+                self._stop_market_sim(step)
+                if self._market_sim_busy(step):           # the CLI is gone, its simulation may still spend
+                    self._hold_caps(step)
+                    self.mutate(plan_id, lambda p: _set_note(p, step["id"], "Waiting for its simulation to stop…"))
+                    return
+            if state in ("done", "succeeded"):
                 res = js.get("result")
                 if isinstance(res, dict) and res.get("error") and len(res) <= 3:
                     outcome = {"error": str(res["error"])[:600], "spent": self._job_spent(step)}
                 else:
                     outcome = {"result": res if res is not None else {"stage": "done"}, "spent": self._job_spent(step)}
+            elif step.get("timed_out"):
+                outcome = {"error": f"the background job ran longer than {JOB_TIMEOUT_S / 3600:.0f} h and was stopped",
+                           "spent": self._job_spent(step)}
             else:
                 tail = " ".join(str(x) for x in (js.get("log_tail") or [])[-3:])
                 outcome = {"error": ("the background job " + str(state or "was lost")
@@ -1199,8 +1233,8 @@ class Autopilot:
 
     def _reattach(self, plan: Dict[str, Any], step: Dict[str, Any]) -> bool:
         """A step whose process stopped between starting a background job and saving its id: find that job among
-        the MCP server's job files (started after the step's "starting" marker, same tool, a market test by its
-        exact config) and watch it again instead of starting a second one."""
+        the MCP server's job files by the owner written into its metadata (this plan, this step, this workspace,
+        this attempt; never a label or a path) and watch it again instead of starting a second one."""
         starting = step.get("starting") or {}
         since = float(starting.get("at") or step.get("started_at") or 0)
         if not since:
@@ -1210,7 +1244,8 @@ class Autopilot:
         except Exception:  # noqa: BLE001 - no job files: nothing to reattach
             return False
         taken = {s["job"]["id"] for s in plan["steps"] if isinstance(s.get("job"), dict)}
-        found = [m for m in metas if m.get("id") not in taken and _job_matches(step, m)]
+        mine = _owner(plan, step)
+        found = [m for m in metas if m.get("id") not in taken and m.get("owner") == mine]
         if len(found) != 1:
             return False
         meta = found[0]
@@ -1226,7 +1261,12 @@ class Autopilot:
         if step["tool"] != "market_test":
             return None
         cap = step.get("mt_cap_id") or self._find_mt_cap(step)
-        return _lift(cap) if cap else None
+        if not cap:
+            return None
+        self._stop_market_sim(step)
+        if self._market_sim_busy(step):
+            return None                   # its simulation may still spend: the cap stays until it has stopped
+        return _lift(cap)
 
     def _job_status(self, job_id: str) -> Dict[str, Any]:
         try:
@@ -1298,12 +1338,60 @@ class Autopilot:
             def lift(p):
                 keep = []
                 for item in p.get("caps_to_lift") or []:
-                    if self.clock() - float(item.get("at") or 0) >= STOP_GRACE_S:
-                        spend_cap.disarm(item.get("cap_id"))
-                    else:
+                    st = spend_cap.status()
+                    if not st or st.get("cap_id") != item.get("cap_id"):
+                        continue                      # lifted by hand (spend-cap --clear) or lapsed: nothing to hold
+                    if self.clock() - float(item.get("at") or 0) < STOP_GRACE_S:
                         keep.append(item)
+                        continue
+                    job = {"id": item["job"], "pid": item.get("pid")} if item.get("job") else None
+                    running = job is not None and self._job_alive(job) is not False     # None counts as running
+                    busy = False
+                    if item.get("sim") or item.get("project"):
+                        try:
+                            self.ex.stop_simulation(item.get("sim"), item.get("project"))
+                            busy = bool(self.ex.simulation_busy(item.get("sim"), item.get("project")))
+                        except Exception:  # noqa: BLE001 - cannot tell: keep the cap
+                            busy = True
+                    if running or busy:
+                        # still able to spend: the cap stays reached; SIGTERM, then SIGKILL, then tell the user
+                        item["tries"] = int(item.get("tries") or 0) + 1
+                        if running:
+                            self._signal_stop(job, item["tries"])
+                        if self.clock() - float(item.get("at") or 0) >= STUCK_S and not p.get("cap_stuck"):
+                            p["cap_stuck"] = CLEAR_HINT
+                            self.event(p, "A stopped step does not end. " + CLEAR_HINT, item.get("step"), kind="stop")
+                        keep.append(item)
+                        continue
+                    spent = _lift(item.get("cap_id"))
+                    step = next((s_ for s_ in p["steps"] if s_["id"] == item.get("step")), None)
+                    if spent is not None and step is not None and step["cost"] == T.SPEND:
+                        delta = float(spent) - float(step.pop("estimate_booked", 0) or 0)   # the ledger replaces it
+                        step["spent_usd"] = round(float(step.get("spent_usd") or 0) + delta, 4)
+                        p["spent_usd"] = round(float(p.get("spent_usd") or 0) + delta, 4)
                 p["caps_to_lift"] = keep
+                if not keep:
+                    p.pop("cap_stuck", None)
             self.mutate(row["id"], lift)
+
+    def lift_cap(self, plan_id: str, *, workspace: str, user: Optional[str]) -> Dict[str, Any]:
+        """Lift the caps a stopped plan still holds (an editor's choice, after a confirmation in the app): what was
+        spent under each is booked from the ledger, then the cap is disarmed."""
+        def go(p):
+            if p["status"] != STOPPED or not p.get("caps_to_lift"):
+                raise PlanError("This plan holds no spending cap.", 409)
+            for item in p["caps_to_lift"]:
+                spent = _lift(item.get("cap_id"))
+                step = next((s_ for s_ in p["steps"] if s_["id"] == item.get("step")), None)
+                if spent is not None and step is not None and step["cost"] == T.SPEND:
+                    delta = float(spent) - float(step.pop("estimate_booked", 0) or 0)
+                    step["spent_usd"] = round(float(step.get("spent_usd") or 0) + delta, 4)
+                    p["spent_usd"] = round(float(p.get("spent_usd") or 0) + delta, 4)
+            p["caps_to_lift"] = []
+            p.pop("cap_stuck", None)
+            self.event(p, "You lifted the spending cap this plan still held.", kind="approval")
+        self.mutate(plan_id, go, workspace)
+        return self.get(plan_id, workspace)
 
     # ---- 4. control ----------------------------------------------------------------------------------
     def pause(self, plan_id: str, *, workspace: str) -> Dict[str, Any]:
@@ -1433,9 +1521,15 @@ class Autopilot:
                     caps.append(cap)
         if step.get("cap_id"):
             caps.append(step["cap_id"])
+        job = step.get("job") or {}
+        sim, project = self._sim_ids(step) if step["tool"] == "market_test" else (None, None)
+        if sim or project:
+            self._stop_market_sim(step)
         for cap_id in caps:
             spend_cap.mark_reached(cap_id)
-            plan.setdefault("caps_to_lift", []).append({"cap_id": cap_id, "at": self.clock()})
+            plan.setdefault("caps_to_lift", []).append({"cap_id": cap_id, "at": self.clock(), "step": step["id"],
+                                                        "job": job.get("id"), "pid": job.get("pid"),
+                                                        "sim": sim, "project": project, "tries": 0})
         step.update(status=STEP_FAILED, note="Stopped by you; its background job was cancelled.", job=None,
                     cap_id=None, finished_at=self.clock())
         if step["cost"] == T.SPEND and step.get("spent_usd", 0) == 0:
@@ -1445,9 +1539,86 @@ class Autopilot:
             plan["spent_usd"] = round(float(plan.get("spent_usd") or 0) + est, 4)
         self.event(plan, f"Cancelled: {step['label']}.", step["id"], kind="stop")
 
+    def _hold_caps(self, step: Dict[str, Any]) -> None:
+        """Mark the step's caps reached (no new model call), leaving them armed."""
+        from ...utils import spend_cap
+        for cap in (step.get("cap_id"), step.get("mt_cap_id") or (self._find_mt_cap(step) if step["tool"] == "market_test" else None)):
+            if cap:
+                spend_cap.mark_reached(cap)
+
+    def _signal_stop(self, job: Dict[str, Any], tries: int) -> None:
+        """SIGTERM a job that should stop; from the KILL_AFTER-th try on, SIGKILL its process group instead."""
+        if not job or not job.get("id"):
+            return
+        try:
+            if tries < KILL_AFTER:
+                self.ex.cancel_job(job["id"], job.get("pid"), wait_s=0)
+            elif tries == KILL_AFTER or tries % 20 == 0:          # SIGKILL once, then now and then, not every tick
+                self.ex.kill_job(job["id"], job.get("pid"))
+        except Exception:  # noqa: BLE001
+            logger.exception("autopilot: cannot signal tool job")
+
+    def _sim_ids(self, step: Dict[str, Any]) -> Tuple[Optional[str], Optional[str]]:
+        """A market test's simulation and project, from its results or its run folder's saved files."""
+        sim = project = None
+        for source in (step.get("result"), step.get("start_result")):
+            if isinstance(source, dict):
+                sim = sim or source.get("simulation_id")
+                project = project or source.get("project_id")
+        folders = list(self._mt_dirs(step))
+        run = _run_of(step)
+        if run:
+            try:
+                from ...api import runs
+                folders.append(str(runs.runs_root() / run))
+            except Exception:  # noqa: BLE001
+                pass
+        for folder in folders:
+            for name in ("run_manifest.json", "simulation.json"):
+                try:
+                    with open(os.path.join(folder, name), encoding="utf-8") as f:
+                        data = json.load(f)
+                except (OSError, ValueError):
+                    continue
+                if isinstance(data, dict):
+                    sim = sim or data.get("simulation_id")
+                    project = project or data.get("project_id")
+        return (str(sim) if sim else None), (str(project) if project else None)
+
+    def _stop_market_sim(self, step: Dict[str, Any]) -> None:
+        if step["tool"] != "market_test":
+            return
+        sim, project = self._sim_ids(step)
+        if sim or project:
+            try:
+                self.ex.stop_simulation(sim, project)
+            except Exception:  # noqa: BLE001
+                logger.exception("autopilot: cannot stop the market test's simulation")
+
+    def _market_sim_busy(self, step: Dict[str, Any]) -> bool:
+        if step["tool"] != "market_test":
+            return False
+        sim, project = self._sim_ids(step)
+        if not (sim or project):
+            return False
+        try:
+            return bool(self.ex.simulation_busy(sim, project))
+        except Exception:  # noqa: BLE001 - cannot tell: keep the cap
+            return True
+
+    def _job_alive(self, job: Dict[str, Any]) -> Optional[bool]:
+        """Whether a background job's worker still runs (None: cannot tell, e.g. no pid was recorded)."""
+        job_id = job.get("id") if isinstance(job, dict) else None
+        if not job_id:
+            return False
+        try:
+            return self.ex.job_alive(job_id, job.get("pid"))
+        except Exception:  # noqa: BLE001
+            return None
+
     def _cancel_job(self, step: Dict[str, Any]) -> None:
         try:
-            self.ex.cancel_job(step["job"]["id"], step["job"].get("pid"))
+            self.ex.cancel_job(step["job"]["id"], step["job"].get("pid"), wait_s=0)   # never wait inside a write
         except Exception:  # noqa: BLE001
             logger.exception("autopilot: cannot cancel tool job")
 
@@ -1570,7 +1741,7 @@ class Autopilot:
         lines = [f"**{heading}**", ""]
         if verdict:
             lines.append(f"**Verdict:** {verdict}" + (f" ({people} people)" if people else "") + ".")
-        if block.get("results"):
+        if block.get("results"):                                        # [routing] the run's key results
             lines += ["", "**Results**"] + [f"- {r}" for r in block["results"]]
         if did:
             lines += ["", "**What it did**"] + [f"- {d}" for d in did]
@@ -1675,15 +1846,10 @@ def _approver(plan: Dict[str, Any]) -> str:
     return str((plan.get("approval") or {}).get("by") or plan.get("user_id") or "")
 
 
-def _job_matches(step: Dict[str, Any], meta: Dict[str, Any]) -> bool:
-    """A job file that belongs to this step: a market test by its exact config file, other tools by job label."""
-    args = [str(a) for a in meta.get("args") or []]
-    if step["tool"] == "market_test":
-        name = str(((step.get("args") or {}).get("config") or {}).get("name") or "")
-        want = os.path.join("scenarios", name, "market_test.json")
-        return bool(name) and any(a.endswith(os.sep + want) or a == want for a in args)
-    label = str(meta.get("label") or "").replace("-", "_")
-    return bool(label) and (label == step["tool"] or step["tool"].startswith(label) or label.startswith(step["tool"]))
+def _owner(plan: Dict[str, Any], step: Dict[str, Any]) -> Dict[str, str]:
+    """The identity written into a background job's metadata, and matched exactly to find it again."""
+    return {"plan": str(plan["id"]), "step": str(step["id"]), "workspace": str(plan.get("workspace_id") or ""),
+            "attempt": str(int(step.get("attempts") or 0))}
 
 
 def _enter_scope(plan: Dict[str, Any]):
@@ -1823,4 +1989,5 @@ def view(plan: Dict[str, Any]) -> Dict[str, Any]:
             "cap_usd": approval.get("cap_usd") if approval else None, "pause": plan.get("pause"),
             "pausing": plan.get("control") == "pause", "events": (plan.get("events") or [])[-60:],
             "summary": plan.get("summary"), "active": plan["status"] == RUNNING,
+            "caps_held": len(plan.get("caps_to_lift") or []), "cap_stuck": plan.get("cap_stuck"),
             "simulated": any(s.get("simulated") for s in plan["steps"])}

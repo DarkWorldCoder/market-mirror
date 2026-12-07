@@ -19,7 +19,9 @@ from app.services import workspace_oauth as oauth
 from fake_oauth import AUTH, MCP_URL, FakeWorld
 
 H = {"X-Setup-Token": "oauth-test"}
-CALLBACK = "http://localhost/api/workspace/connectors/oauth/callback"
+CALLBACK_BASE = "/api/workspace/connectors/oauth/callback"
+CALLBACK = "http://localhost" + CALLBACK_BASE + "/" + oauth.issuer_key(AUTH)
+PROVIDER = "fake.example"          # from the verified issuer host, never the server's resource_name
 
 
 @pytest.fixture
@@ -108,10 +110,10 @@ def test_test_detects_oauth_through_the_401_header(client, world):
     data = client.post("/api/workspace/connectors/test", headers=H, json={"url": MCP_URL}).json["data"]
     assert data["status"] == "auth_required"
     assert data["auth"]["type"] == "oauth" and data["auth"]["usable"] is True
-    assert data["auth"]["provider"] == "Fake Ads"
+    assert data["auth"]["provider"] == PROVIDER and data["auth"]["issuer_host"] == "auth.fake.example"
     assert data["auth"]["registration"] == "dynamic"
     assert data["auth"]["redirect_uri"] == CALLBACK
-    assert data["error"] == "Sign in with Fake Ads to use this server."
+    assert data["error"] == f"Sign in with {PROVIDER} to use this server."
     paths = [(host, path) for host, _, path, _, _ in world.requests]
     assert paths == [("mcp.fake.example", "/mcp"), ("mcp.fake.example", "/.well-known/oauth-protected-resource/mcp"),
                      ("auth.fake.example", "/.well-known/oauth-authorization-server")]
@@ -164,7 +166,7 @@ def test_sign_in_with_dynamic_registration_pkce_state_and_resource(client, world
     listed = seen(client.get("/api/workspace/connectors", headers=H)).json["data"][0]
     assert listed["status"] == "connected"
     assert listed["auth"]["signed_in"] is True and listed["auth"]["account"] == "ada@example.com"
-    assert listed["auth"]["provider"] == "Fake Ads"
+    assert listed["auth"]["provider"] == PROVIDER and listed["auth"]["issuer_host"] == "auth.fake.example"
     assert [tool["name"] for tool in listed["tools"]] == ["ads_report"]
     row = stored(tmp_path)
     assert row["oauth"]["access_token"] in world.access
@@ -189,15 +191,16 @@ def test_state_mismatch_missing_cookie_and_replay_are_rejected(client, world, tm
     query = parse_qs(back.query)
     wrong = client.get(f"{back.path}?code={query['code'][0]}&state=not-the-state")
     assert wrong.status_code == 400 and "expired or was already used" in wrong.get_data(as_text=True)
-    # The right state from a browser that did not start sign-in (no binding cookie).
+    # The right state from a browser that did not start sign-in (no binding cookie) is refused and does not use it up.
     other = create_app().test_client()
     stranger = other.get(back.path + "?" + back.query, environ_base={"REMOTE_ADDR": "127.0.0.1"})
     assert stranger.status_code == 400 and "another browser" in stranger.get_data(as_text=True)
-    # The state is single use: the stranger's attempt spent it.
-    replay = client.get(back.path + "?" + back.query)
-    assert replay.status_code == 400
     assert "access_token" not in stored(tmp_path)["oauth"]
     assert not [r for r in world.token_requests if r["grant_type"] == "authorization_code"]
+    # The browser that started sign-in still finishes it, once.
+    assert client.get(back.path + "?" + back.query).status_code == 200
+    replay = client.get(back.path + "?" + back.query)
+    assert replay.status_code == 400 and "already used" in replay.get_data(as_text=True)
 
 
 def test_issuer_mismatch_and_denied_consent(client, world, tmp_path):
@@ -209,7 +212,7 @@ def test_issuer_mismatch_and_denied_consent(client, world, tmp_path):
     assert mixed.status_code == 400 and "different service" in mixed.get_data(as_text=True)
     url = start(client, connector["id"]).json["data"]["authorization_url"]
     state = parse_qs(urlsplit(url).query)["state"][0]
-    denied = client.get(f"/api/workspace/connectors/oauth/callback?error=access_denied&state={state}")
+    denied = client.get(f"{CALLBACK_BASE}/{oauth.issuer_key(AUTH)}?error=access_denied&state={state}")
     assert denied.status_code == 400 and "cancelled" in denied.get_data(as_text=True)
     assert "access_token" not in stored(tmp_path)["oauth"]
 
@@ -319,11 +322,11 @@ def test_without_pkce_support_sign_in_is_refused(client, monkeypatch):
 
 
 def test_callback_only_on_this_computer_and_without_the_api_token(client, world, monkeypatch):
-    remote = client.get("/api/workspace/connectors/oauth/callback?state=x&code=y", environ_base={"REMOTE_ADDR": "10.0.0.9"})
+    remote = client.get(f"{CALLBACK_BASE}/abc?state=x&code=y", environ_base={"REMOTE_ADDR": "10.0.0.9"})
     assert remote.status_code == 403
     monkeypatch.setenv("MM_API_AUTH_TOKEN", "t" * 40)
     assert client.get("/api/workspace/connectors", headers=H).status_code == 401
-    page = client.get("/api/workspace/connectors/oauth/callback?state=unknown&code=y")
+    page = client.get(f"{CALLBACK_BASE}/abc?state=unknown&code=y")
     assert page.status_code == 400 and "expired or was already used" in page.get_data(as_text=True)
     assert client.post("/api/workspace/connectors/mcp_000000000000/oauth/start").status_code == 401
 

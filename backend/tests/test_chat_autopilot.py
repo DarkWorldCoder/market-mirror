@@ -5,6 +5,7 @@ spend cap armed at what is left), an out-of-plan step pausing, retry then pause,
 jobs, resuming after a restart without spending twice, and workspace isolation (service and API).
 """
 import copy
+import json
 import math
 import os
 import secrets
@@ -40,8 +41,11 @@ class APExecutor(FakeExecutor):
         self.bg = jobs if jobs is not None else {}
         self.cancelled = []
         self.caps_seen = []
+        self.owners = []
+        self.killed, self.sims_stopped, self.sim_busy = [], [], False
 
-    def call(self, name, args, *, answers=None, allowed_urls=None, approval=None):
+    def call(self, name, args, *, answers=None, allowed_urls=None, approval=None, owner=None):
+        self.owners.append((name, copy.deepcopy(owner)))
         self.caps_seen.append((name, copy.deepcopy(spend_cap.status())))
         if name in self.job_tools:
             self.attempts.append((name, copy.deepcopy(args), answers))
@@ -50,7 +54,8 @@ class APExecutor(FakeExecutor):
             value = self.results.get(name, {"stage": "done", "tool": name})
             cfg_name = ((args or {}).get("config") or {}).get("name") or "x"
             self.bg[jid] = {"status": "running", "result": value, "label": name.replace("_", "-"),
-                            "args": ["cli", name.replace("_", "-"), f"/fake/home/scenarios/{cfg_name}/market_test.json"]}
+                            "args": ["cli", name.replace("_", "-"), f"/fake/home/scenarios/{cfg_name}/market_test.json"],
+                            "owner": copy.deepcopy(owner), "pid": 4242}
             return {"job_id": jid, "label": name, "status": "running", "result_path": f"/fake/{jid}.out"}
         return super().call(name, args, answers=answers, allowed_urls=allowed_urls, approval=approval)
 
@@ -68,13 +73,33 @@ class APExecutor(FakeExecutor):
 
     def find_jobs(self, since, until):
         """The job files: every background job this fake started (started inside the window asked for)."""
-        return [{"id": jid, "label": j["label"], "args": j["args"], "started": since, "status": j["status"]}
-                for jid, j in self.bg.items()]
+        return [{"id": jid, "label": j["label"], "args": j["args"], "started": since, "status": j["status"],
+                 "owner": j.get("owner"), "pid": j.get("pid")} for jid, j in self.bg.items()]
 
-    def cancel_job(self, job_id, pid=None):
+    def job_alive(self, job_id, pid=None):
+        j = self.bg.get(job_id)
+        if not j:
+            return False
+        alive = j.get("alive", j["status"] == "running")
+        return None if alive is None else bool(alive)
+
+    def kill_job(self, job_id, pid=None):
+        self.killed.append(job_id)
+        j = self.bg.get(job_id)
+        if j is not None and j.get("unkillable") != "always":
+            j.update(status="cancelled", alive=False)
+        return True
+
+    def stop_simulation(self, simulation_id, project_id=None):
+        self.sims_stopped.append((simulation_id, project_id))
+
+    def simulation_busy(self, simulation_id, project_id=None):
+        return self.sim_busy
+
+    def cancel_job(self, job_id, pid=None, wait_s=3.0):
         self.cancelled.append(job_id)
-        if job_id in self.bg:
-            self.bg[job_id]["status"] = "cancelled"
+        if job_id in self.bg and not self.bg[job_id].get("unkillable"):
+            self.bg[job_id].update(status="cancelled", alive=False)
         return True
 
     def simulation_people(self, simulation_id):
@@ -826,9 +851,11 @@ def test_review_4_b_a_market_test_past_the_time_limit_has_its_cap_read_and_lifte
     assert svc.get(pid)["steps"][0]["mt_cap_id"] == cap_id
     spend_cap.charge_tokens("claude-haiku-4-5", 200_000, 0)          # $0.20
     svc.clock.t += A.JOB_TIMEOUT_S + 1
-    svc.tick()
+    svc.tick()                                                       # stopped; the cap is held while it may run
+    assert ex.cancelled and spend_cap.status()["reached"] is True
+    svc.tick()                                                       # its worker is confirmed gone: read and lifted
     plan = svc.get(pid)
-    assert ex.cancelled and spend_cap.status() is None
+    assert spend_cap.status() is None
     assert plan["steps"][0]["spent_usd"] == pytest.approx(0.20)
 
 
@@ -997,7 +1024,7 @@ def test_review2_2_a_job_started_just_before_a_crash_is_reattached_not_run_twice
     sched.queue.clear()
     action = svc.mutate(pid, lambda p: svc._next(p, "job1"))
     assert svc.get(pid)["steps"][0]["starting"]["out_dirs"]          # the marker is saved before the call
-    ex.call("market_test", action["args"], answers={"approve_spend": {}})   # the job starts, then the process dies
+    ex.call("market_test", action["args"], answers={"approve_spend": {}}, owner=action["owner"])   # then the process dies
     sched.jobs["job1"] = "needs_approval"
     svc.tick()
     plan = svc.get(pid)
@@ -1088,3 +1115,262 @@ def test_review2_6_a_held_stretch_does_not_claim_a_restart_when_it_was_an_error(
     svc.tick()
     message = svc.get(pid)["pause"]["message"]
     assert "The server restarted" not in message and "server restart or a connection error" in message
+
+
+# ---------------------------------------------------------------------------------------------- review round 3 (PR #960)
+
+def test_review3_1_a_job_is_reattached_only_by_its_exact_owner():
+    steps = [{"tool": "cli", "phase": "test", "args": {"args": ["survey", "--simulation", SIM]}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"cli"}))
+    pid = _running(svc, sched, steps, cap=2.0)
+    sched.queue.clear()
+    action = svc.mutate(pid, lambda p: svc._next(p, "job1"))
+    assert action["owner"] == {"plan": pid, "step": "s1", "workspace": WS, "attempt": "1"}
+    # another plan's (or workspace's) cli job started at the same moment is never taken
+    for other in ({**action["owner"], "plan": "apl_" + "0" * 20}, {**action["owner"], "workspace": "ws_other"},
+                  {**action["owner"], "attempt": "2"}, None):
+        ex.call("cli", action["args"], owner=other)
+    sched.jobs["job1"] = "needs_approval"
+    svc.tick()
+    plan = svc.get(pid)
+    assert plan["status"] == A.PAUSED and plan["pause"]["kind"] == "restart" and not plan["steps"][0].get("job")
+    assert ex.cancelled == []                                        # nobody else's job was touched
+
+
+def test_review3_1_the_mcp_job_metadata_records_the_owner_and_the_worker_its_pid(tmp_path, monkeypatch):
+    import subprocess
+    import sys as _sys
+    import time as _time
+    from app.services.chat_agent.bridge import Executor, MCP_PATH
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ex = Executor()
+    m = ex.m
+
+    class Proc:
+        pid = 999999
+
+        def poll(self):
+            return 0
+    started = {}
+    t0 = _time.time()
+    owner = {"plan": "apl_" + "1" * 20, "step": "s2", "workspace": WS, "attempt": "1"}
+    with monkeypatch.context() as mp:                                # no real worker for this part
+        mp.setattr(m.subprocess, "Popen", lambda *a, **k: Proc())
+        mp.setattr(m, "call", lambda name, args, ctx: started.setdefault("job", m.job(["cli", "survey"], "survey")))
+        ex.call("doctor", {}, owner=owner)
+    assert m.JOB_OWNER.get() is None                                 # set only for that call
+    found = ex.find_jobs(t0 - 1, t0 + 60)
+    assert [j["owner"] for j in found] == [owner] and found[0]["id"] == started["job"]["job_id"]
+
+    # the worker writes its own pid into the metadata as it starts
+    meta = tmp_path / "meta.json"
+    meta.write_text('{"id": "abcdef0123", "started": 1, "status": "running"}')
+    mm = tmp_path / "mm.sh"
+    mm.write_text("exit 0\n")
+    worker = os.path.join(os.path.dirname(MCP_PATH), "job_worker.py")
+    subprocess.run([_sys.executable, worker, str(mm), str(meta), str(tmp_path / "out"), str(tmp_path / "log")],
+                   check=True, timeout=30)
+    data = json.loads(meta.read_text())
+    assert isinstance(data["pid"], int) and data["status"] == "done"
+
+
+def test_review3_2_a_stopped_jobs_cap_stays_until_its_worker_is_gone_then_books_the_ledger():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    step = svc.get(pid)["steps"][0]
+    job = ex.bg[step["job"]["id"]]
+    assert step["job"]["pid"] is None or isinstance(step["job"]["pid"], int)
+    job["unkillable"] = True                                         # the signal does not stop it (yet)
+    spend_cap.charge_tokens("claude-haiku-4-5", 400_000, 0)          # $0.40 spent under the step's cap
+    svc.stop(pid, workspace=WS)
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    st = spend_cap.status()
+    assert st and st["reached"] is True                              # still armed and reached: no new model call
+    job["alive"] = False                                             # the worker is gone
+    svc.tick()
+    plan = svc.get(pid)
+    assert spend_cap.status() is None
+    assert plan["steps"][0]["spent_usd"] == pytest.approx(0.40) and plan["spent_usd"] == pytest.approx(0.40)
+
+
+def test_review3_2_a_dead_worker_fails_its_step_at_once_and_a_live_one_past_the_limit_keeps_its_cap():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["alive"] = False                                      # job file still says running, worker is dead
+    svc.tick()
+    step = svc.get(pid)["steps"][0]
+    assert step["status"] == A.WAITING and "worker stopped" in step["error"]
+
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["unkillable"] = True
+    svc.clock.t += A.JOB_TIMEOUT_S + 1
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status()["reached"] is True
+    ex.bg[jid]["alive"] = False
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.WAITING and spend_cap.status() is None
+
+
+# ---------------------------------------------------------------------------------------------- review round 4 (PR #960)
+
+def _meta_job(tmp_path, monkeypatch, status="running", pid=4321):
+    from app.services.chat_agent.bridge import Executor
+    monkeypatch.setenv("HOME", str(tmp_path))
+    folder = tmp_path / ".market-mirror" / "jobs"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "abcdef0123.json").write_text(json.dumps({"id": "abcdef0123", "status": status, "pid": pid, "started": 1}))
+    return Executor(), folder / "abcdef0123.json"
+
+
+def test_review4_1_without_proc_a_job_is_checked_with_ps_and_unknown_is_never_dead(tmp_path, monkeypatch):
+    import subprocess
+    ex, _ = _meta_job(tmp_path, monkeypatch)
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(os.path, "isdir", lambda p: False if p == "/proc/self" else real_isdir(p))   # macOS
+
+    class Out:
+        def __init__(self, code, text):
+            self.returncode, self.stdout = code, text
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Out(0, "python job_worker.py mm.sh /x/abcdef0123.json"))
+    assert ex.job_alive("abcdef0123") is True
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: Out(1, ""))
+    assert ex.job_alive("abcdef0123") is False                       # ps: no such process
+
+    def no_ps(*a, **k):
+        raise OSError("no ps")
+    monkeypatch.setattr(subprocess, "run", no_ps)
+
+    def denied(pid, sig):
+        raise PermissionError
+    monkeypatch.setattr(os, "kill", denied)
+    assert ex.job_alive("abcdef0123") is None                        # cannot tell: never read as gone
+
+
+def test_review4_1_an_unknown_worker_counts_as_running_wherever_a_cap_would_be_lifted():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid].update(alive=None, unkillable=True)                  # e.g. after a restart on a system without /proc
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING      # not "lost": no second copy is started
+    svc.stop(pid, workspace=WS)
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    assert spend_cap.status() and spend_cap.status()["reached"] is True   # Stop does not lift it
+
+
+def test_review4_2_cancel_records_cancelled_only_once_the_worker_is_gone(tmp_path, monkeypatch):
+    ex, meta = _meta_job(tmp_path, monkeypatch)
+    monkeypatch.setattr(type(ex), "job_alive", lambda self, job_id, pid=None: True)
+    monkeypatch.setattr(type(ex), "_signal_job", lambda self, job_id, pid, sig: True)
+    assert ex.cancel_job("abcdef0123", wait_s=0.2) is False
+    assert json.loads(meta.read_text())["status"] == "running"       # the kill did not take: still running
+    monkeypatch.setattr(type(ex), "job_alive", lambda self, job_id, pid=None: False)
+    assert ex.cancel_job("abcdef0123", wait_s=0) is True
+    assert json.loads(meta.read_text())["status"] == "cancelled"
+
+    # a job file that says cancelled while the worker still runs keeps its cap held
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, fx, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    fx.bg[jid].update(status="cancelled", alive=True)
+    svc.tick()
+    svc.tick()
+    assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status() is not None
+
+
+def test_review4_3_a_market_tests_simulation_is_stopped_and_its_cap_held_until_it_ends(tmp_path, monkeypatch):
+    from app.services.chat_agent.bridge import engine_home
+    runs_dir = tmp_path / "runs"
+    (runs_dir / "ap_sim").mkdir(parents=True)
+    (runs_dir / "ap_sim" / "run_manifest.json").write_text(json.dumps({"simulation_id": "sim_live1", "project_id": "proj_7"}))
+    monkeypatch.setenv("MIROFISH_RUNS_DIR", str(runs_dir))
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_sim", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_sim"))   # the market test's own cap
+    svc.tick()
+    # the CLI dies while its simulation still runs: the cap is held, the simulation is told to stop
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["alive"] = False
+    ex.sim_busy = True
+    svc.tick()
+    assert ex.sims_stopped[-1] == ("sim_live1", "proj_7")
+    assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status()["reached"] is True
+    ex.sim_busy = False
+    svc.tick()
+    assert spend_cap.status() is None and svc.get(pid)["steps"][0]["status"] == A.WAITING
+
+    # Stop: the simulation is stopped too, and the cap stays until it has ended
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_sim"))
+    ex.sim_busy = True
+    svc.stop(pid, workspace=WS)
+    assert ("sim_live1", "proj_7") in ex.sims_stopped
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    assert spend_cap.status()["reached"] is True                     # the job is gone, the simulation is not
+    ex.sim_busy = False
+    svc.tick()
+    assert spend_cap.status() is None
+
+
+def test_review4_4_a_job_that_never_dies_is_killed_then_the_user_can_lift_the_cap(local_client):
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    ex.bg[jid]["unkillable"] = "always"                              # SIGSTOP or D-state: nothing stops it
+    spend_cap.charge_tokens("claude-haiku-4-5", 300_000, 0)
+    svc.stop(pid, workspace=WS)
+    svc.clock.t += A.STOP_GRACE_S + 1
+    for _ in range(A.KILL_AFTER):
+        svc.tick()
+    assert ex.killed == [jid]                                        # SIGKILL once, after the SIGTERMs
+    svc.clock.t += A.STUCK_S
+    svc.tick()
+    view = A.view(svc.get(pid))
+    assert view["caps_held"] == 1 and "spend-cap --clear" in view["cap_stuck"]
+    client, h = local_client
+    A.set_service(svc)
+    r = client.post(f"/api/workspace/autopilot/plans/{pid}/lift-cap", headers=h)
+    assert r.status_code == 200 and r.json["data"]["caps_held"] == 0 and not r.json["data"]["cap_stuck"]
+    assert spend_cap.status() is None and svc.get(pid)["spent_usd"] == pytest.approx(0.30)
+    assert client.post(f"/api/workspace/autopilot/plans/{pid}/lift-cap", headers=h).status_code == 409
+
+
+def test_review4_4_a_cap_cleared_by_hand_drops_the_stale_entry():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    ex.bg[svc.get(pid)["steps"][0]["job"]["id"]]["unkillable"] = "always"
+    svc.stop(pid, workspace=WS)
+    spend_cap.disarm()                                               # mirofish.py spend-cap --clear
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    assert svc.get(pid)["caps_to_lift"] == [] and A.view(svc.get(pid))["caps_held"] == 0

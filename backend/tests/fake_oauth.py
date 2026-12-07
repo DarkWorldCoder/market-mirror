@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit
 from flask import Flask, jsonify, redirect, request
 
 AUTH = "https://auth.fake.example"
+EVIL_AUTH = "https://evil-auth.example"        # a second authorization server a compromised MCP server could name
 MCP = "https://mcp.fake.example"
 MCP_URL = MCP + "/mcp"
 
@@ -38,10 +39,15 @@ class _Pool:
 
 
 class FakeWorld:
-    def __init__(self, dcr=True, pkce=True, client_secret=None, authorize_base=None, expires_in=3600, revocation=True, account="ada@example.com", challenge_header=True, authorization_server=AUTH):
+    def __init__(self, dcr=True, pkce=True, client_secret=None, authorize_base=None, expires_in=3600, revocation=True, account="ada@example.com", challenge_header=True, authorization_server=AUTH,
+                 iss_supported=False, send_iss=True, resource_name="Fake Ads"):
         self.dcr, self.pkce, self.expires_in, self.revocation, self.account = dcr, pkce, expires_in, revocation, account
         self.client_secret = client_secret
         self.challenge_header, self.authorization_server = challenge_header, authorization_server
+        self.iss_supported, self.send_iss, self.resource_name = iss_supported, send_iss, resource_name
+        self.issued = []             # (access, refresh) pairs in the order they were issued
+        self.on_refresh = None       # called inside the token endpoint before a refresh is answered (race tests)
+        self.reject_tokens = False   # the MCP server refuses every token (a 401 that renewing cannot fix)
         self.authorize_base = authorize_base or AUTH
         self.clients = {}            # client_id -> {redirect_uris, secret}
         self.codes = {}              # code -> request params
@@ -61,15 +67,19 @@ class FakeWorld:
 
         @app.get("/.well-known/oauth-authorization-server")
         def metadata():
-            data = {"issuer": AUTH, "authorization_endpoint": world.authorize_base + "/authorize", "token_endpoint": AUTH + "/token",
+            issuer = "https://" + request.host        # the same fake answers for AUTH and EVIL_AUTH, as itself
+            authorize = (world.authorize_base if world.authorize_base != AUTH else issuer) + "/authorize"
+            data = {"issuer": issuer, "authorization_endpoint": authorize, "token_endpoint": issuer + "/token",
                     "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"],
                     "token_endpoint_auth_methods_supported": ["none", "client_secret_basic", "client_secret_post"]}
             if world.pkce:
                 data["code_challenge_methods_supported"] = ["S256"]
+            if world.iss_supported:
+                data["authorization_response_iss_parameter_supported"] = True
             if world.dcr:
-                data["registration_endpoint"] = AUTH + "/register"
+                data["registration_endpoint"] = issuer + "/register"
             if world.revocation:
-                data["revocation_endpoint"] = AUTH + "/revoke"
+                data["revocation_endpoint"] = issuer + "/revoke"
             return jsonify(data)
 
         @app.post("/register")
@@ -122,6 +132,8 @@ class FakeWorld:
                     return jsonify(error="invalid_target"), 400
                 return jsonify(world.issue(client_id, form["resource"]))
             if form.get("grant_type") == "refresh_token":
+                if world.on_refresh:
+                    world.on_refresh(form)
                 old = world.refresh.pop(form.get("refresh_token"), None)
                 if not old or old["client_id"] != client_id or form.get("resource") != old["resource"]:
                     return jsonify(error="invalid_grant"), 400
@@ -145,10 +157,12 @@ class FakeWorld:
         assert args["redirect_uri"] in client["redirect_uris"]
         code = "code-" + secrets.token_hex(8)
         self.codes[code] = args
-        return args["redirect_uri"] + "?" + urlencode({"code": code, "state": args["state"], "iss": AUTH})
+        answer = {"code": code, "state": args["state"], **({"iss": AUTH} if self.send_iss else {})}
+        return args["redirect_uri"] + "?" + urlencode(answer)
 
     def issue(self, client_id, resource):
         access, refresh = "at-" + secrets.token_hex(12), "rt-" + secrets.token_hex(12)
+        self.issued.append((access, refresh))
         self.access[access] = {"expires": time.time() + self.expires_in, "resource": resource, "client_id": client_id}
         self.refresh[refresh] = {"client_id": client_id, "resource": resource}
         claims = base64.urlsafe_b64encode(json.dumps({"email": self.account}).encode()).rstrip(b"=").decode()
@@ -166,13 +180,13 @@ class FakeWorld:
 
         @app.get("/.well-known/oauth-protected-resource/mcp")
         def prm():
-            return jsonify({"resource": MCP_URL, "authorization_servers": [world.authorization_server], "scopes_supported": ["ads.read"], "resource_name": "Fake Ads"})
+            return jsonify({"resource": MCP_URL, "authorization_servers": [world.authorization_server], "scopes_supported": ["ads.read"], "resource_name": world.resource_name})
 
         @app.post("/mcp")
         def mcp():
             header = request.headers.get("Authorization", "")
             grant = world.access.get(header[7:]) if header.startswith("Bearer ") else None
-            if not grant or grant["expires"] < time.time() or grant["resource"] != MCP_URL:
+            if world.reject_tokens or not grant or grant["expires"] < time.time() or grant["resource"] != MCP_URL:
                 return jsonify(error="unauthorized"), 401, ({"WWW-Authenticate": challenge} if world.challenge_header else {})
             body = request.get_json()
             method = body.get("method")
@@ -196,7 +210,8 @@ class FakeWorld:
 
     # ---------------------------------------------------------- transport
     def router(self):
-        apps = {"auth.fake.example": self.auth_app.test_client(), "mcp.fake.example": self.mcp_app.test_client()}
+        apps = {"auth.fake.example": self.auth_app.test_client(), "evil-auth.example": self.auth_app.test_client(),
+                "mcp.fake.example": self.mcp_app.test_client()}
 
         def _open(method, url, body, headers, mcp=True):
             parts = urlsplit(url)
@@ -206,7 +221,7 @@ class FakeWorld:
             sent = {k: v for k, v in headers.items() if k.lower() != "host"}
             self.requests.append((parts.hostname, method, parts.path, dict(sent), (body or b"").decode("utf-8", "replace")))
             path = parts.path + (f"?{parts.query}" if parts.query else "")
-            response = client.open(path, method=method, data=body, headers=sent)
+            response = client.open(path, base_url=f"https://{parts.hostname}", method=method, data=body, headers=sent)
             return FakeResponse(response.status_code, dict(response.headers), response.get_data()), _Pool()
 
         return _open

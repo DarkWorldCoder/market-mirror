@@ -43,10 +43,32 @@ class ConnectorError(ValueError):
 
 
 class ConnectorAuthenticationError(ConnectorError):
-    def __init__(self, message, status=None, challenge=None):
+    """`code`: None for a plain 401/403; "expired" when the sign-in is gone and needs Reconnect; "rejected" when the
+    server refused a token we still hold; "refresh_failed" when the token endpoint could not renew it this time;
+    "signed_out" when the sign-in was removed while it was being renewed."""
+
+    def __init__(self, message, status=None, challenge=None, code=None):
         super().__init__(message)
         self.status = status
         self.challenge = challenge or {}
+        self.code = code
+
+
+_EXPIRED = "Sign-in expired. Reconnect to keep using this server."
+_REJECTED = "The server did not accept the sign-in. Test again, or reconnect if this keeps happening."
+_TOKEN_KEYS = ("access_token", "refresh_token", "expires_at", "account", "token_scope")
+_REFRESH_LOCKS = {}
+_REFRESH_LOCKS_GUARD = threading.Lock()
+
+
+def _refresh_lock(connector_id):
+    """One token refresh (or sign-out) at a time per connector, so rotated refresh tokens are never spent twice."""
+    with _REFRESH_LOCKS_GUARD:
+        return _REFRESH_LOCKS.setdefault(connector_id, threading.Lock())
+
+
+def _has_authorization_header(row):
+    return any(name.lower() == "authorization" for name in (row.get("headers") or {}))
 
 
 def _oauth():
@@ -105,6 +127,8 @@ def _auth_view(row):
     view = {"type": row.get("auth_type") or ("bearer" if row.get("token") else "none")}
     if view["type"] == "oauth":
         view.update({key: oauth.get(key) for key in _OAUTH_PUBLIC if oauth.get(key) is not None})
+        if oauth.get("issuer"):
+            view["issuer_host"] = _oauth().issuer_host(oauth["issuer"])
         view["signed_in"] = bool(oauth.get("access_token"))
         view["client_id_configured"] = bool(oauth.get("client_id")) and oauth.get("client_source") == "manual"
         view["client_secret_configured"] = bool(oauth.get("client_secret")) and oauth.get("client_source") == "manual"
@@ -149,8 +173,17 @@ def _text(value, field, limit):
     return value.strip()
 
 
+_NAT64 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+
+
 def _is_public(value):
     address = ipaddress.ip_address(value)
+    if address.version == 6:
+        if getattr(address, "ipv4_mapped", None):
+            return _is_public(str(address.ipv4_mapped))
+        # NAT64 prefixes translate to IPv4, and Python 3.11-3.12 count them as global (RFC 6052, RFC 8215).
+        if any(address in network for network in _NAT64):
+            return False
     return (address.is_global and not address.is_multicast and not address.is_reserved
             and not getattr(address, "is_site_local", False)
             and not getattr(address, "sixtofour", None) and not getattr(address, "teredo", None))
@@ -256,6 +289,8 @@ def save(data, connector_id=None):
                 if value:
                     if row["oauth"].get("client_id") != value or row["oauth"].get("client_source") != "manual":
                         row["oauth"] = {k: v for k, v in row["oauth"].items() if not k.startswith("client_")}
+                    # Pasting the client ID (again) is the user's say-so for the sign-in service it is used with next.
+                    row["oauth"].pop("client_issuer", None)
                     row["oauth"].update(client_id=value, client_source="manual")
             elif key == "oauth_client_secret":
                 value = _text(value, "Client secret", 2048)
@@ -278,6 +313,8 @@ def save(data, connector_id=None):
                 if not isinstance(value, list) or len(value) > 100 or any(not isinstance(v, str) or not _NAME.fullmatch(v) for v in value):
                     raise ConnectorError("allowed_tools must contain at most 100 tool names")
                 row[key] = list(dict.fromkeys(value))
+        if "auth_type" not in data and row.get("auth_type") != "oauth":
+            row["auth_type"] = "bearer" if row.get("token") else "none"
         if "oauth_client_secret" in data and data["oauth_client_secret"] and row["oauth"].get("client_source") != "manual":
             raise ConnectorError("Enter the client ID together with the client secret")
         if not row["name"] or not row["url"]:
@@ -293,7 +330,8 @@ def save(data, connector_id=None):
             raise ConnectorError("An Authorization header cannot be combined with sign-in")
         if moved or (old and old.get("auth_type") == "oauth" and row.get("auth_type") != "oauth"):
             # Signed-in tokens belong to the old address (their audience); never send them anywhere else.
-            row["oauth"] = {k: v for k, v in row["oauth"].items() if k.startswith("client_") and row["oauth"].get("client_source") == "manual"}
+            row["oauth"] = {**{k: v for k, v in row["oauth"].items() if k.startswith("client_") and row["oauth"].get("client_source") == "manual"},
+                            "token_gen": int(row["oauth"].get("token_gen") or 0) + 1}
         if old and (any(row.get(key) != old.get(key) for key in ("url", "token", "protocol_version", "headers", "auth_type"))
                     or row["oauth"].get("access_token") != (old.get("oauth") or {}).get("access_token")):
             row.update(status="not_tested", tools=[], checked_at=None, error=None, allowed_tools=[])
@@ -308,12 +346,11 @@ def save(data, connector_id=None):
 
 
 def remove(connector_id):
-    with _LOCK:
-        row = dict(_get(connector_id))
-    revoked = _revoke_quietly(row)
-    with _LOCK:
-        _get(connector_id)
-        _write([item for item in _read() if item["id"] != connector_id])
+    with _refresh_lock(connector_id):
+        with _LOCK:
+            row = dict(_get(connector_id))
+            _write([item for item in _read() if item["id"] != connector_id])
+        revoked = _revoke_quietly(row)
     return {"id": connector_id, "deleted": True, "revoked": revoked}
 
 
@@ -328,16 +365,21 @@ def _revoke_quietly(row):
 
 
 def sign_out(connector_id):
-    """Revoke (where possible) and delete this connector's OAuth tokens. The connector and its client ID stay."""
-    with _LOCK:
-        row = dict(_get(connector_id))
-    revoked = _revoke_quietly(row)
-    with _LOCK:
-        current = _get(connector_id)
-        current["oauth"] = {k: v for k, v in (current.get("oauth") or {}).items() if k not in ("access_token", "refresh_token", "expires_at", "account", "token_scope")}
-        current.update(status="auth_required" if current.get("auth_type") == "oauth" else "not_tested", tools=[], allowed_tools=[], error=None)
-        _write([current if item["id"] == connector_id else item for item in _read()])
-        return {**_public(current), "revoked": revoked}
+    """Delete this connector's OAuth tokens, then revoke them where possible. The connector and its client ID stay.
+    Runs under the connector's refresh lock, and bumps the token generation, so a refresh in flight cannot write
+    fresh tokens back afterwards."""
+    with _refresh_lock(connector_id):
+        with _LOCK:
+            current = _get(connector_id)
+            old = dict(current.get("oauth") or {})
+            oauth = {k: v for k, v in old.items() if k not in _TOKEN_KEYS}
+            oauth["token_gen"] = int(old.get("token_gen") or 0) + 1
+            current["oauth"] = oauth
+            current.update(status="auth_required" if current.get("auth_type") == "oauth" else "not_tested", tools=[], allowed_tools=[], error=None)
+            _write([current if item["id"] == connector_id else item for item in _read()])
+            public = _public(current)
+        revoked = _revoke_quietly({"oauth": old})
+    return {**public, "revoked": revoked}
 
 
 # ---------------------------------------------------------------- transport
@@ -492,7 +534,8 @@ _OAUTH_META = ("resource", "issuer", "token_endpoint", "revocation_endpoint", "s
 
 
 def update_oauth(connector_id, url, values):
-    """Save discovered endpoints and the client for a connector, unless its address changed meanwhile."""
+    """Save discovered endpoints and the client for a connector, unless its address changed meanwhile. The auth type
+    is not changed here: a working token connector stays one until sign-in really finishes (store_tokens)."""
     with _LOCK:
         current = _get(connector_id)
         if current["url"] != url:
@@ -500,31 +543,58 @@ def update_oauth(connector_id, url, values):
         oauth = dict(current.get("oauth") or {})
         if oauth.get("issuer") and values.get("issuer") and oauth["issuer"] != values["issuer"]:
             # A different sign-in service: tokens from the old one are never sent again.
-            for key in ("access_token", "refresh_token", "expires_at", "account", "token_scope"):
+            for key in _TOKEN_KEYS:
                 oauth.pop(key, None)
+            oauth["token_gen"] = int(oauth.get("token_gen") or 0) + 1
         oauth.update({key: values[key] for key in _OAUTH_META if key in values and values[key] is not None})
         current["oauth"] = oauth
-        current["auth_type"] = "oauth"
         _write([current if item["id"] == connector_id else item for item in _read()])
 
 
-def store_tokens(connector_id, url, values):
+def store_tokens(connector_id, url, values, expect_gen=None):
+    """Write tokens and make the connector an OAuth one. With `expect_gen` (a refresh), write only when no sign-out,
+    expiry or other refresh changed the tokens since the refresh read them; returns the stored OAuth record, or
+    None when that check fails (the caller then revokes the new tokens)."""
     with _LOCK:
         current = _get(connector_id)
         if current["url"] != url:
             raise ConnectorError("Connector changed during sign-in. Start again.")
+        if _has_authorization_header(current):
+            raise ConnectorError("Remove the Authorization header to sign in. It cannot be combined with sign-in.")
         oauth = dict(current.get("oauth") or {})
+        if expect_gen is not None and int(oauth.get("token_gen") or 0) != int(expect_gen):
+            return None
         oauth.update({key: values[key] for key in _OAUTH_META if key in values and values[key] is not None})
-        for key in ("access_token", "refresh_token", "expires_at", "account", "token_scope"):
+        for key in _TOKEN_KEYS:
             if key in values:
                 oauth[key] = values[key]
             elif key != "refresh_token":
                 oauth.pop(key, None)
+        oauth["token_gen"] = int(oauth.get("token_gen") or 0) + 1
         current.update(oauth=oauth, auth_type="oauth", status="not_tested", error=None)
+        _write([current if item["id"] == connector_id else item for item in _read()])
+        return dict(oauth)
+
+
+def _expire(connector_id, url, message, failed_refresh):
+    """The token endpoint said invalid_grant for `failed_refresh`: delete the tokens, but only if that is still the
+    stored refresh token (another request may already have renewed it)."""
+    with _LOCK:
+        try:
+            current = _get(connector_id)
+        except LookupError:
+            return
+        old = current.get("oauth") or {}
+        if current["url"] != url or not failed_refresh or old.get("refresh_token") != failed_refresh:
+            return
+        oauth = {k: v for k, v in old.items() if k not in _TOKEN_KEYS}
+        oauth["token_gen"] = int(old.get("token_gen") or 0) + 1
+        current.update(oauth=oauth, status="expired", error=message, checked_at=time.time())
         _write([current if item["id"] == connector_id else item for item in _read()])
 
 
-def _expire(connector_id, url, message):
+def _mark(connector_id, url, status, message):
+    """Record a sign-in problem without touching the stored tokens."""
     with _LOCK:
         try:
             current = _get(connector_id)
@@ -532,8 +602,7 @@ def _expire(connector_id, url, message):
             return
         if current["url"] != url:
             return
-        oauth = {k: v for k, v in (current.get("oauth") or {}).items() if k not in ("access_token", "refresh_token", "expires_at", "token_scope")}
-        current.update(oauth=oauth, status="expired", error=message, checked_at=time.time())
+        current.update(status=status, error=message, checked_at=time.time())
         _write([current if item["id"] == connector_id else item for item in _read()])
 
 
@@ -574,18 +643,50 @@ class _Client:
             self.headers.pop(key, None)
         self.headers.update(self._auth_headers())
 
-    def _refresh(self):
-        oauth = self.row.get("oauth") or {}
-        self.refreshed = True
+    def _renew(self, oauth):
         try:
-            tokens = _oauth().refresh(oauth)
+            return _oauth().refresh(oauth)
         except _oauth().OAuthError as exc:
-            if self.connector_id and exc.code == "invalid_grant":
-                _expire(self.connector_id, self.row["url"], "Sign-in expired. Reconnect to keep using this server.")
-            raise ConnectorAuthenticationError("Sign-in expired. Reconnect to keep using this server.", status=401) from exc
-        self.row = {**self.row, "oauth": {**oauth, **tokens}}
-        if self.connector_id:
-            store_tokens(self.connector_id, self.row["url"], self.row["oauth"])
+            if exc.code == "invalid_grant":
+                if self.connector_id:
+                    _expire(self.connector_id, self.row["url"], _EXPIRED, oauth.get("refresh_token"))
+                raise ConnectorAuthenticationError(_EXPIRED, status=401, code="expired") from exc
+            raise ConnectorAuthenticationError("The sign-in could not be renewed just now. Try again.", status=401, code="refresh_failed") from exc
+
+    def _refresh(self):
+        self.refreshed = True
+        mine = self.row.get("oauth") or {}
+        if not self.connector_id:
+            self.row = {**self.row, "oauth": {**mine, **self._renew(mine)}}
+            return
+        with _refresh_lock(self.connector_id):
+            # Re-read under the lock: another request may have renewed (or signed out) while this one waited.
+            with _LOCK:
+                try:
+                    stored = dict(_get(self.connector_id).get("oauth") or {})
+                except LookupError as exc:
+                    raise ConnectorAuthenticationError("This server was removed.", status=401, code="signed_out") from exc
+            if not stored.get("access_token"):
+                raise ConnectorAuthenticationError("Signed out. Sign in again to use this server.", status=401, code="signed_out")
+            if stored.get("access_token") != mine.get("access_token") and not _oauth().needs_refresh(stored):
+                self.row = {**self.row, "oauth": stored}
+                return
+            if not stored.get("refresh_token"):
+                raise ConnectorAuthenticationError(_EXPIRED, status=401, code="expired")
+            tokens = self._renew(stored)
+            fresh = {**stored, **tokens}
+            try:
+                saved = store_tokens(self.connector_id, self.row["url"], fresh, expect_gen=int(stored.get("token_gen") or 0))
+            except (LookupError, ConnectorError):
+                saved = None
+            if saved is None:
+                # Signed out, removed or changed while renewing: never keep or use these tokens.
+                try:
+                    _oauth().revoke(fresh)
+                except Exception:  # noqa: BLE001 - nothing is stored either way
+                    pass
+                raise ConnectorAuthenticationError("Signed out while the sign-in was being renewed.", status=401, code="signed_out")
+            self.row = {**self.row, "oauth": saved}
 
     def rpc(self, method, params=None, notification=False):
         self.counter += 1
@@ -598,18 +699,26 @@ class _Client:
             oauth = self.row.get("oauth") or {}
             if exc.status != 401 or self.row.get("auth_type") != "oauth" or not oauth.get("access_token"):
                 raise
+            if not oauth.get("refresh_token"):
+                # Refused, and nothing to renew it with: Reconnect is needed. The stored tokens stay as they are.
+                if self.connector_id:
+                    _mark(self.connector_id, self.row["url"], "expired", _EXPIRED)
+                raise ConnectorAuthenticationError(_EXPIRED, status=401, challenge=exc.challenge, code="expired") from exc
+            if self.refreshed:
+                if self.connector_id:
+                    _mark(self.connector_id, self.row["url"], "auth_required", _REJECTED)
+                raise ConnectorAuthenticationError(_REJECTED, status=401, challenge=exc.challenge, code="rejected") from exc
+            # A 401 with a token we hold: renew once and retry (the server may have expired it early).
+            self._fresh(force=True)
             try:
-                if not oauth.get("refresh_token") or self.refreshed:
-                    raise exc
-                # A 401 with a token we hold: refresh once and retry (the server may have expired it early).
-                self._fresh(force=True)
                 result, headers = _http(self.row["url"], payload, self.headers)
             except ConnectorAuthenticationError as again:
-                if again.status == 401 and "expired" not in str(again).lower():
-                    if self.connector_id:
-                        _expire(self.connector_id, self.row["url"], "Sign-in expired. Reconnect to keep using this server.")
-                    raise ConnectorAuthenticationError("Sign-in expired. Reconnect to keep using this server.", status=401, challenge=again.challenge) from again
-                raise
+                if again.status != 401:
+                    raise
+                # Refused again right after renewing: keep the refresh token; only invalid_grant deletes it.
+                if self.connector_id:
+                    _mark(self.connector_id, self.row["url"], "auth_required", _REJECTED)
+                raise ConnectorAuthenticationError(_REJECTED, status=401, challenge=again.challenge, code="rejected") from again
         session = next((value for key, value in headers.items() if key.lower() == "mcp-session-id"), None)
         if session:
             if len(session) > 1024 or any(ord(c) < 33 or ord(c) > 126 for c in session):
@@ -667,14 +776,15 @@ def detect_auth(row, exc, redirect_uri=None):
             return {"type": "bearer"}
         return {"type": "oauth", "error": str(error), "usable": False}
     manual = (row.get("oauth") or {}).get("client_source") == "manual"
-    return {"type": "oauth", "usable": True, "provider": info["provider"], "issuer": info["issuer"],
+    return {"type": "oauth", "usable": True, "provider": info["provider"], "issuer": info["issuer"], "issuer_host": info["issuer_host"],
             "registration": "dynamic" if info.get("registration_endpoint") else "manual",
-            "client_id_configured": manual, "scope": info.get("scope") or "", "redirect_uri": redirect_uri}
+            "client_id_configured": manual, "scope": info.get("scope") or "",
+            "redirect_uri": oauth.redirect_for(redirect_uri, info["issuer"]) if redirect_uri else None}
 
 
 def _status_for(exc):
     if isinstance(exc, ConnectorAuthenticationError):
-        return "expired" if "expired" in str(exc).lower() else "auth_required"
+        return "expired" if exc.code == "expired" else "auth_required"
     return "error"
 
 

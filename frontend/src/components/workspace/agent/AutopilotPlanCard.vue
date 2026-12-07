@@ -98,8 +98,8 @@ import InfoHint from '../InfoHint.vue'
 import MarkdownText from '../MarkdownText.vue'
 import LoadingSkeleton from '../LoadingSkeleton.vue'
 import {
-  MAX_CAP, approvePlan, capError, changePlan, changeSteps, costLabel, editableSteps, getPlan, inputCard, mergePoll,
-  money, pausePlan, planTotals, pollDelay, resumePlan, statusLabel, stepCost, stopPlan, submitInputs
+  MAX_CAP, approvePlan, capError, changePlan, changeSteps, liftCap, costLabel, editableSteps, getPlan, inputCard, mergePoll,
+  money, pausePlan, planTotals, pollDelay, resumePlan, statusLabel, stepLine, stopPlan, submitInputs
 } from '../../../workspace/autopilot.js'
 const RunChatCard = defineAsyncComponent(() => import('../RunChatCard.vue'))
 
@@ -159,13 +159,10 @@ function act({ kind, decision, capUsd }) {
   if (kind === 'pause') return run(() => pausePlan(props.planId))
   if (kind === 'resume') return run(() => resumePlan(props.planId, { decision, capUsd }))
   if (kind === 'stop') return run(() => stopPlan(props.planId))
+  if (kind === 'lift') return run(() => liftCap(props.planId))
   if (kind === 'change') openEditor()
 }
 const capitalize = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1)
-// what each step costs and why, on one visible line; everything else sits behind the (i)
-function stepLine(s) {
-  return [s.cost === 'spend' ? stepCost(s) : '', s.people ? `${s.people} people` : '', s.why].filter(Boolean).join(' · ')
-}
 const planTips = computed(() => {
   const p = plan.value
   if (!p) return []
