@@ -2836,10 +2836,12 @@ def cmd_bench(c: Optional[Client], a) -> Any:
     out_dir = a.out or os.path.join("benchmarks", "bench", "results")
     cache = a.cache or os.path.join("benchmarks", "bench", "cache")
     complete = _bench_complete() if a.approve_spend else None
+    data = None
     try:
         if a.suite == "upworthy":
             if not a.data or not os.path.isfile(a.data):
                 raise ValueError("bench upworthy: --data <packages CSV from https://osf.io/jd64p/> is required")
+            data = bench.upworthy_data(a.data)
             people = []
             if a.run_dir:
                 people = [p for p in marketing._profiles(exporter.load_run_dir(a.run_dir)) if p.get("persona") or p.get("bio")]
@@ -2859,6 +2861,7 @@ def cmd_bench(c: Optional[Client], a) -> Any:
                 files = bench.fetch_twin(cache, a.pool, log)
             if not files:
                 raise ValueError(f"bench twin2k: no rows in {cache}; add --fetch to download them (public, no key)")
+            data = bench.twin_data(files)
             rows = []
             for f in files:
                 try:
@@ -2875,6 +2878,8 @@ def cmd_bench(c: Optional[Client], a) -> Any:
         raise CLIError(str(e))
     res.update({"version": bench.VERSION, "model": getattr(complete, "model", None),
                 "at": datetime.now().isoformat(timespec="seconds")})
+    if data:
+        res["data"] = data
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.join(out_dir, f"bench_{a.suite}")
     with open(stem + ".json", "w", encoding="utf-8") as f:
