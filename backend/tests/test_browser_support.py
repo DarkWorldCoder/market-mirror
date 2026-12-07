@@ -29,8 +29,10 @@ DRY = [*SYNC, "--dry-run"]
 
 
 @pytest.fixture(autouse=True)
-def _fresh(monkeypatch):
+def _fresh(monkeypatch, tmp_path):
     support.forget_status()
+    monkeypatch.setattr(support, "_stopping", False)
+    monkeypatch.setattr(support, "STATE_DIR", tmp_path / "install-state")
     monkeypatch.delenv("MM_ALLOW_BROWSER_INSTALL", raising=False)
     monkeypatch.setattr(support.shutil, "which", lambda name: None if name == "google-chrome" else f"/fake/bin/{name}")
     monkeypatch.setattr(support, "venv_ready", lambda: None)
@@ -70,7 +72,9 @@ def fake_runner(monkeypatch):
             while not gate.wait(0.05):
                 if should_stop():
                     raise InterruptedError("cancelled")
-            on_line(" + playwright==1.55.0")
+            on_line("Installed 3 packages in 64ms")
+            for line in plan[1:]:
+                on_line(line)
         return 0
 
     monkeypatch.setattr(support, "run_command", run)
@@ -407,6 +411,82 @@ def test_a_venv_behind_the_lock_stops_before_any_package_moves(client, monkeypat
     assert "- idna==3.6" in done["error"] and support.MANUAL_COMMAND in done["error"]
 
 
+def test_the_plan_check_reads_every_change_line_or_refuses():
+    allowed = {"playwright", "greenlet", "pyee", "typing-extensions"}
+    good = ["Would download 2 packages", "Would install 3 packages", " + greenlet==3.5.6", " + playwright==1.64.0",
+            " + pyee==14.0.0"]
+    assert support.unsafe_changes(good, allowed, need_playwright=True) == []
+    assert support.unsafe_changes(["Resolved 207 packages", "Would make no changes"], allowed) == []
+    # a URL, path or git source is never safe, even under an allowed name
+    for source in (" + pyee @ file:///tmp/pyee", " + pyee @ git+https://github.com/x/pyee@abc"):
+        problems = support.unsafe_changes(["Would install 1 package", source], allowed)
+        assert problems == [source.strip()]
+    # a change line in a form the app does not read
+    assert any("cannot read" in p for p in support.unsafe_changes(["Would install 1 package", " + pyee (14.0.0)"], allowed))
+    # empty output, or a format with no counts at all
+    assert support.unsafe_changes([], allowed) == ["uv's dry run did not say what it would change"]
+    assert "uv's dry run did not say what it would change" in support.unsafe_changes(["Planned 1 change", "Add pyee 14.0.0"], allowed)
+    # counts that disagree with the listed lines
+    assert any("would install 3 packages but listed 1" in p for p in support.unsafe_changes(
+        ["Would install 3 packages", " + pyee==14.0.0"], allowed))
+    assert any("would uninstall 0 packages but listed 1" in p for p in support.unsafe_changes(
+        ["Would install 1 package", " - idna==3.6", " + pyee==14.0.0"], allowed))
+    # Playwright missing but not planned
+    assert support.unsafe_changes(["Would install 1 package", " + pyee==14.0.0"], allowed, need_playwright=True) == [
+        "the plan does not install playwright"]
+    assert support.unsafe_changes(["Would make no changes"], allowed, need_playwright=True) == [
+        "the plan does not install playwright"]
+
+
+def test_the_sync_may_not_do_more_than_its_plan():
+    plan = ["Would install 1 package", " + pyee==14.0.0"]
+    assert support.beyond_plan(["Installed 1 package in 5ms", " + pyee==14.0.0"], plan) == []
+    assert support.beyond_plan(["Installed 2 packages in 5ms", " + pyee==14.0.0", " + idna==3.20"], plan) == [
+        "+ idna==3.20"]
+    assert support.beyond_plan([" ? weird", " + pyee==14.0.0"], plan) == []
+    assert support.beyond_plan([" + pyee (14.0.0)"], plan) == ["a line uv printed that the app cannot read: + pyee (14.0.0)"]
+
+
+def test_a_sync_that_does_more_than_planned_fails_the_install(client, monkeypatch, fake_runner):
+    calls, _, plan = fake_runner
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+
+    def run(argv, cwd, env, on_line, should_stop, timeout_s=0):
+        calls.append({"argv": list(argv)})
+        lines = plan if "--dry-run" in argv else ["Installed 4 packages in 1s", *plan[1:], " + idna==3.20"]
+        for line in lines:
+            on_line(line)
+        return 0
+    monkeypatch.setattr(support, "run_command", run)
+    done = wait_for(client, start(client))
+    assert done["state"] == "failed" and "changed more than it planned" in done["error"] and "+ idna==3.20" in done["error"]
+
+
+def test_a_venv_or_lock_that_changes_after_the_check_stops_the_sync(client, monkeypatch, fake_runner):
+    calls, _, _ = fake_runner
+    monkeypatch.setattr(support, "status", lambda refresh=False: dict(NOT_READY))
+    prints = iter(["before", "after"])
+    monkeypatch.setattr(support, "environment_fingerprint", lambda: next(prints))
+    done = wait_for(client, start(client))
+    assert done["state"] == "failed" and "changed while the install was checking them" in done["error"]
+    assert [c["argv"] for c in calls] == [DRY]
+
+
+def test_the_fingerprint_covers_the_lock_and_the_installed_packages(monkeypatch, tmp_path):
+    monkeypatch.setattr(support, "BACKEND_DIR", tmp_path)
+    site = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    (tmp_path / "uv.lock").write_text("a")
+    (tmp_path / "pyproject.toml").write_text("p")
+    (site / "idna-3.6.dist-info").mkdir()
+    first = support.environment_fingerprint()
+    assert support.environment_fingerprint() == first
+    (site / "idna-3.6.dist-info").rename(site / "idna-3.20.dist-info")
+    second = support.environment_fingerprint()
+    (tmp_path / "uv.lock").write_text("b")
+    assert len({first, second, support.environment_fingerprint()}) == 3
+
+
 def test_only_adding_playwright_and_what_it_needs_is_safe(tmp_path):
     lock = tmp_path / "uv.lock"
     lock.write_text('[[package]]\nname = "playwright"\ndependencies = [{ name = "greenlet" }, { name = "pyee" }]\n'
@@ -417,8 +497,8 @@ def test_only_adding_playwright_and_what_it_needs_is_safe(tmp_path):
     assert allowed == {"playwright", "greenlet", "pyee", "typing-extensions"}
     assert support.unsafe_changes(["Would install 2 packages", "+ playwright==1.64.0", " + Typing_Extensions==4.15.0"],
                                   allowed) == []
-    assert support.unsafe_changes([" - typing-extensions==4.9.0", " + typing-extensions==4.15.0", " + flask==3.1.0",
-                                   " ~ greenlet==3.5.6"], allowed) == [
+    assert support.unsafe_changes(["Would uninstall 1 package", "Would install 2 packages", " - typing-extensions==4.9.0",
+                                   " + typing-extensions==4.15.0", " + flask==3.1.0", " ~ greenlet==3.5.6"], allowed) == [
         "- typing-extensions==4.9.0", "+ flask==3.1.0", "~ greenlet==3.5.6"]
     (tmp_path / "empty.lock").write_text('[[package]]\nname = "flask"\n')
     with pytest.raises(RuntimeError, match="no playwright"):
@@ -570,18 +650,46 @@ sys.exit(0)
     assert not _alive(step)
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux only")
-def test_a_step_dies_with_the_server_thread_that_started_it():
-    """PR_SET_PDEATHSIG: if the server is killed outright, uv is killed with it."""
-    holder = {}
+def test_no_step_starts_once_shutdown_has_begun(tmp_path):
+    """A job thread between the dry run and the sync must not start the sync after the server's cleanup ran."""
+    assert support.stop_running_installs() == 0
+    with pytest.raises(RuntimeError, match="shutting down"):
+        support.run_command([sys.executable, "-c", "print('should not run')"], str(tmp_path), {}, lambda line: None,
+                            lambda: False)
+    assert support._running == {}
 
-    def spawn():
-        holder["process"] = support.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"],
-                                                     start_new_session=True, preexec_fn=support._die_with_parent)
-    thread = threading.Thread(target=spawn)
-    thread.start()
-    thread.join()                                                # the starting thread is gone
-    assert holder["process"].wait(timeout=10) == -int(support.signal.SIGKILL)
+
+def test_a_step_records_its_group_and_forgets_it_when_done(tmp_path):
+    seen = {}
+
+    def on_line(line):
+        seen["records"] = sorted(p.name for p in support._state_dir().glob("*.pgid"))
+    support.run_command([sys.executable, "-c", "print('hi', flush=True)"], str(tmp_path), {}, on_line, lambda: False)
+    assert len(seen["records"]) == (0 if os.name == "nt" else 1)
+    assert list(support._state_dir().glob("*.pgid")) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="process groups are Unix; Windows steps die with their Job Object")
+def test_leftover_groups_from_a_killed_server_are_ended_on_the_next_start(tmp_path):
+    """A group whose server died is recorded on disk; the next install ends it, and only when it still looks like
+    ours, so a reused group id is left alone."""
+    ours = support.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "playwright"],
+                                     start_new_session=True)
+    other = support.subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        support._state_dir().mkdir(parents=True, exist_ok=True)
+        for process in (ours, other):
+            (support._state_dir() / f"{process.pid}.pgid").write_text("0")
+        (support._state_dir() / "junk.pgid").write_text("0")
+        assert support.reap_leftover_groups() == 1
+        assert ours.wait(timeout=10) == -int(support.signal.SIGKILL)
+        assert other.poll() is None                               # not ours: untouched
+        assert list(support._state_dir().glob("*.pgid")) == []
+    finally:
+        for process in (ours, other):
+            if process.poll() is None:
+                process.kill()
+                process.wait()
 
 
 # ---------------------------------------------------------------------------------------------- viewports
