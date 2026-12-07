@@ -67,7 +67,8 @@ export function valueText(item) {
   const v = fmt(item.value)
   if (!v) return ''
   const unit = String(item.unit || '').startsWith('%') ? '%' : ''
-  return `${v}${unit}${typeof item.margin === 'number' ? ` ± ${fmt(item.margin)}` : ''}`
+  // a shrunk value is a rough point estimate (marked ~); its ± is the answered share's full margin
+  return `${item.rough ? '~' : ''}${v}${unit}${typeof item.margin === 'number' ? ` ± ${fmt(item.margin)}` : ''}`
 }
 
 export const AREA_LABELS = { message: 'Message', creative: 'Ad', audience: 'Audience', price: 'Price', objection: 'Objection', dropoff: 'Drop-off', focus_group: 'Focus group' }

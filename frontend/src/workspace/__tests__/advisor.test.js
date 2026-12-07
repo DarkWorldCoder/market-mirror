@@ -110,3 +110,8 @@ test('a real cost never reads $0.00', () => {
   assert.equal(costText({ cost: 'spend', estimate: { calls: 0, usd: 0 } }), 'Asks first · about $0.00')
   assert.equal(costText({ cost: 'spend', estimate: { calls: null, usd: null } }), 'Asks first')
 })
+
+test('a shrunk value reads as a rough point with the full answered margin', () => {
+  assert.equal(valueText({ area: 'audience', value: 21.6, unit: '% would buy', margin: 28.3, rough: true }), '~21.6% ± 28.3')
+  assert.equal(valueText({ area: 'creative', value: 6, unit: '% expected CTR', margin: 9.8 }), '6% ± 9.8')
+})

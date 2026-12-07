@@ -110,7 +110,7 @@ def test_go_run_lists_what_worked_with_margins_and_a_real_check(root):
     assert worked["message"]["title"].startswith("#1") and worked["message"]["value"] == 21.6   # shrunk toward the arms' average
     assert worked["message"]["raw"] == 25.0 and "split test" in worked["message"]["source"]
     assert worked["message"]["raw_margin"] == A.margin_points(25.0, 20)
-    assert worked["message"]["margin"] == round(A.margin_points(25.0, 20) * 0.55, 1)   # the shrunk value's own range
+    assert worked["message"]["margin"] == A.margin_points(25.0, 20) and worked["message"]["rough"] is True
     assert worked["audience"]["title"] == "Parents" and worked["audience"]["shrunk"] == pytest.approx(22.5)
     assert worked["creative"]["title"] == "Price ad" and worked["creative"]["range"] == [3.0, 9.0]
     assert worked["price"]["range"] == [2.99, 9.0]
@@ -659,12 +659,14 @@ def test_focus_group_guide_is_in_the_args_and_prompt_and_estimated_from_them(roo
     assert idea["estimate"]["calls"] == plan["total_calls"] == 6 * (2 + 3) + 2
 
 
-def test_shrunk_values_carry_the_shrunk_margin_and_the_answered_one_apart(root):
-    """(C) The margin printed next to a shrunk value is the shrunk value's own (raw half-width x factor)."""
-    make_run(root, "marg", "iterate", _marketing(segments=(("Parents", 40, 40.0), ("Students", 40, 5.0))))
+def test_a_shrunk_value_is_a_rough_point_with_the_answered_full_margin(root):
+    """Shrinking corrects bias, not noise: the margin shown with a shrunk value is the answered share's full one."""
+    make_run(root, "marg", "iterate", _marketing(segments=(("Parents", 12, 50.0), ("Students", 40, 5.0))))
     best = next(w for w in A.advise(root, "marg")["worked"] if w["area"] == "audience")
-    raw = A.margin_points(40.0, 40)
-    assert best["margin"] == round(raw * 0.4, 1) and f"± {raw:g} points) as answered" in best["detail"]
+    raw = A.margin_points(50.0, 12)
+    assert best["margin"] == raw == best["raw_margin"] and best["rough"] is True
+    assert "rough point estimate" in best["detail"] and f"± {raw:g} points) as answered" in best["detail"]
+    assert f"{best['value']:g}% (±" not in best["detail"]        # no narrow range printed next to the shrunk value
 
 
 def test_close_calls_match_marketing_segment_shrink():
@@ -791,4 +793,101 @@ def test_a_busy_or_broken_index_falls_back_to_the_saved_files(root, monkeypatch,
     path = os.path.join(root, "people_only")
     _write(path, "run_manifest.json", {"title": "People", "simulation_id": "sim_p"})
     adv = A.advise(root, "people_only")
-    assert adv["run_index"] == state and adv["best_next"]["id"] == "first_survey"
+    assert adv["run_index"] == state
+    ids = [i["id"] for i in _all_ideas(adv)]
+    if state == "busy":       # results may exist that summary.json lacks: say so, never steer to a first survey
+        assert "Still indexing" in adv["note"] and "first_survey" not in ids
+    else:
+        assert adv["best_next"]["id"] == "first_survey"
+
+
+
+# ---------------------------------------------------------------------------
+# third review of #1008
+# ---------------------------------------------------------------------------
+
+def test_the_index_wait_is_short_and_chips_never_touch_the_index(root, monkeypatch):
+    """A build in another worker is waited on for about 2 s at most; chips read the saved files only."""
+    seen = []
+
+    class Index:
+        IndexBusy = type("IndexBusy", (RuntimeError,), {})
+        IndexBuildFailed = type("IndexBuildFailed", (RuntimeError,), {})
+
+        @staticmethod
+        def open_index(path, timeout_s=None):
+            seen.append(timeout_s)
+            raise Index.IndexBusy("building")
+
+        @staticmethod
+        def results_summary(path):
+            raise AssertionError("not reached once open_index says busy")
+    monkeypatch.setattr(A, "_run_index", lambda: Index)
+    path = os.path.join(root, "people_only")
+    _write(path, "run_manifest.json", {"title": "People", "simulation_id": "sim_p"})
+    assert A.advise(root, "people_only")["run_index"] == "busy" and seen == [A.INDEX_TIMEOUT_S] and A.INDEX_TIMEOUT_S <= 2
+    seen.clear()
+    adv = A.advise(root, "people_only", use_index=False)
+    assert seen == [] and adv["run_index"] == "skipped" and "first_survey" not in [i["id"] for i in _all_ideas(adv)]
+
+
+def test_chat_chips_skip_the_index(monkeypatch):
+    from app.services.chat_agent import bridge
+    from app.api import runs
+    from pathlib import Path
+    got = {}
+    monkeypatch.setattr(runs, "_run_dir", lambda name: Path("/tmp/mm_runs") / name)
+    monkeypatch.setattr(A, "advise", lambda *a, **kw: got.update(kw) or {"chips": [{"id": "x"}]})
+    assert bridge.Executor().advice_chips("r1") == [{"id": "x"}]
+    assert got["use_index"] is False
+
+
+def _survey(rows):
+    return {"responses": [{"agent_id": i, "answer": {"would_convert": v}} for i, v in rows]}
+
+
+def test_the_focus_group_asks_the_no_voters_by_id_and_saves_into_the_run(root):
+    survey = _survey([(1, "yes"), (2, "no"), (3, "maybe"), (4, "No, too pricey"), (5, "no"), (7, "nope")])
+    make_run(root, "fg2", "iterate", _marketing(), extra={"survey.json": survey})
+    idea = next(i for i in _all_ideas(A.advise(root, "fg2")) if i["id"] == "ask_no_voters")
+    assert idea["title"] == "Ask the no-voters why"
+    assert idea["args"]["agent_ids"] == [2, 4, 5] and idea["args"]["run"] == "fg2" and "people" not in idea["args"]
+    assert "agent ids 2, 4, 5" in idea["prompt"] and idea["action"] == "send" and not idea["run_text"]
+    plan = T.plan_from(T.estimate_calls("ask_buyers", idea["args"], None), None, A.usd_per_call())
+    assert idea["estimate"]["calls"] == plan["total_calls"] == 3 * (2 + 3) + 2
+
+
+def test_without_saved_no_voters_it_is_just_a_focus_group(root):
+    make_run(root, "fg3", "iterate", _marketing())
+    idea = next(i for i in _all_ideas(A.advise(root, "fg3")) if i["id"] == "ask_no_voters")
+    assert idea["title"] == "Run a focus group" and "said no" not in idea["prompt"]
+    assert idea["args"]["people"] == 6 and idea["args"]["run"] == "fg3" and idea["action"] == "send"
+
+
+def test_ask_buyers_passes_agent_ids_to_the_cli(monkeypatch):
+    from app.services.chat_agent.bridge import mcp
+    m = mcp()
+    seen = {}
+    monkeypatch.setattr(m, "job", lambda args, kind: seen.update(args=args) or {"job_id": "j"})
+    m.call("ask_buyers", {"action": "focus_group", "simulation_id": "sim_x", "guide": ["Why?"], "agent_ids": [3, 9],
+                          "run": "fg2"})
+    args = seen["args"]
+    assert args[args.index("--agents") + 1:args.index("--agents") + 3] == ["3", "9"]
+    assert args[args.index("--run-dir") + 1].endswith("fg2")
+    with pytest.raises(ValueError):
+        m.call("ask_buyers", {"action": "focus_group", "simulation_id": "sim_x", "guide": ["Why?"], "agent_ids": [3]})
+    schema = next(t for t in m.TOOLS if t["name"] == "ask_buyers")["inputSchema"]["properties"]
+    assert schema["agent_ids"]["items"]["type"] == "integer"
+
+
+def test_a_calibrated_run_judges_audiences_like_the_dashboard(root):
+    """Calibrated or not, the advice shrinks audience gaps and calls close calls as marketing.segment_shrink does."""
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "claude_cli"))
+    import marketing
+    segs = (("Parents", 30, 26.0), ("Students", 30, 20.0))
+    make_run(root, "cal", "iterate", _marketing(segments=segs), extra={"calibration.json": {"overlap": {"n": 40}}})
+    best = next(w for w in A.advise(root, "cal")["worked"] if w["area"] == "audience")
+    rows = [{"key": k, "convert_yes": r, "n": n} for k, n, r in segs]
+    dash = marketing.segment_shrink(rows, 17.5)
+    assert best["close_call"] is dash["close_call"] is True and best["shrunk"] is not None

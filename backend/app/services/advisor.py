@@ -239,7 +239,10 @@ RUN_FILES = ("summary.json", "market_report.json", "ideas.json", "triage.json", 
              "forecast_lock.json", "experiment_result.json")
 
 
-def load_run(run_dir: str) -> Dict[str, Any]:
+INDEX_TIMEOUT_S = 2.0      # how long the advice waits for a run index another worker is building
+
+
+def load_run(run_dir: str, *, use_index: bool = True, index_timeout_s: float = INDEX_TIMEOUT_S) -> Dict[str, Any]:
     """The saved files the advisor reads, by name (absent files are left out), plus which were read."""
     files: Dict[str, Any] = {}
     for name in RUN_FILES:
@@ -259,7 +262,10 @@ def load_run(run_dir: str) -> Dict[str, Any]:
             break
     run = {"dir": os.path.abspath(run_dir), "name": os.path.basename(os.path.abspath(run_dir)), "files": files,
            "people": people, "index": "not needed", "read": sorted(k for k in files if files.get(k))}
-    _fill_from_index(run)
+    if use_index:
+        _fill_from_index(run, index_timeout_s)
+    else:
+        run["index"] = "skipped"
     return run
 
 
@@ -276,7 +282,7 @@ def _run_index():
             return None
 
 
-def _fill_from_index(run: Dict[str, Any]) -> None:
+def _fill_from_index(run: Dict[str, Any], timeout_s: float = INDEX_TIMEOUT_S) -> None:
     """When summary.json has no survey block (or no decision), fill the gaps from the run index's results summary,
     which reads the raw files (survey.json, survey_partial.json, profiles, posts). Saved files always win."""
     f = run["files"]
@@ -292,6 +298,10 @@ def _fill_from_index(run: Dict[str, Any]) -> None:
     busy = getattr(ri, "IndexBusy", None)
     broken = getattr(ri, "IndexBuildFailed", None)
     try:
+        # open_index waits at most timeout_s for a build another worker runs (IndexBusy after that); results_summary
+        # then reads the index that is now fresh instead of waiting on its own default
+        if hasattr(ri, "open_index"):
+            ri.open_index(Path(run["dir"]), timeout_s=timeout_s)
         idx = ri.results_summary(Path(run["dir"]))
     except Exception as e:  # noqa: BLE001 - the index is a fallback; the advice still comes from whatever files exist
         # IndexBusy: another worker is still building it; IndexBuildFailed: these files failed to build before.
@@ -321,6 +331,24 @@ def _fill_from_index(run: Dict[str, Any]) -> None:
                                "summary": idx.get("decision_basis") or "Derived from the run index."}
     if summary:
         f["summary.json"] = summary
+
+
+def no_voters(run: Dict[str, Any], limit: int = 6) -> List[int]:
+    """Agent ids of people who said no to converting in survey.json, taken in turn from each segment (at most
+    `limit`, the focus group's 2-8 people)."""
+    by_seg: Dict[str, List[int]] = {}
+    for r in _list(_obj(run["files"].get("survey.json")).get("responses")):
+        if not isinstance(r, dict) or not isinstance(r.get("agent_id"), int) or isinstance(r.get("agent_id"), bool):
+            continue
+        verdict = str(_obj(r.get("answer")).get("would_convert") or "").strip().lower()
+        if re.match(r"no\b", verdict):
+            by_seg.setdefault(str(r.get("segment") or ""), []).append(r["agent_id"])
+    out: List[int] = []
+    while len(out) < limit and any(by_seg.values()):
+        for ids in by_seg.values():
+            if ids and len(out) < limit:
+                out.append(ids.pop(0))
+    return out
 
 
 def _people(run: Dict[str, Any]) -> int:
@@ -378,15 +406,12 @@ def _factor(rows: List[Dict[str, Any]], base: Optional[float], default: float) -
 
 
 def _shrunk_margin(r: Dict[str, Any]) -> None:
-    """`value` is the shrunk share when there is one, and `margin` its 95% half-width: the answered share's Wilson
-    half-width times the factor (the base is held fixed). `raw_margin` stays the answered share's own half-width."""
+    """`value` is the shrunk share when there is one: a rough point estimate. Shrinking corrects a bias, it does not
+    remove noise, and the factor itself is uncertain (about 0.25-0.5), so the margin shown with it is the answered
+    share's full Wilson half-width, never a narrower one (`rough` marks it)."""
     r["raw_margin"] = r.get("margin")
-    if r.get("shrunk") is not None:
-        r["value"] = r["shrunk"]
-        k = r.get("factor") or 1.0
-        r["margin"] = None if r["raw_margin"] is None else round(r["raw_margin"] * k, 1)
-    else:
-        r["value"] = r["rate"]
+    r["value"] = r["shrunk"] if r.get("shrunk") is not None else r["rate"]
+    r["rough"] = r.get("shrunk") is not None
 
 
 def _creatives(ft: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -427,14 +452,13 @@ def _segments(mk: Dict[str, Any], real_checked: bool) -> List[Dict[str, Any]]:
             continue
         rows.append({"key": str(s["key"]), "rate": rate, "n": n, "margin": margin_points(rate, n),
                      "shrunk": _num(s.get("convert_yes_shrunk")), "objection": s.get("top_objection")})
-    if real_checked:
-        for r in rows:
-            r["shrunk"] = None
-    k = _factor(rows, overall, SEGMENT_SHRINK) if not real_checked else 1.0
+    # like claude_cli/marketing.py (segment_shrink runs on every survey), calibrated or not, so the advice and the
+    # dashboard never disagree on which audience leads or on what is a close call
+    k = _factor(rows, overall, SEGMENT_SHRINK)
     for r in rows:
-        if r["shrunk"] is None and overall is not None and not real_checked:
+        if r["shrunk"] is None and overall is not None:
             r["shrunk"] = round(overall + k * (r["rate"] - overall), 1)
-        r["factor"] = k if r["shrunk"] is not None else 1.0
+        r["factor"] = k if r["shrunk"] is not None else SEGMENT_SHRINK
         _shrunk_margin(r)
     return sorted(rows, key=lambda r: -r["value"])
 
@@ -479,16 +503,16 @@ def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict
         tie_txt = f"; too close to call against {_short(msgs[1]['label'], 60)}" if tie else ""
         if top["split"]:
             worked.append({"area": "message", "title": top["label"], "value": top["value"], "unit": "% would buy",
-                           "margin": top["margin"], "raw_margin": top.get("raw_margin"), "n": top["n"], "raw": top["rate"], "close_call": tie, "simulated": True,
+                           "margin": top["margin"], "raw_margin": top.get("raw_margin"), "rough": bool(top.get("rough")), "n": top["n"], "raw": top["rate"], "close_call": tie, "simulated": True,
                            "source": "summary.json (split test)",
-                           "detail": f"About {_plus_minus(top['value'], top['margin'])} would buy once split-test gaps are "
-                                     f"shrunk toward the average ({_plus_minus(top['rate'], top['raw_margin'])} as answered "
-                                     f"by the {top['n']} people shown this message){tie_txt}."})
+                           "detail": f"About {top['value']:g}% would buy once split-test gaps are shrunk toward the "
+                                     f"average, a rough point estimate ({_plus_minus(top['rate'], top['raw_margin'])} as "
+                                     f"answered by the {top['n']} people shown this message){tie_txt}."})
             didnt.append({"area": "message", "title": low["label"], "value": low["value"], "unit": "% would buy",
-                          "margin": low["margin"], "raw_margin": low.get("raw_margin"), "n": low["n"], "raw": low["rate"], "simulated": True,
+                          "margin": low["margin"], "raw_margin": low.get("raw_margin"), "rough": bool(low.get("rough")), "n": low["n"], "raw": low["rate"], "simulated": True,
                           "source": "summary.json (split test)",
-                          "detail": f"Weakest message: about {_plus_minus(low['value'], low['margin'])} would buy once shrunk "
-                                    f"({_plus_minus(low['rate'], low['raw_margin'])} as answered, n={low['n']})."})
+                          "detail": f"Weakest message: about {low['value']:g}% would buy once shrunk, a rough point "
+                                    f"estimate ({_plus_minus(low['rate'], low['raw_margin'])} as answered, n={low['n']})."})
         else:
             worked.append({"area": "message", "title": top["label"], "value": top["value"], "unit": "% preferred it",
                            "margin": top["margin"], "n": top["n"], "close_call": tie, "simulated": True,
@@ -530,15 +554,15 @@ def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict
         def seg_text(r: Dict[str, Any]) -> str:
             if r.get("shrunk") is None:
                 return f"{_plus_minus(r['rate'], r['margin'])} would buy (n={r['n']})"
-            return (f"about {_plus_minus(r['shrunk'], r['margin'])} would buy once audience gaps are shrunk toward the "
-                    f"average ({_plus_minus(r['rate'], r['raw_margin'])} as answered, n={r['n']})")
+            return (f"about {r['shrunk']:g}% would buy once audience gaps are shrunk toward the average, a rough "
+                    f"point estimate ({_plus_minus(r['rate'], r['raw_margin'])} as answered, n={r['n']})")
         worked.append({"area": "audience", "title": top["key"], "value": top["value"], "unit": "% would buy",
-                       "margin": top["margin"], "raw_margin": top.get("raw_margin"), "n": top["n"], "raw": top["rate"], "shrunk": top.get("shrunk"),
+                       "margin": top["margin"], "raw_margin": top.get("raw_margin"), "rough": bool(top.get("rough")), "n": top["n"], "raw": top["rate"], "shrunk": top.get("shrunk"),
                        "close_call": close, "simulated": True, "source": "summary.json (by audience)",
                        "detail": seg_text(top)[0].upper() + seg_text(top)[1:] + "."
                                  + (" Close call: check it with real people before shifting budget." if close else "")})
         didnt.append({"area": "audience", "title": low["key"], "value": low["value"], "unit": "% would buy",
-                      "margin": low["margin"], "raw_margin": low.get("raw_margin"), "n": low["n"], "raw": low["rate"], "shrunk": low.get("shrunk"),
+                      "margin": low["margin"], "raw_margin": low.get("raw_margin"), "rough": bool(low.get("rough")), "n": low["n"], "raw": low["rate"], "shrunk": low.get("shrunk"),
                       "close_call": low_close, "simulated": True, "source": "summary.json (by audience)",
                       "detail": f"Weakest audience: {seg_text(low)}"
                                 + (f"; top objection {low['objection']}" if low.get("objection") else "") + "."
@@ -726,7 +750,9 @@ def real_check(run: Dict[str, Any]) -> Dict[str, Any]:
 SEND_PROMPTS = frozenset((
     "Export the real-people check for {run} as a Qualtrics survey.",
     "Pick the variants from {run} worth a real A/B test and size it.",
-    "Run a focus group for {run} with 6 simulated people who said no, asking: {guide} Show me the cost before anything runs.",
+    "Run a focus group for {run} with the simulated people who said no (agent ids {ids}), asking: {guide} Show me the "
+    "cost before anything runs.",
+    "Run a focus group for {run} with 6 simulated people, asking: {guide} Show me the cost before anything runs.",
     "Repeat the feed test for {run} on 3 seeds with the same ads. Show me the cost first.",
     "Lock a forecast for {run} before launch.",
     "Place {run} among my other runs with category norms.",
@@ -741,6 +767,7 @@ FOCUS_GUIDE = ("What made you say no?", "What would change your mind?", "What wo
 def run_text(prompt: str, run_name: Optional[str]) -> bool:
     """True unless the prompt is one of SEND_PROMPTS with a short, plain run name (and the fixed focus guide)."""
     fixed = prompt.replace(" ".join(FOCUS_GUIDE), "{guide}")
+    fixed = re.sub(r"agent ids \d+(?:, \d+){0,7}\)", "agent ids {ids})", fixed)
     if run_name:
         if not RUN_NAME.fullmatch(run_name):
             return True
@@ -836,12 +863,21 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          needs="the prices to compare", source="summary.json (pricing)"))
     if sim and (mk.get("has_survey") or objection):
         no_n = _num(_obj(mk.get("overall")).get("convert_no"))
-        out.append(_idea("ask_no_voters", "Ask the no-voters why",
-                         f"A focus group of people who said no ({_pct_text(no_n)} of the panel) shows what would change "
-                         "their mind, in their own words.",
-                         SPEND, "ask_buyers", {**sim_args, "action": "focus_group", "people": 6, "guide": list(FOCUS_GUIDE)},
-                         f"Run a focus group for {name} with 6 simulated people who said no, asking: "
-                         f"{' '.join(FOCUS_GUIDE)} Show me the cost before anything runs.",
+        no_ids = no_voters(run)
+        guide = " ".join(FOCUS_GUIDE)
+        if len(no_ids) >= 2:
+            title, args = "Ask the no-voters why", {**sim_args, "action": "focus_group", "agent_ids": no_ids,
+                                                    "guide": list(FOCUS_GUIDE), "run": name}
+            why = (f"A focus group of {len(no_ids)} people who said no ({_pct_text(no_n)} of the panel) shows what would "
+                   "change their mind, in their own words.")
+            prompt = (f"Run a focus group for {name} with the simulated people who said no (agent ids "
+                      f"{', '.join(map(str, no_ids))}), asking: {guide} Show me the cost before anything runs.")
+        else:   # no saved answers to pick the no-voters from: say what it is, a group taken from every segment
+            title, args = "Run a focus group", {**sim_args, "action": "focus_group", "people": 6,
+                                                "guide": list(FOCUS_GUIDE), "run": name}
+            why = "Six simulated people from across the segments discuss what would change their mind, in their own words."
+            prompt = f"Run a focus group for {name} with 6 simulated people, asking: {guide} Show me the cost before anything runs."
+        out.append(_idea("ask_no_voters", title, why, SPEND, "ask_buyers", args, prompt,
                          50 if saved_decision in ("iterate", "no-go", "no_go") else 35, per_call, people=people, run_name=name,
                          source="summary.json"))
     if top_aud and top_aud.get("close_call") and sim:
@@ -889,6 +925,7 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          SPEND, "run_test", {**sim_args, "spec": {"type": "message"}},
                          f"Run a buyer survey on the people from {name}. The offer is: ", 95, per_call, people=people,
                          needs="the offer and the messages to test", source="run_manifest.json"))
+        out[-1]["needs_no_results"] = True
     if n_runs >= MIN_N and worked and not f.get("norms_position.json"):
         out.append(_idea("norms", "Compare with your other runs",
                          f"{n_runs} saved runs: enough to place this one's simulated scores as percentiles.",
@@ -939,12 +976,13 @@ def best_next(ideas: List[Dict[str, Any]], decision: str, conf: Dict[str, Any], 
 # run advice
 # --------------------------------------------------------------------------
 
-def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_call: Optional[float] = None) -> Dict[str, Any]:
+def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_call: Optional[float] = None,
+               use_index: bool = True) -> Dict[str, Any]:
     """The advice card for one saved run (see the module docstring)."""
     if not os.path.isdir(run_dir):
         raise ValueError(f"no run folder at {run_dir}")
     per_call = usd_per_call() if per_call is None else per_call
-    run = load_run(run_dir)
+    run = load_run(run_dir, use_index=use_index)
     f = run["files"]
     summary = _obj(f.get("summary.json"))
     manifest = _obj(f.get("run_manifest.json"))
@@ -952,7 +990,11 @@ def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_ca
     conf = confidence(run)
     worked, didnt = worked_and_didnt(run, conf["real_checked"])
     check = real_check(run)
-    ideas = _rank(_filter_allowed(candidates(run, worked, didnt, conf, check, per_call, n_runs), allowed))
+    found = candidates(run, worked, didnt, conf, check, per_call, n_runs)
+    if run["index"] in ("busy", "skipped"):
+        # results may exist that summary.json does not hold yet: never steer to a step that assumes there are none
+        found = [i for i in found if not i.get("needs_no_results")]
+    ideas = _rank(_filter_allowed(found, allowed))
     dec = str(decision.get("decision") or "")
     best = best_next(ideas, dec, conf, bool(decision.get("derived")))
     others = [i for i in ideas if not best or i["id"] != best["id"]][:5]
@@ -972,7 +1014,10 @@ def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_ca
                                 "ideas.json", "focus_group.json", "calibration.json") if k not in run["read"]],
         "model_calls": 0,
     }
-    if empty:
+    if run["index"] == "busy":
+        out["note"] = ("Still indexing this run, so results that summary.json does not hold yet are not shown. Ask "
+                       "again in a moment for the full advice.")
+    elif empty and run["index"] != "skipped":
         out["note"] = ("This run saved no survey, split test or feed test results yet, so there is nothing to rank. "
                        "Run a buyer survey or a feed test on these people first.")
     out["chips"] = chips(out)
@@ -1232,7 +1277,7 @@ def chips(advice: Dict[str, Any], limit: int = 3) -> List[Dict[str, Any]]:
 
 def advise(runs_root: str, run: Optional[str] = None, *, scope: str = "auto",
            allowed_run: Optional[Callable[[str], bool]] = None, allowed: Allowed = None,
-           with_track_record: bool = True) -> Dict[str, Any]:
+           with_track_record: bool = True, use_index: bool = True) -> Dict[str, Any]:
     """run advice for `run` (a folder name under runs_root), workspace advice for scope="workspace", or the empty card.
     scope="auto": the run when one is given, else the workspace."""
     if scope not in ("auto", "run", "workspace"):
@@ -1250,7 +1295,7 @@ def advise(runs_root: str, run: Optional[str] = None, *, scope: str = "auto",
     path = os.path.join(runs_root, name)
     if os.path.islink(path) or not os.path.isdir(path):
         raise ValueError(f"no saved run named {name!r}")
-    return advise_run(path, n_runs=len(dirs), allowed=allowed)
+    return advise_run(path, n_runs=len(dirs), allowed=allowed, use_index=use_index)
 
 
 # --------------------------------------------------------------------------

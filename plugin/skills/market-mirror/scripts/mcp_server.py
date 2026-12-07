@@ -880,6 +880,10 @@ TOOLS = [
                                                       "history": {"type": "array", "items": {"type": "object"}},
                                                       "guide": {"type": "array", "items": {"type": "string"}},
                                                       "people": {"type": "integer"}, "segment": {"type": "string"},
+                                                      "agent_ids": {"type": "array", "items": {"type": "integer"},
+                                                                    "minItems": 2, "maxItems": 8,
+                                                                    "description": "focus_group: exactly these saved people "
+                                                                                   "(e.g. the ones who said no)"},
                                                       "offer": {"type": "string"}, "goal": {"type": "string"},
                                                       "run": {"type": "string"}},
                      "required": ["action", "simulation_id"]}},
@@ -1628,6 +1632,12 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         for k in ("segment", "offer", "goal"):
             if a.get(k):
                 args += ["--" + k, str(a[k])]
+        ids = a.get("agent_ids")
+        if ids:
+            if not isinstance(ids, list) or not 2 <= len(ids) <= 8 or \
+                    any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+                raise ValueError("agent_ids must be 2-8 whole numbers (saved people of this simulation)")
+            args += ["--agents", *[str(i) for i in ids]]
         if a.get("run"):
             run_dir = a["run"] if os.path.isabs(a["run"]) else os.path.join("mirofish_runs", a["run"])
             args += ["--run-dir", run_dir]

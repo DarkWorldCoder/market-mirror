@@ -190,8 +190,9 @@ class Executor:
             from ...api import runs
             from .. import advisor
             path = runs._run_dir(run)
+            # chips close every answer about a run: read the saved files only, never wait on a run index build
             return advisor.advise(str(path.parent), path.name, scope="run", allowed=T.refusal,
-                                  with_track_record=False).get("chips") or []
+                                  with_track_record=False, use_index=False).get("chips") or []
         except Exception:  # noqa: BLE001 - chips are a convenience
             return []
 

@@ -391,7 +391,8 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
     if name == "ask_buyers":
         if a.get("action") == "ask":
             return {"answer": 1}
-        n = int(a.get("people") or 6)
+        ids = a.get("agent_ids") if isinstance(a.get("agent_ids"), list) else []
+        n = len(ids) or int(a.get("people") or 6)        # [advisor] explicit people (e.g. the no-voters) count as given
         return {"focus_group": n * (2 + len(a.get("guide") or [])) + 2}
     if name == "understand":
         return {"profile": 1}
