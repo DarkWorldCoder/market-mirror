@@ -1,5 +1,5 @@
 <template>
-  <div class="workflow-app" :class="{ embedded, 'in-shell': inShell }">
+  <div class="workflow-app" :class="{ embedded, 'in-shell': inShell, 'ws-light': inShell }">
     <a v-if="standalone" class="skip-link" href="#workspace">Skip to content</a>
     <header v-if="standalone" class="app-header">
       <RouterLink to="/" class="brand" @click="home" aria-label="MarketMirror home">
@@ -1414,7 +1414,7 @@ onUnmounted(() => {
 
 <style scoped>
 /* Inside the workspace shell the canvas already gives the page its frame and scroll. */
-.workflow-app.in-shell { min-height: 0; background: transparent; }
+.workflow-app.in-shell { min-height: 0; background: transparent; color-scheme: light; }
 .workflow-app.in-shell .app-main { padding: 28px 32px 64px; }
 @media (max-width: 600px) { .workflow-app.in-shell .app-main { padding: 20px 16px 48px; } }
 </style>

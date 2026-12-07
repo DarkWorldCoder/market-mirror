@@ -1,7 +1,7 @@
 <template>
   <div class="mm-conn-page">
     <div class="ws-catalog-head">
-      <div><h1>Connections</h1><p class="ws-note">Bring your data and tools into MarketMirror, and use MarketMirror from your other AI apps.</p></div>
+      <div><h1>Connections</h1></div>
     </div>
     <div v-if="summaryState === 'loading'" class="cp-summary-skeleton" role="status" aria-live="polite">
       <span class="ws-sr-only">Loading connection status</span>
@@ -20,7 +20,7 @@
       <li v-else><span><CircleAlert :size="15" aria-hidden="true" />Could not check MCP servers</span></li>
       <li><button type="button" @click="settingsOpen = true"><Cpu :size="15" aria-hidden="true" /><template v-if="loadedParts.models"><b>{{ summary.modelsReady }}</b> {{ summary.modelsReady === 1 ? 'model' : 'models' }} ready</template><template v-else>Models not checked</template><span class="cp-summary-link">Model settings<ChevronRight :size="14" aria-hidden="true" /></span></button></li>
     </ul>
-    <TabsRoot :model-value="tab" activation-mode="automatic" @update:model-value="select">
+    <Tabs :model-value="tab" activation-mode="automatic" @update:model-value="select">
       <TabsList class="cp-tabs" aria-label="Connection type">
         <TabsTrigger v-for="t in tabs" :id="`${uid}-${t.id}`" :key="t.id" :value="t.id" class="cp-tab"><component :is="t.icon" aria-hidden="true" />{{ t.label }}</TabsTrigger>
       </TabsList>
@@ -29,7 +29,7 @@
         <p class="mm-note">Chat can use the read-only tools you switch on here: pick them under <b>Tools</b> in the chat box. The default chat assistant does not call these tools yet; the other answer modes do.</p>
       </TabsContent>
       <TabsContent value="data" class="cp-panel">
-        <div class="mm-conn-section-head"><div><h2>Data you can bring in</h2><p>Add an export to a chat as evidence, or connect the live account through an MCP server.</p></div></div>
+        <div class="mm-conn-section-head"><div><h2>Data you can bring in</h2></div><InfoHint :theme="theme" label="About bringing data in">Add an export to a chat as evidence, or connect the live account through an MCP server. Files are read as context for that chat. A listed account is not connected until its MCP server shows Connected.</InfoHint></div>
         <div class="mm-conn-grid cp-grid">
           <article class="mm-conn-card">
             <div class="mm-conn-card-top"><span class="mm-conn-icon"><FolderOpen aria-hidden="true" /></span><div class="mm-conn-body"><div class="mm-conn-title"><h3>Saved experiments</h3><span class="mm-badge" :class="runs.length ? 'ok' : 'idle'">{{ runs.length ? `${runs.length} saved` : 'None yet' }}</span></div><p class="mm-conn-meta">Reports, buyer answers and activity from your earlier runs.</p></div></div>
@@ -40,13 +40,13 @@
             <div class="mm-conn-actions"><Button variant="outline" size="sm" @click="attach"><Upload />Add a file in chat</Button><Button v-if="s.preset" variant="ghost" size="sm" @click="connectPreset(s.preset)"><Plug />{{ sourceStatus(s).connector ? 'Manage server' : 'Connect live' }}</Button></div>
           </article>
         </div>
-        <p class="mm-note">Files are read as context for that chat. A listed account is not connected until its MCP server shows Connected.</p>
       </TabsContent>
       <TabsContent value="apps" class="cp-panel">
         <McpClientSetup />
       </TabsContent>
-    </TabsRoot>
+    </Tabs>
     <BrowserSupportRow />
+
     <WorkspaceSettings v-model:open="settingsOpen" initial-tab="models" :theme="theme" @saved="loadSummary" />
   </div>
 </template>
@@ -54,7 +54,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { AppWindow, ChartNoAxesCombined, ChevronRight, CircleAlert, ContactRound, Cpu, Database, FileText, FolderOpen, Megaphone, MousePointerClick, Plug, Upload, Wrench } from 'lucide-vue-next'
 import { Button } from '../ui/button'
 import BrandIcon from '../BrandIcon.vue'
@@ -64,6 +64,7 @@ import WorkspaceSettings from './WorkspaceSettings.vue'
 import BrowserSupportRow from './browser/BrowserSupportRow.vue'
 import { api } from '../../workspace/api.js'
 import { connectionsSummary, connectorStatus } from '../../workspace/connections.js'
+import InfoHint from './InfoHint.vue'
 
 defineProps({ theme: { type: String, default: 'light' }, runs: { type: Array, default: () => [] } })
 const route = useRoute(), router = useRouter(), uid = useId()
@@ -121,7 +122,6 @@ loadSummary()
 .cp-summary-error > svg { color: var(--no); flex-shrink: 0; }
 .cp-summary-error > span { flex: 1; min-width: 200px; }
 .cp-summary-link { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; padding-left: 8px; border-left: 1px solid var(--line); color: var(--accent); font-weight: 550; }
-.mm-conn-summary button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Page-level tabs: one segmented control. Sub-tabs inside a panel use the underline style (McpClientSetup). */
 .cp-tabs { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; margin: 0 0 22px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel-2); overflow-x: auto; scrollbar-width: none; }
@@ -130,8 +130,6 @@ loadSummary()
 .cp-tab :deep(svg) { width: 16px; height: 16px; flex-shrink: 0; }
 .cp-tab:hover { color: var(--text); }
 .cp-tab[data-state='active'] { border-color: var(--line); background: var(--panel); color: var(--text); font-weight: 600; box-shadow: 0 1px 3px rgb(30 30 60 / 8%); }
-.cp-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cp-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 6px; }
 .cp-grid > .mm-conn-card .mm-conn-actions { padding-top: 14px; }
 /* A link styled as an outline button had a text-coloured border; match the other outline buttons. */
 .cp-grid a[data-slot='button'][data-variant='outline'] { border-color: var(--line); text-decoration: none; }

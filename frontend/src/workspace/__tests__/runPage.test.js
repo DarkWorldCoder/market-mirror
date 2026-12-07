@@ -79,6 +79,19 @@ test('a run still in progress keeps polling, and freshness reads the folder mtim
   assert.equal(savedStatus(going, now).savedAt.toISOString(), '2026-12-04T11:00:00.000Z')
 })
 
+test('an unfinished run polls fast only while its folder changed in the last two hours', () => {
+  const now = Date.parse('2026-12-04T12:00:00Z')
+  const manifest = { started_at: '2026-12-04T08:00:00Z' }
+  // fresh: last change 90 minutes ago, not live (over 15 minutes) but still polled fast
+  const fresh = savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 90 * 60000) / 1000, manifest }, now)
+  assert.deepEqual([fresh.live, fresh.poll, fresh.label], [false, true, 'Not finished'])
+  // stale: a CLI killed without writing a finish; nothing changed for three hours, so slow polling only
+  const stale = savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 180 * 60000) / 1000, manifest }, now)
+  assert.deepEqual([stale.live, stale.unfinished, stale.poll, stale.label], [false, true, false, 'Not finished'])
+  // its simulation still on this backend keeps it polled however old the files are
+  assert.equal(savedStatus({ updated_at: '2026-12-04T08:00:00Z', mtime: (now - 180 * 60000) / 1000, manifest, simulation_on_backend: true }, now).poll, true)
+})
+
 test('charts under a chat answer grow with their rows like the Results tab', () => {
   const mk = { by_segment: Array.from({ length: 30 }, (_, i) => ({ key: `S${i}` })), objections: [{}, {}], by_country: [{}], funnel: [['a', 1], ['b', 2]], pricing: { by_segment: Array(6).fill({}) } }
   assert.equal(answerChartHeight('segments', mk), 60 + 28 * 30)

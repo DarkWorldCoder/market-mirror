@@ -3,10 +3,10 @@
   position: relative;
   min-height: 40px;
   border: 1px solid transparent !important;
-  border-radius: 9px !important;
+  border-radius: 8px !important;
   background: transparent !important;
   color: var(--muted) !important;
-  font-size: 13px !important;
+  font-size: var(--text-label) !important;
   font-weight: 500;
   line-height: 1.5;
 }
@@ -28,6 +28,16 @@
   background: var(--accent);
 }
 .workspace-modal-tabs :is([role='tab'], button[aria-pressed]):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
+/* Vertical section lists (settings): the active item is filled in the accent, with no underline, so it does not
+   read like the focus ring. */
+.workspace-modal-tabs:is([aria-orientation='vertical'], .settings-tabs) :is([role='tab'], button[aria-pressed]) { justify-content: flex-start; text-align: left; }
+.workspace-modal-tabs:is([aria-orientation='vertical'], .settings-tabs) :is([role='tab'], button[aria-pressed]):is([aria-selected='true'], [aria-pressed='true']) {
+  border-color: transparent !important;
+  background: var(--accent-2) !important;
+  color: var(--accent) !important;
+  box-shadow: none;
+}
+.workspace-modal-tabs:is([aria-orientation='vertical'], .settings-tabs) :is([role='tab'], button[aria-pressed]):is([aria-selected='true'], [aria-pressed='true'])::after { content: none; }

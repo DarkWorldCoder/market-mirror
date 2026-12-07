@@ -13,8 +13,14 @@ import { signedIn } from './workspace/account'
 
 const app = createApp(App)
 
-// One locale for every number, currency and date in the shell.
-watch(i18n.global.locale, setFormatLocale, { immediate: true })
+// The workspace, /start and sign-in are English only; just the legacy MiroFish pages are translated. So the page
+// language (what screen readers speak) and the number and date locale follow vue-i18n only on those pages.
+const LEGACY_I18N_PAGES = new Set(['LegacyHome', 'Process', 'Simulation', 'SimulationRun', 'Report', 'Interaction'])
+watch([i18n.global.locale, () => router.currentRoute.value.name], ([locale, page]) => {
+  const lang = LEGACY_I18N_PAGES.has(page) ? (locale || 'en') : 'en'
+  setFormatLocale(lang)
+  document.documentElement.lang = lang
+}, { immediate: true })
 
 app.use(router)
 app.use(i18n)
