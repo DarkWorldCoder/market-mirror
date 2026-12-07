@@ -3,18 +3,22 @@
 import { computed } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-import { runFromHref, useChatNav } from '../../workspace/chatNav.js'
+import { useRouter } from 'vue-router'
+import { appLinkTarget, useChatNav } from '../../workspace/chatNav.js'
 const props = defineProps({ text: { type: String, default: '' } })
 const safeHtml = computed(() => DOMPurify.sanitize(marked.parse(props.text, { breaks: true, gfm: true }), { FORBID_TAGS: ['style', 'iframe', 'form', 'input', 'button', 'svg', 'img'], FORBID_ATTR: ['style'] }))
-// [chat-inline] in the chat, a link to a saved run (/workspace/runs/<name>) opens the run here instead of leaving
+// [chat-inline] in the chat, a link to a saved run (/workspace/runs/<name>?tab=.. or /?run=<name>&show=..) opens the
+// run here at that tab; another page of this app opens through the router instead of reloading the whole app
 const nav = useChatNav()
+const router = useRouter()
 function openInChat(event) {
   if (!nav || event.defaultPrevented || event.button > 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   const link = event.target?.closest?.('a[href]')
-  const run = link ? runFromHref(link.getAttribute('href'), location.origin) : ''
-  if (!run) return
-  event.preventDefault()
-  nav.openRun(run, 'results')
+  if (!link || (link.target && link.target !== '_self')) return
+  const target = appLinkTarget(link.getAttribute('href'), location.origin)
+  if (!target) return
+  if (target.run) { if (nav.openRun(target.run, target.tab)) event.preventDefault(); return }
+  if (target.path && router) { event.preventDefault(); router.push(target.path) }
 }
 </script>
 <style scoped>

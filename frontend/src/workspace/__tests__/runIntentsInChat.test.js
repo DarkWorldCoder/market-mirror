@@ -30,7 +30,7 @@ test('owner examples: objections, who said no, the funnel, pricing and the repor
   assert.deepEqual(localViewIntent('who said no', { runs }), { view: 'buyer_responses', run: 'market3000_mixed', filters: { verdict: 'no' } })
   for (const t of ['show the funnel', 'Show me the buyer funnel', 'where did people drop off?']) assert.equal(localRunIntent(t)?.kind, 'funnel', t)
   for (const t of ['show the pricing', 'what would people pay?', 'show the price check']) assert.equal(localRunIntent(t)?.kind, 'pricing', t)
-  for (const t of ['show the reports', 'list all saved reports', 'download the report']) assert.equal(localRunIntent(t)?.kind, 'reports', t)
+  for (const t of ['show the reports', 'list all reports', 'download the report']) assert.equal(localRunIntent(t)?.kind, 'reports', t)
   assert.equal(localRunIntent('why is the funnel so leaky compared to last time'), null)
 })
 
@@ -49,7 +49,16 @@ test('funnel and pricing answers read summary.json', () => {
 
 test('the chat answers these intents with the run card under them', () => {
   const chat = readFileSync(new URL('../../components/workspace/ChatWorkspace.vue', import.meta.url), 'utf8')
-  assert.match(chat, /intent\.kind === 'funnel' \? funnelAnswer/)
-  assert.match(chat, /intent\.kind === 'pricing' \? pricingAnswer/)
+  assert.match(chat, /intent\.kind === 'funnel' \? `For \*\*\$\{shortTitle\(displayTitle\(runTitle\), 60\)\}\*\*: \$\{funnelAnswer/)
+  assert.match(chat, /intent\.kind === 'pricing' \? `For \*\*\$\{shortTitle\(displayTitle\(runTitle\), 60\)\}\*\*: \$\{pricingAnswer/)
   assert.match(chat, /:initial-reports="!!m\.run_card\.reports"/)
+})
+
+test('funnel, pricing and reports are about the selected run only; with none, saved reports list the runs', () => {
+  for (const t of ['show the funnel', 'what would people pay?', 'show the reports']) assert.equal(localRunIntent(t).needsRun, true, t)
+  assert.equal(localRunIntent('show saved reports'), null)
+  assert.equal(localRunIntent('show the objections').needsRun, undefined)
+  const chat = readFileSync(new URL('../../components/workspace/ChatWorkspace.vue', import.meta.url), 'utf8')
+  assert.match(chat, /\(looseIntent && !looseIntent\.needsRun \? props\.runs\[0\]\?\.name \|\| '' : ''\)/)
+  assert.match(chat, /intent\.kind === 'funnel' \? \`For \*\*\$\{shortTitle/)
 })

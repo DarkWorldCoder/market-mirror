@@ -72,6 +72,7 @@
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
+      <p v-if="waiting.pending.value" class="direct-context direct-waiting" role="status"><LoaderCircle :size="15" aria-hidden="true" /><span>{{ waiting.pending.value.label }} opens when the current answer is done.</span><button type="button" @click="waiting.cancel()">Cancel</button></p>
       <p v-if="uploading" class="direct-context" role="status"><LoaderCircle :size="15" />Reading your files…</p>
       <p v-if="retainedContext.omitted" class="direct-context-limit">{{ retainedContext.omitted }} sources do not fit within the 24,000-character context limit.</p>
       <div v-if="selectedRunReview" class="direct-context">
@@ -204,6 +205,7 @@ import { asksPeople } from '../../workspace/chatViews.js' // [chat-inline]
 import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
 import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
+import { createIdleQueue } from '../../workspace/idleQueue.js' // [chat-inline]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
@@ -231,11 +233,12 @@ const retainedContext = computed(() => buildConversationContext(messages.value, 
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
 // [chat-inline] the chat's title (as the sidebar shows it), else its first message
-const chatHeading = computed(() => {
-  const first = messages.value.find((m) => m.role === 'user')?.content
-  const saved = conversationId.value ? stored().find((c) => c.id === conversationId.value) : null
-  return String(saved?.customTitle || saved?.title || first || 'Chat').slice(0, 120)
-})
+const savedTitle = ref('')
+function readSavedTitle() { const saved = conversationId.value ? stored().find((c) => c.id === conversationId.value) : null; savedTitle.value = saved?.customTitle || saved?.title || '' }
+watch(conversationId, readSavedTitle, { immediate: true })
+onMounted(() => window.addEventListener('mm-chats-updated', readSavedTitle))
+onBeforeUnmount(() => window.removeEventListener('mm-chats-updated', readSavedTitle))
+const chatHeading = computed(() => String(savedTitle.value || messages.value.find((m) => m.role === 'user')?.content || 'Chat').slice(0, 120))
 // [chat-inline] the agent's reply message is on screen and shows its own pending line
 const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
@@ -276,30 +279,38 @@ function useSuggestion(chip) {
 // on the approval card before anything runs; comparing is read from saved files
 function runCardAction({ type, run, other, title, person, prompt, panel, feature } = {}) {
   // from a workspace view card shown by the agent: open a full panel, use a skill, or open a run
-  if (type === 'open-panel') { openPanel(panel); return }
-  if (type === 'feature' && feature) { selectFeature(feature); return }
-  if (type === 'open-run' && run) { openEvidenceInChat(run, 'results'); return }
-  if (busy.value || !run) return
+  if (type === 'open-panel') { openPanel(panel); return true }
+  if (type === 'feature' && feature) { selectFeature(feature); return true }
+  if (type === 'open-run' && run) return waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, 'results'))
+  if (!run) return false
   const label = shortTitle(displayTitle(title || runLabel(run)), 48)
-  if (type === 'compare') { compareInChat(run, other); return }
+  if (type === 'compare') return waiting.run('The comparison', () => compareInChat(run, other))
+  // [chat-inline] the rest only fill the message box (nothing is sent), so they work while an answer is on its way;
+  // sending a prompt waits for the answer like the other actions
+  if (type === 'agent-prompt' && prompt) return waiting.run('Your request', () => { selectedRun.value = run; send(prompt, { chip: { kind: 'agent' } }) })
   selectedRun.value = run
   // a person picked in the People tab: the draft names them; nothing is sent until the user presses send
   if (type === 'ask' && person?.id != null) setDraft(`Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `)
   else if (type === 'ask') setDraft(`Ask one of the simulated buyers from ${label}: `)
   // [chat-inline] a focus group needs its topic: fill the box with the topic selected; the agent shows the cost before it runs
   else if (type === 'focus') fillComposer(chipAction({ prompt: `Run a focus group with simulated buyers from ${label} about <your topic or questions>. Show me the cost before anything runs.`, behavior: 'fill' }))
-  // landing analysis: testing a fix goes to the agent, which asks for approval before it spends; a new test only fills the box
-  else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
+  // landing analysis: a new test only fills the box (testing a fix is sent above, once the chat is idle)
   else if (type === 'draft' && prompt) setDraft(prompt)
+  else return false
+  return true
 }
 // [chat-inline] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+// While an answer is on its way, opening a run, comparing or opening a view waits for it and then runs (idleQueue.js);
+// asking a person or a focus group only fills the box, so they work at once. Every handler says whether it acted.
+const waiting = createIdleQueue({ isBusy: () => busy.value || openingEvidence })
+watch(busy, (b) => { if (!b) nextTick(() => waiting.flush()) })
 provideChatNav({
-  openRun: (run, tab) => openEvidenceInChat(run, tab),
+  openRun: (run, tab) => waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, tab)),
   askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),
   focusGroup: (run) => runCardAction({ type: 'focus', run }),
-  compare: (a, b) => compareInChat(a, b),
-  draft: (text) => setDraft(text),
-  openExperiments: () => showView({ view: 'experiments' }, 'Show all my experiments')
+  compare: (a, b) => waiting.run('The comparison', () => compareInChat(a, b)),
+  draft: (text) => { setDraft(text); return true },
+  openExperiments: () => waiting.run('All experiments', () => showView({ view: 'experiments' }, 'Show all my experiments'))
 })
 async function compareInChat(a, b) {
   if (!a || !b || busy.value) return
@@ -464,16 +475,19 @@ function pickFeature(feature) {
   selectFeature(feature, typed && feature.view ? slash.rest : '')
 }
 function selectFeature(feature, rest = '') {
-  setDraft(''); skillsDismissed.value = true
-  if (feature.view) showView(slashView(feature.view, rest, { runs: props.runs, run: selectedRun.value }), rest ? `${feature.command} ${rest}` : feature.command)
+  skillsDismissed.value = true
+  // [chat-inline] the / menu prepares a request: a prompt fills the box (with any placeholder selected) and is never
+  // sent from here; a view opens from saved files, once an answer in progress is done
+  if (feature.prompt && !feature.view && !feature.action) { fillComposer(chipAction({ ...feature, behavior: 'fill' })); return }
+  setDraft('')
+  if (feature.view) { const spec = slashView(feature.view, rest, { runs: props.runs, run: selectedRun.value }); waiting.run(feature.label || 'This view', () => showView(spec, rest ? `${feature.command} ${rest}` : feature.command)) }
   else if (feature.action === 'settings') settingsOpen.value = true
   else if (feature.action === 'connectors') connectionsOpen.value = true
   else if (feature.action === 'models') openModelPicker()
   else if (feature.action === 'project') createProject()
   else if (feature.action === 'analyze') openWebPreview()
   else if (feature.action === 'experiment') startExperiment()
-  else if (feature.action === 'runs') send('Show my saved runs and reports.')
-  else if (feature.prompt) useSuggestion(feature)
+  else if (feature.action === 'runs') waiting.run('Your saved runs', () => send('Show my saved runs and reports.'))
 }
 // The full Settings or Connections panel, from a view card's link (their internals stay on their own pages).
 function openPanel(panel) {
@@ -755,7 +769,9 @@ async function send(text, options = {}) {
  const pinnedReview = answerMode.value === 'team' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun
   ? selectedRunReview.value : null
  const reviewRun = retried ? retried.reviewRun : pinnedReview?.name
- const runName = evidenceRun || reviewRun || selectedRun.value || (!options.chip && localRunIntent(text) ? props.runs[0]?.name || '' : '')
+ // [chat-inline] the newest run answers a plain question only for intents that are not about one selected run
+ const looseIntent = !options.chip && localRunIntent(text)
+ const runName = evidenceRun || reviewRun || selectedRun.value || (looseIntent && !looseIntent.needsRun ? props.runs[0]?.name || '' : '')
  const teamNote = !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !retried && answerMode.value === 'note' && cloudAccount.value
  if (!connected.value && !teamNote) { error.value = signedIn.value && !canEdit.value ? 'You can read this workspace. Ask an owner to make you an editor to start conversations.' : 'Connect your local workspace before starting a conversation.'; return }
  if (text.length > 12000) { error.value = 'Keep your message under 12,000 characters. Use Add context for a document.'; return }
@@ -836,7 +852,7 @@ async function send(text, options = {}) {
    if (intent) {
     // [chat-inline] funnel, pricing and the saved reports are answered here too, with the run card under the answer
     const content = intent.kind === 'objections' ? objectionAnswer(d.summary) : intent.kind === 'segments' ? segmentAnswer(d.summary)
-      : intent.kind === 'funnel' ? funnelAnswer(d.summary) : intent.kind === 'pricing' ? pricingAnswer(d.summary)
+      : intent.kind === 'funnel' ? `For **${shortTitle(displayTitle(runTitle), 60)}**: ${funnelAnswer(d.summary)}` : intent.kind === 'pricing' ? `For **${shortTitle(displayTitle(runTitle), 60)}**: ${pricingAnswer(d.summary)}`
       : intent.kind === 'reports' ? `Every saved report of **${shortTitle(displayTitle(runTitle), 60)}**, read with no model call. Open any of them below, or download the full report.` : runCardIntro(intent.tab, runTitle)
     messages.value.push({ id: uid(), role: 'assistant', content, run_card: { run: runName, tab: intent.tab, ...(intent.verdict ? { verdict: intent.verdict } : {}), ...(intent.kind === 'segments' ? { focus: 'segments' } : {}), ...(intent.kind === 'reports' ? { reports: true } : {}) } })
     return

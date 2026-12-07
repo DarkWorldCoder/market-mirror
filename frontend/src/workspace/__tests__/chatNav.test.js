@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { CHAT_NAV_KEY, chatNavigator, personRef, runFromHref } from '../chatNav.js'
+import { CHAT_NAV_KEY, appLinkTarget, chatNavigator, personRef, runFromHref } from '../chatNav.js'
 
 function recorder() {
   const calls = []
@@ -81,4 +81,21 @@ test('a chat page has exactly one h1: the welcome heading, or the chat title onc
   // one sits in the empty state (v-if), the other inside the v-else message list, so only one renders at a time
   assert.match(tpl, /<div v-if="!messages.length" class="direct-welcome">[\s\S]*?<h1>/)
   assert.match(tpl, /<div v-else class="direct-messages">\s*<!--[^>]*-->\s*<h1 class="sr-only">\{\{ chatHeading \}\}<\/h1>/)
+})
+
+test('app links in answers: runs open in the chat at their tab, other app pages go through the router', () => {
+  const O = 'http://127.0.0.1:3000'
+  assert.deepEqual(appLinkTarget('/workspace/runs/market3000_mixed', O), { run: 'market3000_mixed', tab: 'results' })
+  assert.deepEqual(appLinkTarget('/workspace/runs/fit%20loop?tab=people', O), { run: 'fit loop', tab: 'people' })
+  assert.deepEqual(appLinkTarget('/?run=market3000_mixed&show=people', O), { run: 'market3000_mixed', tab: 'people' })
+  assert.deepEqual(appLinkTarget(O + '/?run=a', O), { run: 'a', tab: 'results' })
+  assert.deepEqual(appLinkTarget('/workspace/reports', O), { path: '/workspace/reports' })
+  assert.deepEqual(appLinkTarget('/workspace/compare?a=x&b=y', O), { path: '/workspace/compare?a=x&b=y' })
+  assert.equal(appLinkTarget('https://example.com/workspace/runs/a', O), null)
+  assert.equal(appLinkTarget('mailto:a@b.c', O), null)
+  assert.equal(appLinkTarget('#section', O), null)
+  assert.equal(appLinkTarget('javascript:alert(1)', O), null)
+  const md = readFileSync(new URL('../../components/workspace/MarkdownText.vue', import.meta.url), 'utf8')
+  assert.match(md, /if \(target\.run\) \{ if \(nav\.openRun\(target\.run, target\.tab\)\) event\.preventDefault\(\); return \}/)
+  assert.match(md, /router\.push\(target\.path\)/)
 })

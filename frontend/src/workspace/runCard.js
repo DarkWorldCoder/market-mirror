@@ -357,10 +357,12 @@ export function localRunIntent(text) {
   const t = String(text || '').trim().toLowerCase().replace(/[?.!]+$/, '')
   if (/^why did (people|buyers|they) (say no|not buy|walk away)$|^(show|what were) the (top )?objections$/.test(t)) return { kind: 'objections', tab: 'thinking', verdict: 'no' }
   if (/^which (audience|segment) should (we|i) target$|^(which|what) (audience|segment) (is|was) (best|strongest)$/.test(t)) return { kind: 'segments', tab: 'market' }
-  // [chat-inline] the run page's other Results sections, answered from summary.json in the chat
-  if (/^(show|open|view|what is|what's|explain)( me)? (the )?(buyer |purchase |conversion |simulated |signup |sign-up )?funnel$|^where (did|do) (people|buyers|they) (drop|drop off|leave|stop)$/.test(t)) return { kind: 'funnel', tab: 'results' }
-  if (/^(show|open|view|what is|what's)( me)? (the )?(pricing|price (check|test|results|sensitivity)|price points?|willingness to pay)$|^(what|how much) (would|will) (people|buyers|they) pay$/.test(t)) return { kind: 'pricing', tab: 'results' }
-  if (/^(show|open|list|view)( me)? (the |all )?(saved )?(reports|report files|downloads|files)$|^download (the )?(full )?report$/.test(t)) return { kind: 'reports', tab: 'results' }
+  // [chat-inline] the run page's other Results sections, answered from summary.json in the chat. `needsRun`: only
+  // about the run the chat has selected; with none selected "show saved reports" lists the runs instead and the
+  // others go to the agent, so an answer never comes from the newest run without saying so
+  if (/^(show|open|view|what is|what's|explain)( me)? (the )?(buyer |purchase |conversion |simulated |signup |sign-up )?funnel$|^where (did|do) (people|buyers|they) (drop|drop off|leave|stop)$/.test(t)) return { kind: 'funnel', tab: 'results', needsRun: true }
+  if (/^(show|open|view|what is|what's)( me)? (the )?(pricing|price (check|test|results|sensitivity)|price points?|willingness to pay)$|^(what|how much) (would|will) (people|buyers|they) pay$/.test(t)) return { kind: 'pricing', tab: 'results', needsRun: true }
+  if (/^(show|open|list|view)( me)? (the |all )?(reports|report files|downloads|files)$|^download (the )?(full )?report$/.test(t)) return { kind: 'reports', tab: 'results', needsRun: true }
   const view = /^(show|open|view|explore) (me )?(the )?(results|world map|audience( and world map)?|3d world and audience|what the buyers said|buyer responses|(recorded )?activity|social feed|all reports|people|every simulated person|landing page analysis|brain response)$/.exec(t)
   if (!view) return null
   const what = view[4]

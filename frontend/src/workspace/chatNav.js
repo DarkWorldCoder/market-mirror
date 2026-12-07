@@ -6,7 +6,10 @@
  *   - inside the chat it gets the navigator object below;
  *   - on a normal page (no provider) it gets `null`, and the component keeps its RouterLink.
  *
- * API (every method is safe to call with bad input: it does nothing and returns false):
+ * API (every method is safe to call with bad input: it does nothing and returns false). The boolean says whether the
+ * action happened or will happen: a handler that cannot act returns false, so a caller can keep its state (a link
+ * falls back to its href, a Compare button keeps its picks). While an answer is on its way the chat keeps the action
+ * and runs it when the answer is done, which counts as true.
  *
  *   nav.openRun(run, tab = 'results')  -> boolean
  *       Show a saved run's in-chat card at a tab. `run` is the run folder name. `tab` is a run card tab or a view
@@ -52,8 +55,7 @@ export function chatNavigator(handlers = {}) {
   const h = handlers && typeof handlers === 'object' ? handlers : {}
   const call = (name, ...args) => {
     if (typeof h[name] !== 'function') return false
-    h[name](...args)
-    return true
+    return h[name](...args) !== false
   }
   return Object.freeze({
     openRun(run, tab = 'results') {
@@ -106,4 +108,31 @@ export function runFromHref(href, origin = '') {
   const m = /^\/workspace\/runs\/([^/?#]+)\/?(?:[?#].*)?$/.exec(path)
   if (!m) return ''
   try { return decodeURIComponent(m[1]) } catch { return '' }
+}
+
+/**
+ * Where an app link in an answer points, for the chat: { run, tab } for a saved run (/workspace/runs/<name>?tab=..
+ * or the chat link /?run=<name>&show=..), { path } for another page of this app (router.push keeps it a single-page
+ * navigation), or null for anything else (another site, a mailto: link, a page anchor).
+ */
+export function appLinkTarget(href, origin = '') {
+  const raw = text(href)
+  if (!raw || raw.startsWith('#')) return null
+  let url
+  try {
+    const base = origin || 'http://app.invalid'
+    url = new URL(raw, base)
+    if (url.origin !== new URL(base).origin) return null
+  } catch { return null }
+  if (!/^https?:$/.test(url.protocol)) return null
+  const runPage = /^\/workspace\/runs\/([^/]+)\/?$/.exec(url.pathname)
+  if (runPage) {
+    let run = ''
+    try { run = decodeURIComponent(runPage[1]) } catch { return null }
+    return run ? { run, tab: url.searchParams.get('tab') || 'results' } : null
+  }
+  if ((url.pathname === '/' || url.pathname === '') && url.searchParams.get('run')) {
+    return { run: url.searchParams.get('run'), tab: url.searchParams.get('show') || 'results' }
+  }
+  return { path: url.pathname + url.search + url.hash }
 }
