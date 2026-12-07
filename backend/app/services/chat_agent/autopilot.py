@@ -287,6 +287,8 @@ class Autopilot:
         self.clock = clock
         self._db = db
         self._ex = None
+        self._stopping: set = set()                 # owners whose backend work is being stopped right now
+        self._stopping_lock = threading.Lock()
 
     # ---- dependencies ------------------------------------------------------------------
     @property
@@ -1607,16 +1609,30 @@ class Autopilot:
         threading.Thread(target=fn, name="mm-autopilot-stop", daemon=True).start()
 
     def _stop_owned(self, owner: Optional[Dict[str, Any]]) -> None:
-        """Stop the backend work one step's job queued (queue jobs tagged with its owner, their simulations)."""
+        """Stop the backend work one step's job queued (queue jobs tagged with its owner, their simulations). One stop
+        per owner at a time: while one is in flight, later ticks do not start another."""
         if not owner:
             return
+        key = json.dumps(owner, sort_keys=True)
+        with self._stopping_lock:
+            if key in self._stopping:
+                return
+            self._stopping.add(key)
 
         def run():
             try:
                 self.ex.stop_simulation(owner)
             except Exception:  # noqa: BLE001
                 logger.exception("autopilot: cannot stop a step's backend work")
-        self._spawn(run)
+            finally:
+                with self._stopping_lock:
+                    self._stopping.discard(key)
+        try:
+            self._spawn(run)
+        except Exception:  # noqa: BLE001 - a thread that could not start: allow the next tick to try again
+            with self._stopping_lock:
+                self._stopping.discard(key)
+            raise
 
     def _owned_busy(self, owner: Optional[Dict[str, Any]]) -> bool:
         """Whether that backend work still runs and could spend (a quick read; cannot tell = busy)."""
@@ -1932,6 +1948,8 @@ def start_ticker(svc: Optional[Autopilot] = None) -> None:
     svc = svc or service()
     if not isinstance(svc.scheduler, QueueScheduler):
         return
+    if os.environ.get("MM_JOB_ROLE") == "worker":
+        return          # only the server (which holds the OASIS runs) watches plans; workers just run stretches
     with _TICKER_LOCK:
         if _TICKER is not None and _TICKER.is_alive():
             return

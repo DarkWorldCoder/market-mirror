@@ -1386,11 +1386,12 @@ def test_review5_1_backend_jobs_carry_the_owner_and_only_the_owners_jobs_are_sto
     jobs.stop_runner(timeout=5)
     owner = {"plan": "apl_" + "2" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
     other = {**owner, "plan": "apl_" + "3" * 20}
-    # a CLI started by the step sends the owner; the queue records it on every job it creates
-    with app.test_request_context(headers={"X-MM-Job-Owner": json.dumps(owner)}):
+    # a CLI started by the step sends the token the server issued; the queue records the owner on its jobs
+    token = jobs.owner_token(owner)
+    with app.test_request_context(headers={"X-MM-Job-Token": token}):
         assert jobs._tag() == jobs.owner_tag(owner)
-    with app.test_request_context(headers={"X-MM-Job-Owner": "not json"}):
-        assert jobs._tag() == ""
+    with app.test_request_context(headers={"X-MM-Job-Owner": json.dumps(owner)}):
+        assert jobs._tag() == ""                                     # a raw owner is never trusted
     store = jobs.store()
     store.enqueue("j_mine", "simulation_prepare", subject="sim_shared1", tag=jobs.owner_tag(owner))
     store.enqueue("j_other", "market_survey", subject="sim_shared1", tag=jobs.owner_tag(other))
@@ -1422,15 +1423,17 @@ def test_review5_1_the_owner_travels_from_the_mcp_job_to_the_cli(tmp_path, monke
     with monkeypatch.context() as mp:
         mp.setattr(m.subprocess, "Popen", popen)
         token = m.JOB_OWNER.set(owner)
+        job_token = m.JOB_TOKEN.set("tok-" + "a" * 30)
         try:
             m.job(["cli", "market-test", "x.json"], "market-test")
         finally:
+            m.JOB_TOKEN.reset(job_token)
             m.JOB_OWNER.reset(token)
-    assert json.loads(seen["env"]["MM_JOB_OWNER"]) == owner
+    assert seen["env"]["MM_JOB_TOKEN"] == "tok-" + "a" * 30 and "MM_JOB_OWNER" not in seen["env"]
     from claude_cli import mirofish
-    monkeypatch.setenv("MM_JOB_OWNER", seen["env"]["MM_JOB_OWNER"])
+    monkeypatch.setenv("MM_JOB_TOKEN", seen["env"]["MM_JOB_TOKEN"])
     client = mirofish.Client("http://127.0.0.1:5001")
-    assert json.loads(client.session.headers["X-MM-Job-Owner"]) == owner
+    assert client.session.headers["X-MM-Job-Token"] == "tok-" + "a" * 30 and "X-MM-Job-Owner" not in client.session.headers
 
 
 def test_review5_2_stopping_backend_work_never_happens_inside_a_plan_write():
@@ -1494,3 +1497,146 @@ def test_review5_4_lift_the_cap_waits_for_the_grace_and_a_cap_cleared_by_hand_is
     assert view["caps_held"] == 0 and view["cap_liftable"] is False
     assert view["steps"][0]["spent_is_estimate"] is True
     assert any("lifted outside Autopilot" in e["text"] for e in plan["events"])
+
+
+# ---------------------------------------------------------------------------------------------- review round 6 (PR #960)
+
+@pytest.fixture
+def queue_app(tmp_path, monkeypatch):
+    from app import create_app, jobs
+    from app.services.simulation_runner import SimulationRunner
+    jobs.stop_runner(timeout=5)
+    monkeypatch.setenv("MM_TASK_DB_PATH", str(tmp_path / "tasks.sqlite"))
+    monkeypatch.setenv("MM_JOB_DB_PATH", str(tmp_path / "tasks.sqlite"))
+    monkeypatch.setattr(SimulationRunner, "RUN_STATE_DIR", str(tmp_path / "sims"))
+    app = create_app()
+    jobs.stop_runner(timeout=5)
+    yield app
+    jobs.stop_runner(timeout=5)
+
+
+def _run_state(tmp_path, sim, started_by, pid, status="running"):
+    folder = tmp_path / "sims" / sim
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "run_state.json").write_text(json.dumps({"simulation_id": sim, "runner_status": status,
+                                                       "process_pid": pid, "started_by": started_by}))
+
+
+def _dead_pid():
+    import subprocess
+    proc = subprocess.Popen(["true"])
+    proc.wait()
+    return proc.pid
+
+
+def test_review6_1_only_live_tagged_jobs_and_runs_this_owner_started_count(queue_app, tmp_path, monkeypatch):
+    from app import jobs
+    from app.services.chat_agent.bridge import Executor
+    from app.services.simulation_runner import SimulationRunner
+    owner = {"plan": "apl_" + "5" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+    tag = jobs.owner_tag(owner)
+    store = jobs.store()
+    store.enqueue("j_done", "simulation_prepare", subject="sim_r6aaaa", tag=tag)
+    with store._db(immediate=True) as conn:
+        conn.execute("UPDATE jobs SET status='succeeded' WHERE job_id='j_done'")
+    stopped = []
+    monkeypatch.setattr(SimulationRunner, "stop_run_for", classmethod(lambda cls, sim, t: stopped.append((sim, t))))
+    ex = Executor()
+    # a newer run on the same simulation, started by someone else: never ours
+    _run_state(tmp_path, "sim_r6aaaa", "", os.getpid())
+    assert ex.simulation_busy(owner) is False
+    ex.stop_simulation(owner)
+    assert stopped == []
+    # the current run was started by this owner: busy, and stopped
+    _run_state(tmp_path, "sim_r6aaaa", tag, os.getpid())
+    assert ex.simulation_busy(owner) is True
+    ex.stop_simulation(owner)
+    assert stopped == [("sim_r6aaaa", tag)]
+
+
+def test_review6_2_ownership_is_read_from_run_state_and_its_pid_in_any_process(queue_app, tmp_path, monkeypatch):
+    from app import jobs
+    from app.services import simulation_runner as sr
+    owner = {"plan": "apl_" + "6" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+    tag = jobs.owner_tag(owner)
+    assert "sim_r6bbbb" not in sr.SimulationRunner._processes             # this process holds no such run
+    _run_state(tmp_path, "sim_r6bbbb", tag, os.getpid())
+    assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is True
+    _run_state(tmp_path, "sim_r6bbbb", tag, _dead_pid())
+    assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is False
+    _run_state(tmp_path, "sim_r6bbbb", tag, os.getpid(), status="completed")
+    assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is False
+    # the start records who started it: from the request's token, or from the queue job re-running the start
+    token = jobs.owner_token(owner)
+    with queue_app.test_request_context(headers={"X-MM-Job-Token": token}):
+        assert sr._start_tag() == tag
+    jobs.store().enqueue("j_start", "simulation_start", subject="sim_r6bbbb", tag=tag)
+    from app.jobs import context as jctx
+    ctx = jctx.JobContext(job_id="j_start")
+    tok = jctx.activate(ctx)
+    try:
+        assert sr._start_tag() == tag
+    finally:
+        jctx.deactivate(ctx, tok)
+    # a queue worker never runs the ticker: only the server, which holds the OASIS runs, watches plans
+    monkeypatch.setenv("MM_JOB_ROLE", "worker")
+    A.stop_ticker()
+    A.start_ticker(A.Autopilot(scheduler=A.QueueScheduler()))
+    assert A._TICKER is None
+
+
+def test_review6_3_only_a_token_the_server_issued_tags_work(queue_app):
+    from app import jobs
+    owner = {"plan": "apl_" + "7" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+    token = jobs.owner_token(owner)
+    for headers, expect in (({"X-MM-Job-Token": token}, jobs.owner_tag(owner)),
+                            ({"X-MM-Job-Token": "made-up-token"}, ""),
+                            ({"X-MM-Job-Owner": json.dumps(owner)}, ""),
+                            ({}, "")):
+        with queue_app.test_request_context(headers=headers):
+            assert jobs._tag() == expect
+    with jobs.store()._db() as conn:                                  # only the token's hash is kept
+        assert conn.execute("SELECT count(*) FROM job_tokens WHERE token_hash = ?", (token,)).fetchone()[0] == 0
+
+
+def test_review6_4_the_tag_column_migration_never_hides_an_error_and_the_tag_is_in_the_insert(tmp_path, monkeypatch):
+    import sqlite3
+    from app.jobs.store import JobStore
+
+    class Conn:
+        def __init__(self, has_after):
+            self.has_after, self.altered = has_after, False
+
+        def execute(self, sql, *a):
+            if sql.startswith("PRAGMA"):
+                return [(0, "job_id"), *([(1, "tag")] if self.altered and self.has_after else [])]
+            self.altered = True
+            raise sqlite3.OperationalError("database is locked")
+    with pytest.raises(sqlite3.OperationalError):
+        JobStore._ensure_tag_column(Conn(has_after=False))           # locked and still missing: raised
+    JobStore._ensure_tag_column(Conn(has_after=True))                  # another process added it: fine
+
+    store = JobStore(str(tmp_path / "jobs.sqlite"))
+    writes = []
+    real = store._db
+
+    def counting(immediate=False):
+        if immediate:
+            writes.append(1)
+        return real(immediate)
+    monkeypatch.setattr(store, "_db", counting)
+    job = store.enqueue("j_tagged", "market_survey", subject="sim_x", tag='{"plan":"p"}')
+    assert job["tag"] == '{"plan":"p"}' and len(writes) == 1           # one write: never claimable untagged
+
+
+def test_review6_5_one_stop_per_owner_is_in_flight_at_a_time():
+    svc, ex, sched = make(TEST_STEPS)
+    pending = []
+    svc._spawn = pending.append                                      # threads that have not run yet
+    owner = {"plan": "apl_" + "8" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+    for _ in range(5):
+        svc._stop_owned(owner)
+    assert len(pending) == 1
+    pending.pop()()                                                  # that stop finishes
+    svc._stop_owned(owner)
+    assert len(pending) == 1 and ex.sims_stopped == [owner]

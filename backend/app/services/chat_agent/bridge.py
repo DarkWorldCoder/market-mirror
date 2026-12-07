@@ -15,7 +15,7 @@ import sys
 import threading
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import tools as T
 
@@ -139,12 +139,14 @@ class Executor:
             raise ValueError(f"unknown tool {name}")
         ctx = chat_ctx(answers, owner)
         token = self.m.JOB_OWNER.set(ctx.job_owner)       # read by the MCP server's job() on this thread
+        job_token = self.m.JOB_TOKEN.set(self._issue_token(owner) if owner else None)
         try:
             return self.m.call(name, args, ctx)
         except self.m.NeedInput as need:
             key, request = next(iter(need.requests.items()))
             raise ApprovalNeeded(key, (request or {}).get("params") or {}) from None
         finally:
+            self.m.JOB_TOKEN.reset(job_token)
             self.m.JOB_OWNER.reset(token)
 
     def open_view(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -191,6 +193,15 @@ class Executor:
 
     def job_status(self, job_id: str) -> Dict[str, Any]:
         return self.m.job_status(job_id, tail=15)
+
+    @staticmethod
+    def _issue_token(owner: Dict[str, Any]) -> Optional[str]:
+        """A server-side token for this owner (see app.jobs.owner_token); None when the queue is unavailable."""
+        try:
+            from ... import jobs
+            return jobs.owner_token(owner) or None
+        except Exception:  # noqa: BLE001 - without a token the job's backend work is simply untagged
+            return None
 
     def job_pid(self, job_id: str) -> Optional[int]:
         """The process id of a background job this process started (its worker leads its own process group)."""
@@ -342,53 +353,58 @@ class Executor:
                 pass
 
     # ---- the backend work a market test's CLI queued ----------------------------------------------
-    @staticmethod
-    def _owned_jobs(owner: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        """Queue jobs tagged with exactly this owner (the CLI an Autopilot step ran sends it on every request)."""
-        from ... import jobs
-        tag = jobs.owner_tag(owner)
-        return jobs.store().list(tag=tag, limit=500) if tag else []
+    LIVE_JOB = ("queued", "running")
 
     @staticmethod
-    def _owned_simulations(rows: List[Dict[str, Any]]) -> List[str]:
-        """The simulations those jobs worked on (their subject), never one found by folder or name."""
+    def _owned_jobs(owner: Optional[Dict[str, Any]]) -> Tuple[str, List[Dict[str, Any]]]:
+        """(tag, queue jobs tagged with exactly this owner): the CLI an Autopilot step ran sends its token, and the
+        queue tags the jobs that CLI queues."""
+        from ... import jobs
+        tag = jobs.owner_tag(owner)
+        return tag, (jobs.store().list(tag=tag, limit=500) if tag else [])
+
+    @staticmethod
+    def _simulations_of(rows: List[Dict[str, Any]]) -> List[str]:
         sims = {r.get("subject") for r in rows
                 if str(r.get("kind") or "").startswith(("simulation_", "market_", "report_")) and r.get("subject")}
         return sorted(str(x) for x in sims if str(x).startswith("sim_"))
 
+    @staticmethod
+    def _run_is_owned(simulation_id: str, tag: str) -> bool:
+        """The simulation's current run was started by this owner and may still run (run_state.json and its pid:
+        true from any process). A newer run someone else started on the same simulation is never ours."""
+        try:
+            from ..simulation_runner import SimulationRunner
+            return SimulationRunner.run_active_for(simulation_id, tag)
+        except Exception:  # noqa: BLE001 - cannot tell: count it as running, so the cap is kept
+            return True
+
     def stop_simulation(self, owner: Optional[Dict[str, Any]]) -> None:
-        """Stop the backend work one Autopilot step's job queued: its tagged queue jobs and the OASIS runs of the
-        simulations those jobs belong to. Slow (a run can take seconds to stop): never call it inside a write."""
+        """Stop the backend work one Autopilot step's job queued: its tagged queue jobs that are still live, and a
+        simulation run only while that run was started by this owner. Slow: never call it inside a write."""
         from ... import jobs
-        rows = self._owned_jobs(owner)
+        tag, rows = self._owned_jobs(owner)
         for row in rows:
-            if row.get("status") in ("queued", "running", "needs_approval"):
+            if row.get("status") in (*self.LIVE_JOB, "needs_approval"):
                 try:
                     jobs.cancel(row["job_id"])
                 except Exception:  # noqa: BLE001 - one job that cannot be cancelled must not stop the rest
                     pass
-        try:
-            from ..simulation_runner import SimulationRunner
-            running = set(SimulationRunner.get_running_simulations())
-            for sim in self._owned_simulations(rows):
-                if sim in running:
-                    SimulationRunner.stop_simulation(sim)
-        except Exception:  # noqa: BLE001
-            pass
+        for sim in self._simulations_of(rows):
+            if self._run_is_owned(sim, tag):
+                try:
+                    from ..simulation_runner import SimulationRunner
+                    SimulationRunner.stop_run_for(sim, tag)
+                except Exception:  # noqa: BLE001
+                    pass
 
     def simulation_busy(self, owner: Optional[Dict[str, Any]]) -> bool:
-        """Whether that backend work still runs (a tagged queue job, or an OASIS run of its simulations)."""
-        rows = self._owned_jobs(owner)
-        if any(r.get("status") in ("queued", "running") for r in rows):
+        """Whether that backend work still runs: a tagged queue job still queued or running, or a run this owner
+        started on one of those simulations. Finished jobs and other people's runs never count."""
+        tag, rows = self._owned_jobs(owner)
+        if any(r.get("status") in self.LIVE_JOB for r in rows):
             return True
-        sims = self._owned_simulations(rows)
-        if not sims:
-            return False
-        try:
-            from ..simulation_runner import SimulationRunner
-            return bool(set(sims) & set(SimulationRunner.get_running_simulations()))
-        except Exception:  # noqa: BLE001
-            return False
+        return any(self._run_is_owned(sim, tag) for sim in self._simulations_of(rows))
 
     # ---- estimates ------------------------------------------------------------
     def runs(self) -> List[Dict[str, Any]]:

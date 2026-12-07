@@ -43,6 +43,9 @@ JOBS: Dict[str, Dict[str, Any]] = {}
 # Who started a job, written into its metadata (the in-app chat's Autopilot sets it: plan, step, workspace,
 # attempt), so a caller can find its own job again after a restart and never another caller's.
 JOB_OWNER: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("mm_job_owner", default=None)
+# A token the backend issued for that owner. The job hands it to the CLI it runs (MM_JOB_TOKEN), never the owner
+# itself, and the backend maps it back, so no caller can tag work with an owner it was not given.
+JOB_TOKEN: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("mm_job_token", default=None)
 LIVE: Dict[str, Any] = {}
 
 
@@ -100,8 +103,10 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
         json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
     env = None
-    if "owner" in meta:              # the CLI tags the backend jobs it queues with it (header X-MM-Job-Owner)
-        env = {**os.environ, "MM_JOB_OWNER": json.dumps(meta["owner"], sort_keys=True, separators=(",", ":"))}
+    token = JOB_TOKEN.get()
+    if "owner" in meta and token:    # the CLI sends it with every request (X-MM-Job-Token); the backend tags its jobs
+        env = {**os.environ, "MM_JOB_TOKEN": str(token)}
+        env.pop("MM_JOB_OWNER", None)
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     JOBS[jid] = {"id": jid, "label": label, "args": args, "proc": proc, "log": log_path, "out": out_path,

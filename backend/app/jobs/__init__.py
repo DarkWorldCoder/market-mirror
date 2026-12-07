@@ -255,17 +255,50 @@ def owner_tag(owner: Any) -> str:
     return json.dumps(clean, sort_keys=True, separators=(",", ":")) if clean else ""
 
 
+def _token_hash(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def owner_token(owner: Any) -> str:
+    """A fresh random token that stands for this owner on the server (only its hash is kept). An Autopilot step's
+    background job hands it to the CLI it runs, and the CLI sends it with every request (X-MM-Job-Token)."""
+    import secrets
+    tag = owner_tag(owner)
+    if not tag:
+        return ""
+    token = secrets.token_urlsafe(24)
+    _STORE.save_token(_token_hash(token), tag)
+    return token
+
+
 def _tag() -> str:
-    """The X-MM-Job-Owner header of the request that queues a job (a CLI started by an Autopilot step sends it),
-    so Autopilot can stop exactly the work its own step started and nothing else."""
+    """The owner of the request that queues a job: only from a token this server issued (X-MM-Job-Token), so no
+    caller can name an owner it was not given. Anything else (including a raw owner) tags nothing."""
     try:
         from flask import has_request_context, request
         if not has_request_context():
             return ""
-        raw = request.headers.get("X-MM-Job-Owner") or ""
-        return owner_tag(json.loads(raw)) if raw and len(raw) <= 600 else ""
+        token = request.headers.get("X-MM-Job-Token") or ""
+        if not token or len(token) > 200 or not token.isascii():
+            return ""
+        return _STORE.tag_for_token(_token_hash(token))
     except Exception:  # noqa: BLE001 - bookkeeping: never fails the request
         return ""
+
+
+def current_tag() -> str:
+    """The owner tag of the work running now: the queue job this thread runs (a queued start re-running its
+    endpoint), else the request's token."""
+    ctx = context.current()
+    if ctx is not None:
+        try:
+            job = _STORE.get(ctx.job_id)
+            if job and job.get("tag"):
+                return str(job["tag"])
+        except Exception:  # noqa: BLE001
+            pass
+    return _tag()
 
 
 def _provider() -> str:
