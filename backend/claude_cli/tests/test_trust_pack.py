@@ -63,6 +63,30 @@ class DisclosureTests(unittest.TestCase):
         self.assertIn("not a poll or a survey of real people", md)
         self.assertIn("AAPOR", md)
 
+    def test_fit_check_row_shows_flags_and_spend_decision(self):
+        flagged = {"run_manifest": {"fit_check": {"fit": "caution", "warnings": [
+            {"code": "small_segments", "text": "1 of 2 segments have fewer than 10 people (Nurses)."},
+            {"code": "audience_unavailable", "text": "not read"}]},
+            "provenance": {"spend_approved": True}}}
+        self.assertEqual(dict(disclosure.facts(flagged))["Fit for this question"],
+                         "Flags raised (caution): 1 of 2 segments have fewer than 10 people (Nurses). "
+                         "Spend was approved, so the run went ahead.")
+        self.assertEqual(dict(disclosure.facts({"run_manifest": {"fit_check": {"fit": "good", "warnings": []}}}))
+                         ["Fit for this question"], "Passed: no known weak spots for this test")
+        self.assertEqual(dict(disclosure.facts({"run_manifest": {}}))["Fit for this question"], "Not checked")
+
+    def test_fit_check_row_not_approved_and_audience_unavailable(self):
+        not_approved = {"run_manifest": {"fit_check": {"fit": "caution", "warnings": [
+            {"code": "small_segments", "text": "1 of 2 segments have fewer than 10 people (Nurses)."}]},
+            "provenance": {"spend_approved": False}}}
+        self.assertEqual(dict(disclosure.facts(not_approved))["Fit for this question"],
+                         "Flags raised (caution): 1 of 2 segments have fewer than 10 people (Nurses). "
+                         "Spend was not approved, so no paid step ran.")
+        only_audience = {"run_manifest": {"fit_check": {"fit": "good", "warnings": [
+            {"code": "audience_unavailable", "text": "not read"}]}}}
+        self.assertEqual(dict(disclosure.facts(only_audience))["Fit for this question"],
+                         "Not assessed: the audience could not be read, so no weak spots were checked")
+
     def test_missing_facts_say_so(self):
         facts = dict(disclosure.facts({"run_manifest": {}}))
         self.assertEqual(facts["Model and access"], "Not recorded for this run")
