@@ -212,7 +212,13 @@ class Executor:
             from ...api import runs
             with open(runs._run_dir(card["name"]) / "config.json", encoding="utf-8") as f:
                 index = (json.load(f) or {}).get("persona_index") or []
-            p = next((x for x in index if isinstance(x, dict) and int(x.get("agent_id", -1)) == wanted), None)
+            def same(x: Any) -> bool:
+                # one persona with a bad id is skipped, not a reason to fail the whole lookup
+                try:
+                    return isinstance(x, dict) and int(x.get("agent_id", -1)) == wanted
+                except (TypeError, ValueError):
+                    return False
+            p = next((x for x in index if same(x)), None)
             if not p:
                 return None
             return {"agent_id": wanted, "name": str(p.get("name") or "")[:120], "segment": str(p.get("segment") or "")[:120]}

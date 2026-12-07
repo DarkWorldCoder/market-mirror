@@ -691,10 +691,27 @@ class Turn:
             self.t["artifacts"].append(artifact)
             self.emit("artifact", artifact)
 
+    def _run_of(self, args: Dict[str, Any]) -> str:
+        """The saved run an ask_buyers call is about: the run named in the call, else the run made by its simulation
+        (from the run index, as person_of does), else the chat's selected run only when that run has this simulation.
+        Never just the selected run: a person card's follow-ups would then target someone in another run."""
+        if args.get("run"):
+            return os.path.basename(os.path.normpath(str(args["run"])))
+        sid = args.get("simulation_id")
+        try:
+            cards = self.ex.runs()
+        except Exception:  # noqa: BLE001 - no run index: the card still shows the answer, without follow-ups
+            cards = []
+        match = [c.get("name") for c in cards if sid and c.get("simulation_id") == sid and c.get("name")]
+        selected = str(self.req.get("run") or "")
+        if selected and selected in match:
+            return selected
+        return str(match[0]) if match else ""
+
     def _buyer_artifact(self, args: Dict[str, Any], result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """The in-chat card for ask_buyers: one person's answer, or a finished focus group (read in the browser from
         the run's focus_group.json). The run is the one named in the call, else the run the chat is about."""
-        run = os.path.basename(os.path.normpath(str(args.get("run") or self.req.get("run") or ""))) if (args.get("run") or self.req.get("run")) else ""
+        run = self._run_of(args)
         if args.get("action") == "ask":
             reply = result.get("reply")
             if not isinstance(reply, str) or not reply.strip():

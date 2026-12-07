@@ -566,3 +566,32 @@ def test_the_ask_approval_card_names_the_person_not_the_run_total():
     # a person the run cannot name still gets a one-person card with the id
     unknown = T.ask_card({"people": 3011}, {"agent_id": 77, "message": "Hi"}, None)
     assert unknown["people"] == 1 and unknown["person"]["name"] == "" and unknown["message"].startswith("Ask Person 77 one question.")
+
+
+@pytest.mark.parametrize("sim,expected", [(SIM, "fitloop_v2"), ("sim_old", "fitloop_v1"), ("sim_gone", "")])
+def test_the_answer_card_belongs_to_the_run_of_the_simulation_asked(sim, expected):
+    """ask_buyers rarely names a run; the card's follow-ups must target the run the simulation made, not the run
+    selected in the chat (review of #1009)."""
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "The short workouts."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    args = {"action": "ask", "simulation_id": sim, "agent_id": 2, "message": "Would you pay $9?"}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    card = next(d for e, d in events if e == "artifact")
+    assert card["kind"] == "ask" and card["run"] == expected
+
+
+def test_person_of_skips_a_persona_with_a_bad_id(tmp_path, monkeypatch):
+    from app.api import runs as runs_api
+    from app.services.chat_agent.bridge import Executor
+    (tmp_path / "config.json").write_text(json.dumps({"persona_index": [
+        {"agent_id": "not-a-number", "name": "Broken"}, {"agent_id": None}, "junk",
+        {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}]}), encoding="utf-8")
+    monkeypatch.setattr(runs_api, "_run_dir", lambda name: tmp_path)
+    ex = Executor()
+    monkeypatch.setattr(ex, "runs", lambda: [{"name": "market3000_mixed", "simulation_id": "sim_x"}])
+    assert ex.person_of("sim_x", 368) == {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}
+    assert ex.person_of("sim_x", 1) is None
+    assert ex.person_of("sim_other", 368) is None
