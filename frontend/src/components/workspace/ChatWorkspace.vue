@@ -40,7 +40,9 @@
             :theme="theme"
             :observation="observation"
             :can-ask="!busy && answerMode !== 'note'"
+            can-show-in-panel
             @ask="askAboutPage(observation)"
+            @panel="browserPanel?.show(observation)"
           />
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
@@ -52,7 +54,9 @@
           </div>
           <div v-if="m.role === 'assistant' && (m.content || m.run_card || m.agent?.status !== 'working')" class="direct-message-actions" role="group" aria-label="Message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Response copied' : 'Copy response'" :title="copiedMessage === m.id ? 'Copied' : 'Copy response'" :disabled="!m.content" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /><span>{{ copiedMessage === m.id ? 'Copied' : 'Copy' }}</span></button><button v-if="m.id === lastMessageId && previousUser(m)" type="button" aria-label="Ask again" title="Ask again: sends your last message again" :disabled="busy" @click="retryAnswer(m)"><RotateCcw :size="14" /><span>Retry</span></button><button v-if="m.id === lastAssistantId" type="button" aria-label="Download this chat as Markdown" title="Download this chat as Markdown" @click="exportChat"><Download :size="14" /><span>Download chat</span></button></div>
           <div v-else-if="m.role === 'user' && !(m.author && m.author.id !== cloudAccount?.account.id)" class="direct-message-actions mine" role="group" aria-label="Your message actions"><time v-if="m.created" class="direct-time" :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time><button type="button" :aria-label="copiedMessage === m.id ? 'Message copied' : 'Copy message'" :title="copiedMessage === m.id ? 'Copied' : 'Copy'" @click="copyMessage(m)"><Check v-if="copiedMessage === m.id" :size="14" /><Copy v-else :size="14" /></button><button type="button" aria-label="Edit and send again" title="Edit and send again" @click="setDraft(String(m.content || ''))"><PencilLine :size="14" /></button></div>
-          <div v-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
+          <!-- [browser-panel] browser preview not installed: offer the install, then retry this message -->
+          <BrowserEnableCard v-if="m.failed && isBrowserMissing(m.error)" :auto-retry="false" @ready="retryAfterBrowserInstall(m)" />
+          <div v-else-if="m.failed" class="direct-message-failure" role="status"><p><CircleAlert :size="14" />{{ m.error || 'This message did not receive an answer. Try again or choose another model.' }}</p><div v-if="messages.at(-1)?.id === m.id"><button class="direct-retry" :disabled="busy" @click="send(m.content, {retryId:m.id})"><RotateCcw :size="13" />Retry</button><button v-if="!m.previewUrl" class="direct-retry" :disabled="busy" @click="openModelPicker">Change model</button></div></div>
         </article>
         <section v-if="busy && !agentAnswering" class="direct-live" aria-label="Live request activity">
           <!-- [chat-inline] one pending state: the header and a status line (an agent turn shows its own, in its message) -->
@@ -142,6 +146,8 @@
       </Dialog>
       <input ref="fileInput" type="file" accept=".pdf,.md,.txt,.csv,.json" multiple hidden @change="attach" />
     </div>
+    <!-- [browser-panel] docked read-only browser pane (components/workspace/browser) -->
+    <BrowserPanel ref="browserPanel" :chat-id="conversationId || ''" :captures="panelCaptures" :theme="theme" />
   </div>
 </template>
 <script setup>
@@ -157,6 +163,11 @@ import PendingAnswer from './chat/PendingAnswer.vue' // [chat-inline]
 import { activitySteps, pendingStatus } from '../../workspace/pendingStatus.js' // [chat-inline]
 import BrowserObservation from './BrowserObservation.vue'
 import BrowserActivity from './BrowserActivity.vue'
+// [browser-panel] begin
+import BrowserPanel from './browser/BrowserPanel.vue'
+import BrowserEnableCard from './browser/BrowserEnableCard.vue'
+import { isBrowserMissing } from '../../workspace/browserPanel.js'
+// [browser-panel] end
 const RunAudienceCard = defineAsyncComponent(() => import('./RunAudienceCard.vue'))
 const RunChatCard = defineAsyncComponent(() => import('./RunChatCard.vue'))
 import LoadingSkeleton from './LoadingSkeleton.vue'
@@ -341,6 +352,11 @@ function askAboutPage(page) {
 }
 const liveEvents = ref([]), liveBrowsers = ref([]), liveTools = ref([])
 const browserActivityOpen = ref(false)
+// [browser-panel] begin: the panel follows this chat's captures and opens when a new one arrives
+const browserPanel = ref(null)
+const panelCaptures = computed(() => messages.value.flatMap(message => message.browser_observations || []))
+function retryAfterBrowserInstall(m) { if (messages.value.at(-1)?.id === m.id && !busy.value) send(m.content, { retryId: m.id }) }
+// [browser-panel] end
 const browserCaptures = computed(() => {
  const captures = [...(busy.value ? [...liveBrowsers.value].reverse() : []),
   ...[...messages.value].reverse().flatMap(message => [...(message.browser_observations || [])].reverse())]

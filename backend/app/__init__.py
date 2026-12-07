@@ -120,8 +120,9 @@ def create_app(config_class=Config):
     app.register_blueprint(workspace_settings_bp)
     from .api.workspace_connectors import workspace_connectors_bp
     app.register_blueprint(workspace_connectors_bp)
-    from .api.workspace_browser import workspace_browser_bp
+    from .api.workspace_browser import browser_support_bp, workspace_browser_bp
     app.register_blueprint(workspace_browser_bp)
+    app.register_blueprint(browser_support_bp)
     from .api.accounts import accounts_bp
     app.register_blueprint(accounts_bp)
     from .api.workspace_data import workspace_data_bp

@@ -311,6 +311,38 @@ Guarded PNG screenshot for an opaque observation session; frame=0 or1, expires a
 
 Returns: image/png
 
+### `GET /api/workspace/browser/support`
+
+Whether browser preview is ready (Playwright, Chromium, sandboxed launch), cached; the plain reason, the manual command, the download size and whether this caller may install; refresh=1 only for callers who may install, at most one launch check per 30 s.
+
+Returns: {ready,package,chromium,sandbox,problem,reason,command,download_mb,install:{allowed,reason},install_job}
+
+### `POST /api/workspace/browser/support/install`
+
+Queue the browser preview install job (uv sync --locked, then Playwright's Chromium unless Google Chrome is installed; one at a time); this computer with the setup token only, from a writable backend/.venv; off with MM_ALLOW_BROWSER_INSTALL=0, the default with MM_ACCOUNTS=on.
+
+Request body:
+
+```json
+{
+  "confirm": true
+}
+```
+
+Returns: {job_id,started,ready,progress}
+
+### `GET /api/workspace/browser/support/install/{job_id}`
+
+Progress of the browser preview install: state, step and percent; output lines and the error text only for callers who may install.
+
+Returns: {job_id,state,progress,step,steps,label,lines,error,status}
+
+### `POST /api/workspace/browser/support/install/{job_id}/cancel`
+
+Cancel the browser preview install; ends the running step's whole process group; same callers as the install.
+
+Returns: {job_id,state,progress,step,steps,label,lines,error,status}
+
 ### `GET /api/workspace/local-models`
 
 Explicit bounded loopback-only installed-model discovery; refresh=1 refreshes cache, hosted workers skip unconfigured defaults.
