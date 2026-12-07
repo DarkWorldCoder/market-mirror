@@ -22,16 +22,16 @@
       <template v-else-if="spec.view === 'insights'">
         <p v-if="!insights.total_runs" class="cvc-empty">No saved runs yet, so there is nothing to add up. Start a test and it shows here.</p>
         <template v-else-if="spec.panel">
-          <component :is="panelComponent" v-bind="panelProps" @select-day="selectDay" @changed="load" />
+          <component :is="panelComponent" v-bind="panelProps" :heading-level="4" @select-day="selectDay" @changed="load" />
         </template>
         <template v-else>
           <AudienceWorldMap v-if="hasPlaces" :geography="insights.geography" :theme="theme" />
-          <LiveNow :runs="liveRuns" @changed="load" />
+          <LiveNow :heading-level="4" :runs="liveRuns" @changed="load" />
           <div class="ovi-grid cvc-grid">
-            <ActivityCalendar :activity="insights.activity" :selected="day" @select-day="selectDay" />
+            <ActivityCalendar :heading-level="4" :activity="insights.activity" :selected="day" @select-day="selectDay" />
             <IntentPanel :heading-level="4" :intent="insights.intent" />
             <ObjectionsPanel :heading-level="4" :objections="insights.objections" />
-            <AudiencesPanel :segments="insights.segments" />
+            <AudiencesPanel :heading-level="4" :segments="insights.segments" />
             <TrustPanel :heading-level="4" :trust="insights.trust" :forecasts="insights.forecasts" :total-runs="insights.total_runs" />
             <SpendPanel :heading-level="4" :spend="insights.spend" />
           </div>

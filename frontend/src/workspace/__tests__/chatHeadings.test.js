@@ -22,3 +22,15 @@ test('the chat h1 follows the saved title reactively, not a one-off storage read
   assert.match(chat, /const chatHeading = computed\(\(\) => String\(savedTitle\.value \|\|/)
   assert.doesNotMatch(chat.slice(chat.indexOf('const chatHeading'), chat.indexOf('const chatHeading') + 200), /stored\(\)/)
 })
+
+test('every overview panel takes the level, and the dashboard card passes 4 to each (incl. the single-panel view)', () => {
+  for (const f of ['ActivityCalendar', 'AudiencesPanel', 'LiveNow']) {
+    const src = read(`../../components/workspace/overview/${f}.vue`)
+    assert.match(src, /headingLevel: \{ type: Number, default: 2 \}/, f)
+    assert.match(src, /:aria-level="headingLevel === 2 \? undefined : headingLevel"/, f)
+  }
+  const card = read('../../components/workspace/ChatViewCard.vue')
+  for (const tag of ['component :is="panelComponent" v-bind="panelProps"', 'LiveNow', 'ActivityCalendar', 'AudiencesPanel', 'IntentPanel', 'ObjectionsPanel', 'TrustPanel', 'SpendPanel']) {
+    assert.match(card, new RegExp('<' + tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[^>]*:heading-level="4"'), tag)
+  }
+})

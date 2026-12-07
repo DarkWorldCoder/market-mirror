@@ -1,6 +1,6 @@
 <template>
   <section v-if="runs.length" class="ovi-panel ovi-live" :aria-labelledby="headingId">
-    <div class="ovi-head"><div><h2 :id="headingId"><Radio :size="16" aria-hidden="true" />Live now</h2></div><InfoHint label="About live runs">Runs that are working right now. This updates every 10 seconds while something is running.</InfoHint></div>
+    <div class="ovi-head"><div><h2 :id="headingId" :aria-level="headingLevel === 2 ? undefined : headingLevel"><Radio :size="16" aria-hidden="true" />Live now</h2></div><InfoHint label="About live runs">Runs that are working right now. This updates every 10 seconds while something is running.</InfoHint></div>
     <p class="sr-only" aria-live="polite">{{ announcement }}</p>
     <!-- new runs slide in at the top; the polite announcement above already speaks the changes -->
     <AnimatedList :items="runs" item-key="name" class="ovi-live-list">
@@ -23,7 +23,8 @@ import { liveProgress, liveStage } from '../../../workspace/overviewInsights.js'
 import AnimatedList from '../../fx/AnimatedList.vue'
 import InfoHint from '../InfoHint.vue'
 
-const props = defineProps({ runs: { type: Array, default: () => [] } })
+const props = defineProps({ runs: { type: Array, default: () => [] }, headingLevel: { type: Number, default: 2 } })
+// [chat-inline] headingLevel: the level this panel's heading has where it is shown (4 inside a chat card)
 const headingId = `ovi-live-heading-${useId()}`
 const emit = defineEmits(['changed'])
 const announcement = ref('')
