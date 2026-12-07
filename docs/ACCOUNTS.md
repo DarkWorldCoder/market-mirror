@@ -69,6 +69,10 @@ A workspace always keeps at least one owner. Members can leave a workspace; the 
 
 Engine settings (model, provider keys, memory backend, spending limits, gateways, connectors) are not workspace settings. They belong to the server and stay in `.env`, changed only on that computer with `./mm setup`. Onboarding shows whether a model is connected and says who can connect one.
 
+## Autopilot in team mode
+
+The server has one spending cap ledger (`app/utils/spend_cap.py`). While a cap is armed, every model call on the server counts against it, whichever workspace makes it, and another capped run cannot start. Autopilot therefore does not spend in team mode: every step that spends, market tests included, pauses on the timeline with Skip or Stop, and the plan card says so when the plan is drafted. Free steps still run. This stays until caps are kept per workspace. A running plan acts for the person who approved it and stops as soon as that person is no longer an editor or owner of the workspace.
+
 ## Security
 
 - **Passwords**: argon2id (`argon2-cffi`, library defaults), 12 to 256 characters. Unknown emails still run a hash check so timing does not reveal which emails exist.

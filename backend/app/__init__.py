@@ -112,6 +112,11 @@ def create_app(config_class=Config):
     app.register_blueprint(workspace_chat_bp)
     from .api.chat_agent import chat_agent_bp
     app.register_blueprint(chat_agent_bp)
+    from .api.chat_autopilot import chat_autopilot_bp
+    app.register_blueprint(chat_autopilot_bp)
+    from . import jobs as _jobs
+    from .services.chat_agent import autopilot as _autopilot
+    _jobs.register_handler("autopilot", _autopilot.handle_job)
     from .api.workspace_projects import workspace_projects_bp
     app.register_blueprint(workspace_projects_bp)
     from .api.workspace_skills import workspace_skills_bp
@@ -155,6 +160,9 @@ def create_app(config_class=Config):
     if os.environ.get("MM_JOB_ROLE") != "worker":
         from .models.task import TaskManager
         TaskManager().recover_interrupted_tasks()
+        # Autopilot plans that were running continue from their saved state (the ticker watches their tool jobs).
+        if not (app.debug and os.environ.get("WERKZEUG_RUN_MAIN") != "true"):
+            _autopilot.resume_on_start()
 
     if should_log_startup:
         logger.info("MiroFish Backend 启动完成")

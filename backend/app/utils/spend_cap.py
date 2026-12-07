@@ -211,6 +211,18 @@ def disarm(cap_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
     return state if _armed(state) else None
 
 
+def mark_reached(cap_id: str) -> Optional[Dict[str, Any]]:
+    """Mark the armed cap with this id as reached, so no new model call starts under it (Autopilot's Stop). Calls in
+    flight still finish. Only that cap is touched (compared under the lock); returns its state, or None."""
+    with _ledger() as (state, write):
+        if write is None or not _armed(state) or state.get("cap_id") != cap_id:
+            return None
+        if not state.get("reached"):
+            state["reached"], state["reached_at"] = True, time.time()
+            write(state)
+    return state
+
+
 def _usd(x: float) -> str:
     return f"${x:.2f}" if x >= 1 else f"${x:.4f}"
 
