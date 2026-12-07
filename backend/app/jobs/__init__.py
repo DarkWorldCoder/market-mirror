@@ -26,6 +26,7 @@ gated by its live round count (`MM_OASIS_MAX_RUNS`, default 2).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -246,6 +247,27 @@ def _workspace() -> str:
         return "local"
 
 
+def owner_tag(owner: Any) -> str:
+    """The canonical text of an Autopilot owner ({plan, step, workspace, attempt}), or "" when it is not one."""
+    if not isinstance(owner, dict) or not owner or len(owner) > 8:
+        return ""
+    clean = {str(k)[:40]: str(v)[:120] for k, v in owner.items() if isinstance(v, (str, int))}
+    return json.dumps(clean, sort_keys=True, separators=(",", ":")) if clean else ""
+
+
+def _tag() -> str:
+    """The X-MM-Job-Owner header of the request that queues a job (a CLI started by an Autopilot step sends it),
+    so Autopilot can stop exactly the work its own step started and nothing else."""
+    try:
+        from flask import has_request_context, request
+        if not has_request_context():
+            return ""
+        raw = request.headers.get("X-MM-Job-Owner") or ""
+        return owner_tag(json.loads(raw)) if raw and len(raw) <= 600 else ""
+    except Exception:  # noqa: BLE001 - bookkeeping: never fails the request
+        return ""
+
+
 def _provider() -> str:
     try:
         from ..config import Config
@@ -283,7 +305,7 @@ def submit(task_id: str, fn: Optional[Callable[[], Any]], *, kind: str, subject:
     _STORE.enqueue(task_id, kind, handler=handler, payload=payload, subject=subject or "",
                    workspace=workspace or _workspace(), provider=provider if provider is not None else _provider(),
                    lane=lane, priority=priority, max_attempts=max_attempts_ or max_attempts(), spends=spends,
-                   estimate_usd=estimate_usd, owner=run.worker if bind else None, bound=bind)
+                   estimate_usd=estimate_usd, owner=run.worker if bind else None, bound=bind, tag=_tag())
     if bind:
         run.bind(task_id, fn, on_discard=on_discard)
     else:

@@ -63,7 +63,7 @@
       </span>
     </div>
 
-    <div v-if="ended && plan.caps_held" class="ap-pause" role="status">
+    <div v-if="ended && plan.cap_liftable" class="ap-pause" role="status">
       <p>This stopped plan still holds a spending cap, so model calls on this server stay blocked until its job ends.</p>
       <div v-if="!confirmLift" class="agent-options">
         <button type="button" class="primary" :disabled="busy" @click="confirmLift = true">Lift the cap</button>
@@ -114,6 +114,9 @@ const tips = computed(() => {
   }
   if (p.pause?.kind === 'team_cap') out.push(p.pause.message)
   if (p.cap_stuck) out.push(p.cap_stuck)
+  for (const s of p.steps) {
+    if (s.spent_is_estimate) out.push(`The spend of step ${s.n} is an estimate: its cap was lifted before its ledger figure could be read.`)
+  }
   if (p.simulated) out.push('Results come from simulated buyers.')
   return out
 })

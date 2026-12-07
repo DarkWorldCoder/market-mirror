@@ -156,3 +156,9 @@ test("lifting a stopped plan's cap posts to its lift-cap action", async () => {
   await liftCap('apl_0123456789abcdef0123', async (url, options) => { calls.push([options.method, url]); return {} })
   assert.deepEqual(calls, [['POST', '/api/workspace/autopilot/plans/apl_0123456789abcdef0123/lift-cap']])
 })
+
+test('a stopped plan that still holds a cap keeps being polled, so "Lift the cap" can appear', () => {
+  assert.equal(pollDelay({ status: 'stopped', caps_held: 1 }), 6000)
+  assert.equal(pollDelay({ status: 'stopped', caps_held: 0 }), null)
+  assert.equal(pollDelay({ status: 'done' }), null)
+})

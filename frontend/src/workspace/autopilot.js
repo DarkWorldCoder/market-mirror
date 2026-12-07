@@ -127,7 +127,8 @@ export function isEnded(plan) { return ENDED.includes(plan?.status) }
 
 /** How long to wait before the next poll (ms), or null to stop: fast while running, slow while paused. */
 export function pollDelay(plan, failures = 0) {
-  if (!plan || isEnded(plan)) return null
+  if (!plan) return null
+  if (isEnded(plan)) return plan.caps_held ? Math.min(30000, 6000 * 2 ** Math.min(2, Math.max(0, failures))) : null
   const base = plan.status === 'running' ? 2000 : plan.status === 'paused' ? 6000 : null
   if (base == null) return null
   return Math.min(30000, base * 2 ** Math.min(4, Math.max(0, failures)))

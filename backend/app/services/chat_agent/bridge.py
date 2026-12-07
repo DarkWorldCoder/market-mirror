@@ -271,13 +271,17 @@ class Executor:
         proc = (self.m.JOBS.get(job_id) or {}).get("proc")
         if proc is not None:
             return proc.poll() is None
+        meta = self._meta(job_id)
         if not pid:
-            pid = self._meta(job_id).get("pid")
+            pid = meta.get("pid")
+        # the worker's own last word (done, or failed with its exit code) proves it ended; the app's "cancelled"
+        # does not, since the app writes that itself
+        finished = meta.get("status") == "done" or (meta.get("status") == "failed" and "exit_code" in meta)
         if not isinstance(pid, int) or pid <= 0:
-            return None
+            return False if finished else None
         cmd = self._command_of(pid)
         if cmd is None:
-            return None
+            return False if finished else None
         if cmd == "":
             return False
         return "job_worker.py" in cmd and job_id in cmd
@@ -337,40 +341,54 @@ class Executor:
             except OSError:
                 pass
 
-    # ---- the simulation a market test drives ------------------------------------------------
-    def stop_simulation(self, simulation_id: Optional[str], project_id: Optional[str] = None) -> None:
-        """Stop what a market test left running in this backend: its queue jobs (subject = the simulation or the
-        project) and its OASIS run. Nothing is sent anywhere else."""
+    # ---- the backend work a market test's CLI queued ----------------------------------------------
+    @staticmethod
+    def _owned_jobs(owner: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Queue jobs tagged with exactly this owner (the CLI an Autopilot step ran sends it on every request)."""
         from ... import jobs
-        for subject in [x for x in (simulation_id, project_id) if x]:
-            for status in ("queued", "running", "needs_approval"):
-                for row in jobs.store().list(status=status, subject=subject, limit=200):
-                    try:
-                        jobs.cancel(row["job_id"])
-                    except Exception:  # noqa: BLE001 - one job that cannot be cancelled must not stop the rest
-                        pass
-        if simulation_id:
-            try:
-                from ..simulation_runner import SimulationRunner
-                if simulation_id in SimulationRunner.get_running_simulations():
-                    SimulationRunner.stop_simulation(simulation_id)
-            except Exception:  # noqa: BLE001
-                pass
+        tag = jobs.owner_tag(owner)
+        return jobs.store().list(tag=tag, limit=500) if tag else []
 
-    def simulation_busy(self, simulation_id: Optional[str], project_id: Optional[str] = None) -> bool:
-        """Whether a market test's backend work still runs (queue jobs or the OASIS run) and could still spend."""
+    @staticmethod
+    def _owned_simulations(rows: List[Dict[str, Any]]) -> List[str]:
+        """The simulations those jobs worked on (their subject), never one found by folder or name."""
+        sims = {r.get("subject") for r in rows
+                if str(r.get("kind") or "").startswith(("simulation_", "market_", "report_")) and r.get("subject")}
+        return sorted(str(x) for x in sims if str(x).startswith("sim_"))
+
+    def stop_simulation(self, owner: Optional[Dict[str, Any]]) -> None:
+        """Stop the backend work one Autopilot step's job queued: its tagged queue jobs and the OASIS runs of the
+        simulations those jobs belong to. Slow (a run can take seconds to stop): never call it inside a write."""
         from ... import jobs
-        for subject in [x for x in (simulation_id, project_id) if x]:
-            for status in ("queued", "running"):
-                if jobs.store().list(status=status, subject=subject, limit=1):
-                    return True
-        if simulation_id:
-            try:
-                from ..simulation_runner import SimulationRunner
-                return simulation_id in SimulationRunner.get_running_simulations()
-            except Exception:  # noqa: BLE001
-                return False
-        return False
+        rows = self._owned_jobs(owner)
+        for row in rows:
+            if row.get("status") in ("queued", "running", "needs_approval"):
+                try:
+                    jobs.cancel(row["job_id"])
+                except Exception:  # noqa: BLE001 - one job that cannot be cancelled must not stop the rest
+                    pass
+        try:
+            from ..simulation_runner import SimulationRunner
+            running = set(SimulationRunner.get_running_simulations())
+            for sim in self._owned_simulations(rows):
+                if sim in running:
+                    SimulationRunner.stop_simulation(sim)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def simulation_busy(self, owner: Optional[Dict[str, Any]]) -> bool:
+        """Whether that backend work still runs (a tagged queue job, or an OASIS run of its simulations)."""
+        rows = self._owned_jobs(owner)
+        if any(r.get("status") in ("queued", "running") for r in rows):
+            return True
+        sims = self._owned_simulations(rows)
+        if not sims:
+            return False
+        try:
+            from ..simulation_runner import SimulationRunner
+            return bool(set(sims) & set(SimulationRunner.get_running_simulations()))
+        except Exception:  # noqa: BLE001
+            return False
 
     # ---- estimates ------------------------------------------------------------
     def runs(self) -> List[Dict[str, Any]]:

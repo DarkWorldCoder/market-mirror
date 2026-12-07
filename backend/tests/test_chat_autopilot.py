@@ -90,10 +90,10 @@ class APExecutor(FakeExecutor):
             j.update(status="cancelled", alive=False)
         return True
 
-    def stop_simulation(self, simulation_id, project_id=None):
-        self.sims_stopped.append((simulation_id, project_id))
+    def stop_simulation(self, owner):
+        self.sims_stopped.append(copy.deepcopy(owner))
 
-    def simulation_busy(self, simulation_id, project_id=None):
+    def simulation_busy(self, owner):
         return self.sim_busy
 
     def cancel_job(self, job_id, pid=None, wait_s=3.0):
@@ -154,6 +154,7 @@ def make(steps=None, *, ex=None, script=None, clock=None, sched=None):
     svc = A.Autopilot(executor_factory=lambda: ex, adapter_factory=lambda mid: adapter, scheduler=sched,
                       clock=clock or Clock())
     sched.svc = svc
+    svc._spawn = lambda fn: fn()                    # stop the backend work inline, so tests see it at once
     return svc, ex, sched
 
 
@@ -1296,41 +1297,38 @@ def test_review4_2_cancel_records_cancelled_only_once_the_worker_is_gone(tmp_pat
     assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status() is not None
 
 
-def test_review4_3_a_market_tests_simulation_is_stopped_and_its_cap_held_until_it_ends(tmp_path, monkeypatch):
+def test_review4_3_a_market_tests_backend_work_is_stopped_and_its_cap_held_until_it_ends():
     from app.services.chat_agent.bridge import engine_home
-    runs_dir = tmp_path / "runs"
-    (runs_dir / "ap_sim").mkdir(parents=True)
-    (runs_dir / "ap_sim" / "run_manifest.json").write_text(json.dumps({"simulation_id": "sim_live1", "project_id": "proj_7"}))
-    monkeypatch.setenv("MIROFISH_RUNS_DIR", str(runs_dir))
     steps = [{"tool": "market_test", "phase": "test",
               "args": {"config": {"name": "ap_sim", "requirement": "Which ad?", "auto_personas": 10}}}]
     svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
     pid = _running(svc, sched, steps, cap=5.0)
     sched.drain()
+    owner = {"plan": pid, "step": "s1", "workspace": WS, "attempt": "1"}
     spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_sim"))   # the market test's own cap
     svc.tick()
-    # the CLI dies while its simulation still runs: the cap is held, the simulation is told to stop
+    # the CLI dies while the work it queued still runs: the cap is held and that work (found by owner) stopped
     jid = svc.get(pid)["steps"][0]["job"]["id"]
     ex.bg[jid]["alive"] = False
     ex.sim_busy = True
     svc.tick()
-    assert ex.sims_stopped[-1] == ("sim_live1", "proj_7")
+    assert ex.sims_stopped[-1] == owner
     assert svc.get(pid)["steps"][0]["status"] == A.STEP_RUNNING and spend_cap.status()["reached"] is True
     ex.sim_busy = False
     svc.tick()
     assert spend_cap.status() is None and svc.get(pid)["steps"][0]["status"] == A.WAITING
 
-    # Stop: the simulation is stopped too, and the cap stays until it has ended
+    # Stop: that work is stopped too, and the cap stays until it has ended
     svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
     pid = _running(svc, sched, steps, cap=5.0)
     sched.drain()
     spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_sim"))
     ex.sim_busy = True
     svc.stop(pid, workspace=WS)
-    assert ("sim_live1", "proj_7") in ex.sims_stopped
+    assert ex.sims_stopped == [{"plan": pid, "step": "s1", "workspace": WS, "attempt": "1"}]
     svc.clock.t += A.STOP_GRACE_S + 1
     svc.tick()
-    assert spend_cap.status()["reached"] is True                     # the job is gone, the simulation is not
+    assert spend_cap.status()["reached"] is True                     # the job is gone, its backend work is not
     ex.sim_busy = False
     svc.tick()
     assert spend_cap.status() is None
@@ -1374,3 +1372,125 @@ def test_review4_4_a_cap_cleared_by_hand_drops_the_stale_entry():
     svc.clock.t += A.STOP_GRACE_S + 1
     svc.tick()
     assert svc.get(pid)["caps_to_lift"] == [] and A.view(svc.get(pid))["caps_held"] == 0
+
+
+# ---------------------------------------------------------------------------------------------- review round 5 (PR #960)
+
+def test_review5_1_backend_jobs_carry_the_owner_and_only_the_owners_jobs_are_stopped(tmp_path, monkeypatch):
+    from app import create_app, jobs
+    from app.services.chat_agent.bridge import Executor
+    jobs.stop_runner(timeout=5)
+    monkeypatch.setenv("MM_TASK_DB_PATH", str(tmp_path / "tasks.sqlite"))
+    monkeypatch.setenv("MM_JOB_DB_PATH", str(tmp_path / "tasks.sqlite"))
+    app = create_app()
+    jobs.stop_runner(timeout=5)
+    owner = {"plan": "apl_" + "2" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+    other = {**owner, "plan": "apl_" + "3" * 20}
+    # a CLI started by the step sends the owner; the queue records it on every job it creates
+    with app.test_request_context(headers={"X-MM-Job-Owner": json.dumps(owner)}):
+        assert jobs._tag() == jobs.owner_tag(owner)
+    with app.test_request_context(headers={"X-MM-Job-Owner": "not json"}):
+        assert jobs._tag() == ""
+    store = jobs.store()
+    store.enqueue("j_mine", "simulation_prepare", subject="sim_shared1", tag=jobs.owner_tag(owner))
+    store.enqueue("j_other", "market_survey", subject="sim_shared1", tag=jobs.owner_tag(other))
+    store.enqueue("j_plain", "market_survey", subject="sim_shared1")
+    ex = Executor()
+    assert ex.simulation_busy(owner) is True
+    ex.stop_simulation(owner)
+    assert jobs.get("j_mine")["status"] == "cancelled"
+    assert jobs.get("j_other")["status"] == "queued" and jobs.get("j_plain")["status"] == "queued"
+    assert ex.simulation_busy(owner) is False and ex.simulation_busy(other) is True
+
+
+def test_review5_1_the_owner_travels_from_the_mcp_job_to_the_cli(tmp_path, monkeypatch):
+    from app.services.chat_agent.bridge import Executor
+    monkeypatch.setenv("HOME", str(tmp_path))
+    m = Executor().m
+    seen = {}
+
+    class Proc:
+        pid = 999998
+
+        def poll(self):
+            return 0
+
+    def popen(*a, **k):
+        seen["env"] = k.get("env")
+        return Proc()
+    owner = {"plan": "apl_" + "4" * 20, "step": "s2", "workspace": WS, "attempt": "1"}
+    with monkeypatch.context() as mp:
+        mp.setattr(m.subprocess, "Popen", popen)
+        token = m.JOB_OWNER.set(owner)
+        try:
+            m.job(["cli", "market-test", "x.json"], "market-test")
+        finally:
+            m.JOB_OWNER.reset(token)
+    assert json.loads(seen["env"]["MM_JOB_OWNER"]) == owner
+    from claude_cli import mirofish
+    monkeypatch.setenv("MM_JOB_OWNER", seen["env"]["MM_JOB_OWNER"])
+    client = mirofish.Client("http://127.0.0.1:5001")
+    assert json.loads(client.session.headers["X-MM-Job-Owner"]) == owner
+
+
+def test_review5_2_stopping_backend_work_never_happens_inside_a_plan_write():
+    steps = [{"tool": "market_test", "phase": "test",
+              "args": {"config": {"name": "ap_lock", "requirement": "Which ad?", "auto_personas": 10}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"market_test"}))
+    state = {"in": False, "inside": 0}
+    real = svc.mutate
+
+    def mutate(*a, **k):
+        state["in"] = True
+        try:
+            return real(*a, **k)
+        finally:
+            state["in"] = False
+    svc.mutate = mutate
+    real_stop = ex.stop_simulation
+
+    def stop(owner):
+        state["inside"] += state["in"]
+        real_stop(owner)
+    ex.stop_simulation = stop
+    from app.services.chat_agent.bridge import engine_home
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    spend_cap.arm(4.0, label=os.path.join(engine_home(), "mirofish_runs", "ap_lock"))   # its own cap, held after Stop
+    ex.sim_busy = True
+    svc.stop(pid, workspace=WS)
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    svc.tick()
+    assert len(ex.sims_stopped) >= 2 and state["inside"] == 0        # on Stop and on each tick, never in a write
+
+
+def test_review5_3_a_worker_that_wrote_its_own_end_counts_as_gone_when_liveness_is_unknown(tmp_path, monkeypatch):
+    ex, meta = _meta_job(tmp_path, monkeypatch)
+    monkeypatch.setattr(type(ex), "_command_of", staticmethod(lambda pid: None))   # e.g. Windows: cannot tell
+    for status, extra, expect in (("done", {"exit_code": 0}, False), ("failed", {"exit_code": 1}, False),
+                                  ("failed", {}, None), ("cancelled", {}, None), ("running", {}, None)):
+        meta.write_text(json.dumps({"id": "abcdef0123", "status": status, "pid": 4321, "started": 1, **extra}))
+        assert ex.job_alive("abcdef0123") is expect, status
+
+
+def test_review5_4_lift_the_cap_waits_for_the_grace_and_a_cap_cleared_by_hand_is_labelled_an_estimate():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    ex.bg[svc.get(pid)["steps"][0]["job"]["id"]]["unkillable"] = "always"
+    svc.stop(pid, workspace=WS)
+    svc.tick()
+    assert A.view(svc.get(pid))["cap_liftable"] is False            # not during the grace period
+    svc.clock.t += A.STOP_GRACE_S + 1
+    svc.tick()
+    assert A.view(svc.get(pid))["cap_liftable"] is True
+    spend_cap.disarm()                                               # spend-cap --clear
+    svc.tick()
+    plan = svc.get(pid)
+    view = A.view(plan)
+    assert view["caps_held"] == 0 and view["cap_liftable"] is False
+    assert view["steps"][0]["spent_is_estimate"] is True
+    assert any("lifted outside Autopilot" in e["text"] for e in plan["events"])

@@ -126,6 +126,12 @@ class JobStore:
             if path not in self._ready:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript(_SCHEMA)
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(jobs)")}
+                if "tag" not in cols:          # who asked for the job (Autopilot's owner), added after the first schema
+                    try:
+                        conn.execute("ALTER TABLE jobs ADD COLUMN tag TEXT NOT NULL DEFAULT ''")
+                    except sqlite3.OperationalError:
+                        pass                   # another process added it first
                 self._ready.add(path)
             conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
             try:
@@ -164,7 +170,8 @@ class JobStore:
     def enqueue(self, job_id: str, kind: str, *, handler: str = "", payload: Any = None, subject: str = "",
                 workspace: str = "local", provider: str = "", lane: str = "default", priority: int = 0,
                 max_attempts: int = 3, spends: Any = True, estimate_usd: Optional[float] = None,
-                owner: Optional[str] = None, bound: bool = False, message: str = "queued") -> Dict[str, Any]:
+                owner: Optional[str] = None, bound: bool = False, message: str = "queued",
+                tag: str = "") -> Dict[str, Any]:
         now = time.time()
         with self._db(immediate=True) as conn:
             conn.execute(
@@ -176,6 +183,9 @@ class JobStore:
                  QUEUED, max(1, int(max_attempts)), 2 if spends == "out_of_process" else int(bool(spends)), estimate_usd,
                  owner, int(bool(bound)),
                  now, now, message, json.dumps([{"at": round(now, 3), "event": "queued"}])))
+        if tag:
+            with self._db(immediate=True) as conn:
+                conn.execute("UPDATE jobs SET tag = ? WHERE job_id = ?", (str(tag)[:600], job_id))
         return self.get(job_id)
 
     def claim(self, worker: str, *, limits: Limits, bound_ids: Iterable[str] = (), accept_unbound: Any = True,
@@ -474,9 +484,10 @@ class JobStore:
 
     def list(self, status: Optional[str] = None, kind: Optional[str] = None, workspace: Optional[str] = None,
              subject: Optional[str] = None, limit: int = 100,
-             exclude_kind_prefix: Optional[str] = None) -> List[Dict[str, Any]]:
+             exclude_kind_prefix: Optional[str] = None, tag: Optional[str] = None) -> List[Dict[str, Any]]:
         where, args = [], []
-        for col, val in (("status", status), ("kind", kind), ("workspace", workspace), ("subject", subject)):
+        for col, val in (("status", status), ("kind", kind), ("workspace", workspace), ("subject", subject),
+                         ("tag", tag)):
             if val:
                 where.append(f"{col} = ?")
                 args.append(val)
