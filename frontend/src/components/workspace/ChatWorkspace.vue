@@ -198,6 +198,7 @@ import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitl
 import { plural } from '../../workspace/plural.js'
 import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
+import { provideChatNav } from '../../workspace/chatNav.js' // [chatNav]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
@@ -268,6 +269,15 @@ function runCardAction({ type, run, other, title, person, prompt, panel, feature
   else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
   else if (type === 'draft' && prompt) setDraft(prompt)
 }
+// [chatNav] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+provideChatNav({
+  openRun: (run, tab) => openEvidenceInChat(run, tab),
+  askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),
+  focusGroup: (run) => runCardAction({ type: 'focus', run }),
+  compare: (a, b) => compareInChat(a, b),
+  draft: (text) => setDraft(text),
+  openExperiments: () => showView({ view: 'experiments' }, 'Show all my experiments')
+})
 async function compareInChat(a, b) {
   if (!a || !b || busy.value) return
   if (!conversationId.value) { conversationId.value = uid(); await router.replace({ path: route.path, query: { chat: conversationId.value, ...(activeProject.value ? { project: activeProject.value.id } : {}) } }) }
