@@ -48,6 +48,9 @@ How to work:
   workspace's dashboard_map, insights panels, projects, skills, connectors, settings_summary and spend. Prefer
   open_view over describing a view in words. Compare two runs in numbers with compare_runs.
 - Simulated buyers are simulated: report numbers as directions with their margins, never as measurements.
+- For "what should I do next", "what worked", "what didn't", "ideas", "/advise", "what have we learned" or "what
+  works for us", call advise (free; scope workspace for questions across runs). The app shows its card; answer in
+  three short bullets at most and never repeat the whole card. Never suggest a step advise did not list as allowed.
 - A declined call is not retried in this turn. Long jobs: the app waits and shows progress; if one is still running,
   say so and offer to check it later with job_status.
 - Questions about a saved run's numbers or words: run_results, run_query, run_search and run_graph read its local
@@ -681,6 +684,8 @@ class Turn:
         elif name == "compare_runs" and isinstance(result, dict):
             runs = args.get("runs") or []
             artifact = {"kind": "compare", "compare": {"a": runs[0], "b": runs[1]}, "gap": result.get("gap"), "simulated": True}
+        elif name == "advise" and isinstance(result, dict) and result.get("kind"):   # [advisor] the advice card
+            artifact = {"kind": "advice", "run": result.get("run"), "advice": result}
         elif name in ("run_results", "run_query", "run_search", "run_graph", "runs_compare"):  # [run-index] chart cards
             from . import run_index_tools as RIT
             artifact = RIT.artifact(name, args, result)
@@ -695,6 +700,21 @@ class Turn:
             self.t["artifacts"].append(artifact)
             self.emit("artifact", artifact)
 
+    def chips(self) -> List[Dict[str, Any]]:
+        """[advisor] 2-3 follow-up chips at the end of an answer about a run: the advice card's own, else the advisor's
+        for the run the turn showed. Each says Free or Asks first; spend still goes through the approval card."""
+        arts = self.t.get("artifacts") or []
+        found = _advice_chips(arts)
+        if found is not None:
+            return found[:3]
+        run = next((a.get("run") for a in reversed(arts) if a.get("run")), None)
+        if not run:
+            return []
+        try:
+            return list(self.ex.advice_chips(run))[:3]
+        except Exception:  # noqa: BLE001 - chips are a convenience
+            return []
+
     # ---- pause / finish -----------------------------------------------------------------
     def pause(self, card: Dict[str, Any], call: Optional[Dict[str, Any]], queued: List[Dict[str, Any]]) -> Dict[str, Any]:
         pid = state.save_pending(self.req["session_id"], {"turn": self.t, "card": card, "call": call, "queued": queued})
@@ -707,8 +727,17 @@ class Turn:
                   "suggestions": list(dict.fromkeys([*suggestions, *([] if pending else self.t.get("offers", []))]))[:4],
                   "trace": self.t.get("trace", []), "artifacts": self.t.get("artifacts", []), "phase": self.t.get("phase"),
                   "steps_used": self.t.get("steps", 0), "break_reason": self.t.get("break_reason"), "pending": pending}
+        if not pending and status == "complete":
+            result["chips"] = self.chips()                                           # [advisor]
         self.emit("done", result)
         return result
+
+
+def _advice_chips(artifacts: List[Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
+    for a in reversed(artifacts or []):
+        if a.get("kind") == "advice":
+            return list((a.get("advice") or {}).get("chips") or [])
+    return None
 
 
 PROVIDER_NAMES = {"claude": "Claude", "anthropic": "Anthropic", "openai": "OpenAI", "gemini": "Gemini", "codex": "Codex",
