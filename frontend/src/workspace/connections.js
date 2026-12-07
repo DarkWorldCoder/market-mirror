@@ -282,6 +282,19 @@ export function primaryAction(state = {}) {
   return { action: 'save', label: test.status === 'connected' ? 'Save' : 'Save anyway', disabled: blocked }
 }
 
+/**
+ * The question before a pasted client ID is sent to a sign-in service (from oauth/start's `trust_required`).
+ * The host is the server's punycode form, so look-alike letters show as xn--.
+ */
+export function trustPrompt(trust = {}) {
+  const host = String(trust.issuer_host || 'this sign-in service')
+  if (trust.reason === 'client_issuer_changed') {
+    return { title: 'The sign-in service changed', body: `This server now sends sign-in to ${host}. Your client ID and secret go there only if you trust it.`,
+      confirm: `Trust ${host}?`, host }
+  }
+  return { title: 'Trust this sign-in service?', body: `Signing in sends your client ID and secret to ${host}.`, confirm: `Trust ${host}?`, host }
+}
+
 /** One line under a saved server: who is signed in, or what to do next (`action` is a button label). */
 export function authLine(connector = {}) {
   const auth = connector.auth || {}

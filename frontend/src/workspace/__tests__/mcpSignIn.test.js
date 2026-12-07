@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  MCP_PRESETS, activePresetFor, authLine, authNeed, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction, signInLabel
+  MCP_PRESETS, activePresetFor, authLine, authNeed, trustPrompt, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction, signInLabel
 } from '../connections.js'
 
 test('presets: https URLs, a documented sign-in method and the vendor docs for each', () => {
@@ -110,6 +110,17 @@ test('review: a chosen preset only describes its own address', () => {
   assert.equal(activePresetFor('meta', 'https://mcp.linear.app/mcp').id, 'linear')
   assert.equal(activePresetFor('ga', 'https://my-ga-bridge.example/mcp').id, 'ga', 'self-hosted presets keep their help for your own address')
   assert.equal(activePresetFor('', 'https://mcp.stripe.com/').id, 'stripe')
+})
+
+test('recheck: the trust question names the sign-in service host, first use and after a change', () => {
+  const first = trustPrompt({ issuer_host: 'auth.fake.example', reason: 'issuer_trust_required' })
+  assert.equal(first.title, 'Trust this sign-in service?')
+  assert.match(first.body, /auth\.fake\.example/)
+  assert.equal(first.confirm, 'Trust auth.fake.example?')
+  const changed = trustPrompt({ issuer_host: 'accounts.xn--ggle-55da.com', reason: 'client_issuer_changed' })
+  assert.equal(changed.title, 'The sign-in service changed')
+  assert.match(changed.body, /accounts\.xn--ggle-55da\.com/, 'look-alike hosts arrive as punycode and are shown as such')
+  assert.equal(trustPrompt({}).host, 'this sign-in service')
 })
 
 test('review: a refused saved sign-in offers Reconnect and keeps the account line', () => {

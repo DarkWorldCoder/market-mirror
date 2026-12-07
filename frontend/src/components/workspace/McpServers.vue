@@ -101,6 +101,12 @@
                 <div class="mm-secret"><input id="mcp-redirect" class="mm-input mm-mono" :value="redirectUri" readonly placeholder="Test the server to get this address" @focus="$event.target.select()" /><Button type="button" variant="outline" size="sm" class="mp-secondary" :disabled="!redirectUri" @click="copyRedirect"><Check v-if="copied" /><Copy v-else />{{ copied ? 'Copied' : 'Copy' }}</Button></div>
               </div>
             </div>
+            <div v-if="trustAsk" class="mp-trust" role="group" aria-labelledby="mp-trust-title">
+              <b id="mp-trust-title">{{ trustPrompt(trustAsk).title }}</b>
+              <span>{{ trustPrompt(trustAsk).body }}</span>
+              <div v-if="!trustConfirm" class="mp-trust-actions"><Button type="button" variant="outline" size="sm" class="mp-secondary" :disabled="!!busy" @click="trustConfirm = true">Trust this sign-in service</Button><Button type="button" variant="ghost" size="sm" @click="cancelTrust">Not now</Button></div>
+              <div v-else class="mp-trust-actions" role="group" :aria-label="trustPrompt(trustAsk).confirm"><span class="mp-trust-q">{{ trustPrompt(trustAsk).confirm }}</span><Button type="button" size="sm" class="mp-primary" :disabled="!!busy" @click="trustAndSignIn">Trust and sign in</Button><Button type="button" variant="ghost" size="sm" @click="cancelTrust">Cancel</Button></div>
+            </div>
             <p v-if="signin.url" class="mp-blocked">The sign-in window was blocked. <a :href="signin.url" target="_blank" rel="noopener">Open the sign-in page<span class="ws-sr-only"> (opens in a new tab)</span> ↗</a></p>
           </section>
 
@@ -160,7 +166,7 @@ import InfoTip from './InfoTip.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import { api } from '../../workspace/api.js'
 import {
-  MCP_PRESETS, activePresetFor, authLine, authNeed, connectorStatus, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction,
+  MCP_PRESETS, activePresetFor, authLine, trustPrompt, authNeed, connectorStatus, headerErrors, headersBody, oauthMessage, presetByName, presetForUrl, primaryAction,
   relativeTime, tokenMoveError, toolHint, transportLabel, validateServerDraft
 } from '../../workspace/connections.js'
 
@@ -173,6 +179,8 @@ const draft = ref(blank()), touched = reactive({ name: false, url: false }), sub
 const test = ref(null), dialogError = ref(''), presetId = ref(''), savedUrl = ref(''), savedHeaders = ref([])
 const headerRows = ref([]), clientId = ref(''), clientSecret = ref(''), showSecret = ref(false), useToken = ref(false), copied = ref(false)
 const signin = reactive({ url: '', connector: '' })
+// Set when sign-in needs the person to trust the sign-in service a pasted client ID would be sent to.
+const trustAsk = ref(null), trustConfirm = ref(false)
 let headerKey = 0, testRun = 0, popup = null, popupTimer = null, channel = null
 
 function plainError(e) {
@@ -197,11 +205,18 @@ const headerErrs = computed(() => headerErrors(headerRows.value, sameUrl.value ?
 const tokenToggle = computed(() => need.value.type === 'oauth' && !need.value.signedIn && (activePreset.value?.tokenOk || !!test.value || useToken.value))
 const showTokenField = computed(() => need.value.type === 'bearer' || useToken.value || (!!editing.value && savedToken.value && need.value.type !== 'oauth'))
 const valid = computed(() => !Object.keys(errors.value).length && !Object.keys(headerErrs.value).length)
-const primary = computed(() => primaryAction({ test: test.value, need: need.value, busy: busy.value, clientId: clientId.value || savedClientId.value,
-  token: draft.value.token, useToken: useToken.value, valid: valid.value }))
+const primary = computed(() => {
+  const action = primaryAction({ test: test.value, need: need.value, busy: busy.value, clientId: clientId.value || savedClientId.value,
+    token: draft.value.token, useToken: useToken.value, valid: valid.value })
+  // While the trust question is open, its own buttons are the way forward.
+  return trustAsk.value ? { ...action, disabled: true } : action
+})
 
-watch(() => [draft.value.url, draft.value.token, draft.value.protocol_version, clearToken.value, JSON.stringify(headerRows.value.map(r => [r.name, r.value]))],
-  () => { test.value = null; testRun++ })
+// A change to what was tested drops the result. Saving (which blanks typed secrets it has stored) is not such a
+// change, so the sign-in panel keeps its provider and redirect address while signing in.
+let keepTest = false
+watch(() => JSON.stringify([draft.value.url, draft.value.token, draft.value.protocol_version, clearToken.value, headerRows.value.map(r => [r.name, r.value])]),
+  () => { if (!keepTest) { test.value = null; testRun++ } }, { flush: 'sync' })
 watch(dialogOpen, value => { testRun++; if (!value) stopWatchingPopup() })
 
 function brandOf(c) { return presetForUrl(c.url)?.brand || (/analytics/i.test(c.name) ? 'googleanalytics' : '') }
@@ -245,6 +260,7 @@ function reset() {
   Object.assign(touched, { name: false, url: false }); submitted.value = false; test.value = null; dialogError.value = ''; showToken.value = false
   clearToken.value = false; presetId.value = ''; headerRows.value = []; clientId.value = ''; clientSecret.value = ''; showSecret.value = false
   useToken.value = false; copied.value = false; signin.url = ''; addedHere.value = false; savedHeaders.value = []
+  trustAsk.value = null; trustConfirm.value = false
 }
 function openAdd(name = '') { reset(); editing.value = ''; savedToken.value = false; savedUrl.value = ''; draft.value = blank(); if (name) preset(name); dialogOpen.value = true }
 function openEdit(c) {
@@ -302,8 +318,11 @@ async function persist(forSignIn = false) {
   const saved = await api('/api/workspace/connectors' + (editing.value ? `/${editing.value}` : ''), { method: editing.value ? 'PATCH' : 'POST', body: saveBody(forSignIn) })
   if (!editing.value) addedHere.value = true
   editing.value = saved.id; savedUrl.value = saved.url; savedToken.value = !!saved.token_configured; savedHeaders.value = saved.header_names || []
-  draft.value.token = ''; clientSecret.value = ''; clearToken.value = false
-  headerRows.value = headerRows.value.map(r => ({ ...r, value: '', saved: true }))
+  keepTest = true
+  try {
+    draft.value.token = ''; clientSecret.value = ''; clearToken.value = false
+    headerRows.value = headerRows.value.map(r => ({ ...r, value: '', saved: true }))
+  } finally { keepTest = false }
   return saved
 }
 function primaryClick() { return primary.value.action === 'signin' ? signIn() : save() }
@@ -343,11 +362,32 @@ function watchPopup(id) {
     setTimeout(async () => { if (busy.value.startsWith('signin') && signin.connector === id) { await load(); busy.value = ''; announce.value = 'The sign-in window closed.' } }, 1500)
   }, 700)
 }
+// Returns the server's trust question instead of opening the provider when a pasted client ID needs it.
 async function begin(id, win) {
   signin.connector = id; signin.url = ''
   const started = await api(`/api/workspace/connectors/${id}/oauth/start`, { method: 'POST', body: {} })
+  if (started.trust_required) { try { win?.close() } catch { /* already gone */ } return started.trust_required }
   if (win && !win.closed) { win.location.href = started.authorization_url; popup = win; watchPopup(id) }
   else signin.url = started.authorization_url
+  return null
+}
+function askTrust(question, id) {
+  trustAsk.value = { ...question, connector: id }; trustConfirm.value = false; busy.value = ''
+  announce.value = trustPrompt(question).body
+}
+function cancelTrust() { trustAsk.value = null; trustConfirm.value = false }
+async function trustAndSignIn() {
+  const question = trustAsk.value
+  if (!question) return
+  const win = openPopup()
+  busy.value = 'signin'; dialogError.value = ''
+  try {
+    await api(`/api/workspace/connectors/${question.connector}/oauth/trust`, { method: 'POST', body: { issuer: question.issuer } })
+    trustAsk.value = null; trustConfirm.value = false
+    await load()
+    const again = await begin(question.connector, win)
+    if (again) askTrust(again, question.connector)
+  } catch (e) { win?.close(); busy.value = ''; dialogError.value = e.message }
 }
 async function signIn() {
   submitted.value = true; dialogError.value = ''
@@ -357,15 +397,18 @@ async function signIn() {
   try {
     const saved = await persist(true)
     await load()
-    await begin(saved.id, win)
+    const question = await begin(saved.id, win)
+    if (question) askTrust(question, saved.id)
   } catch (e) { win?.close(); busy.value = ''; dialogError.value = e.message }
 }
 async function signInFromList(c) {
   if (c.auth?.type === 'oauth' && !c.auth?.client_id_configured && presetForUrl(c.url)?.auth === 'oauth_client') { openEdit(c); return }
   const win = openPopup()
   busy.value = `signin:${c.id}`; error.value = ''
-  try { await begin(c.id, win) }
-  catch (e) {
+  try {
+    const question = await begin(c.id, win)
+    if (question) { busy.value = ''; openEdit(c); askTrust(question, c.id) }
+  } catch (e) {
     win?.close(); busy.value = ''
     if (/client ID/i.test(e.message)) openEdit(c)
     else error.value = plainError(e)
@@ -449,6 +492,10 @@ defineExpose({ openAdd, load, connectors })
 .mp-auth-text span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .mp-client { display: grid; gap: 12px; }
 .mp-blocked { margin: 0; font-size: 12.5px; }
+.mp-trust { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 10px; font-size: 13px; }
+.mp-trust > span { color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.mp-trust-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mp-trust-q { font-weight: 600; overflow-wrap: anywhere; }
 .mp-blocked a, .mp-link { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 .mp-link { justify-self: start; margin-top: -6px; padding: 4px 0; min-height: 0; border: 0; background: none; font: inherit; font-size: 12.5px; cursor: pointer; }
 .mp-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
