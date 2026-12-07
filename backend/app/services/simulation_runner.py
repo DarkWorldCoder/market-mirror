@@ -159,6 +159,9 @@ class SimulationRunState:
     
     # 进程ID（用于停止）
     process_pid: Optional[int] = None
+
+    # who started this run: the owner tag of an Autopilot step (app/jobs), "" or None for anyone else
+    started_by: Optional[str] = None
     
     def add_action(self, action: AgentAction):
         """添加动作到最近动作列表"""
@@ -199,6 +202,7 @@ class SimulationRunState:
             "completed_at": self.completed_at,
             "error": self.error,
             "process_pid": self.process_pid,
+            "started_by": self.started_by,
         }
     
     def to_detail_dict(self) -> Dict[str, Any]:
@@ -207,6 +211,15 @@ class SimulationRunState:
         result["recent_actions"] = [a.to_dict() for a in self.recent_actions]
         result["rounds_count"] = len(self.rounds)
         return result
+
+
+def _start_tag() -> Optional[str]:
+    """The owner tag of the request or queue job that starts a run (app/jobs.current_tag), or None."""
+    try:
+        from ..jobs import current_tag
+        return current_tag() or None
+    except Exception:  # noqa: BLE001 - bookkeeping: never fails a start
+        return None
 
 
 class SimulationRunner:
@@ -336,6 +349,7 @@ class SimulationRunner:
                 completed_at=data.get("completed_at"),
                 error=data.get("error"),
                 process_pid=data.get("process_pid"),
+                started_by=data.get("started_by"),
             )
             
             # 加载最近动作
@@ -476,6 +490,7 @@ class SimulationRunner:
             total_rounds=total_rounds,
             total_simulation_hours=total_hours,
             started_at=datetime.now().isoformat(),
+            started_by=_start_tag(),
         )
         
         # Atomically claim this simulation ID. The expensive updater/process
@@ -1719,6 +1734,55 @@ class SimulationRunner:
             return False                 # env_status.json can say "alive" long after the process died (restart, kill)
         ipc_client = SimulationIPCClient(sim_dir)
         return ipc_client.check_env_alive()
+
+    LIVE_STATUSES = ("starting", "running", "paused", "stopping")
+
+    @classmethod
+    def run_active_for(cls, simulation_id: str, tag: str) -> bool:
+        """Whether the current run of this simulation was started by `tag` and may still be running. Read from
+        run_state.json and its pid, so any process can tell (a queue worker, or the server after a restart)."""
+        if not tag:
+            return False
+        try:
+            state = cls._load_run_state(simulation_id)
+        except Exception:  # noqa: BLE001
+            return False
+        if not state or state.started_by != tag or state.runner_status.value not in cls.LIVE_STATUSES:
+            return False
+        if state.process_pid and cls._runner_process_dead(os.path.join(cls.RUN_STATE_DIR, simulation_id)):
+            return False
+        return True
+
+    @classmethod
+    def stop_run_for(cls, simulation_id: str, tag: str) -> None:
+        """Stop the current run of this simulation, only when `tag` started it. A run this process does not hold (a
+        restart left it running) gets SIGTERM to its process group, once its pid is confirmed to be that run."""
+        if not cls.run_active_for(simulation_id, tag):
+            return
+        process = cls._processes.get(simulation_id)
+        if process is not None and process.poll() is None:
+            cls.stop_simulation(simulation_id)
+            return
+        state = cls._load_run_state(simulation_id)
+        pid = int(state.process_pid or 0) if state else 0
+        if not pid or not hasattr(os, "killpg"):
+            return
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                cmd = f.read().decode("utf-8", "replace")
+        except OSError:
+            try:
+                import subprocess
+                out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
+                cmd = out.stdout if out.returncode == 0 else ""
+            except (OSError, subprocess.SubprocessError):
+                cmd = ""
+        if simulation_id not in cmd:
+            return                       # not that run's process (or cannot tell): never signal it
+        try:
+            os.killpg(pid, signal.SIGTERM)
+        except OSError:
+            pass
 
     @staticmethod
     def _runner_process_dead(sim_dir: str) -> bool:

@@ -219,9 +219,9 @@ class Client:
         token = api_token() if token is None else token.strip()
         if token:
             self.session.headers["Authorization"] = f"Bearer {token}"
-        owner = os.environ.get("MM_JOB_OWNER") or ""
-        if owner and len(owner) <= 600 and owner.isascii():
-            self.session.headers["X-MM-Job-Owner"] = owner   # set by an Autopilot step: tags the jobs this run queues
+        job_token = os.environ.get("MM_JOB_TOKEN") or ""
+        if job_token and len(job_token) <= 200 and job_token.isascii():
+            self.session.headers["X-MM-Job-Token"] = job_token   # from an Autopilot step: the backend tags our jobs
         self.memory_scope = "default"   # behaviour-memory scope the tests read and write ("off" disables; study cells set their own)
         self.emotions = os.environ.get("MM_EMOTIONS") or None   # off | observe | on (None = the server default, observe)
 
