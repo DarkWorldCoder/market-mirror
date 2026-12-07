@@ -38,14 +38,16 @@ const votes = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, n]
 
 function fromSummary(d) {
   const mk = d.marketing || {}, o = mk.overall || {}, dec = d.decision || {}
-  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(s.expected_convert_yes) ?? num(s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
+  // one metric per chart: the stated chance only when every segment has it, otherwise the yes share for all
+  const stated = (mk.by_segment || []).length > 0 && (mk.by_segment || []).every((s) => num(s.expected_convert_yes) !== null)
+  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(stated ? s.expected_convert_yes : s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
   return {
     intro: 'The overall verdict for this experiment and how each audience responded.',
     cards: compact([card('Decision', plain(dec.decision)), card('Simulated people', mk.people), num(mk.people) === null ? card('Agents in the social run', num(d.agents), 'people and accounts, not only buyers') : null,card('Would buy', pct(o.convert_yes)), card('Maybe', pct(o.convert_maybe)), card('Would not', pct(o.convert_no))]),
     sections: compact([
       dec.summary && { type: 'summary', title: 'In one line', text: dec.summary },
-      // the bars use the chance people stated when it is saved, which is not the same number as the yes share above
-      segments.length && { type: 'bars', title: (mk.by_segment || []).some((s) => num(s.expected_convert_yes) !== null) ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: segments.sort((a, b) => b.value - a.value) },
+      // the bars use the chance people stated when every audience has it, which is not the same number as the yes share above
+      segments.length && { type: 'bars', title: stated ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: segments.sort((a, b) => b.value - a.value) },
       (mk.objections || []).length && { type: 'bars', title: 'Why people said no', unit: '%', rows: mk.objections.map((x) => ({ label: x.label, value: num(x.share) ?? 0 })) },
       (mk.objections || []).some((x) => x.examples?.length) && { type: 'quotes', title: 'In their words', items: mk.objections.flatMap((x) => (x.examples || []).slice(0, 1)).slice(0, 4).map((e) => ({ text: e.text, who: [e.name, e.segment].filter(Boolean).join(' · ') })) }
     ])

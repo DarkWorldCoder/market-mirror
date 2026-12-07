@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, ref, useId, watch } from 'vue'
-import { SwitchRoot, SwitchThumb, TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
+import { Switch } from '../ui/switch'
 import { useRouter } from 'vue-router'
 import { Brain, SlidersHorizontal, LoaderCircle, Check, ChevronRight, CircleAlert, Cpu, Wallet, Plug, ShieldCheck } from 'lucide-vue-next'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog'
@@ -145,7 +146,7 @@ async function save() {
         <DialogTitle>Settings</DialogTitle>
         <DialogDescription>Models, spending, memory and connections for this computer.</DialogDescription>
       </DialogHeader>
-      <TabsRoot :model-value="tab" orientation="vertical" activation-mode="automatic" class="settings-body" @update:model-value="choose">
+      <Tabs :model-value="tab" orientation="vertical" activation-mode="automatic" class="settings-body" @update:model-value="choose">
         <TabsList class="settings-tabs" aria-label="Settings sections">
           <TabsTrigger v-for="item in tabs" :key="item.id" :value="item.id" class="settings-tab" :data-settings-tab="item.id"><component :is="item.icon" :size="16" aria-hidden="true" /><span class="settings-tab-label">{{ item.label }}</span><template v-if="unsaved.includes(item.id)"><span class="settings-unsaved-dot" aria-hidden="true" /><span class="ws-sr-only">, unsaved changes</span></template></TabsTrigger>
         </TabsList>
@@ -205,8 +206,8 @@ async function save() {
                 <div v-if="memory.backend === 'cognee'" class="mm-field"><label :for="`${formId}-cognee`">Cognee service address</label><input :id="`${formId}-cognee`" v-model="memory.cognee_url" class="mm-input" type="url" placeholder="http://localhost:8000" /></div>
                 <div v-if="memory.backend === 'zep'" class="mm-field"><label :for="`${formId}-zep`">Zep API key</label><input :id="`${formId}-zep`" v-model="memory.zep_api_key" class="mm-input" type="password" autocomplete="new-password" :placeholder="state.memory.zep_key_configured ? 'Saved. Leave blank to keep it' : 'Paste your Zep API key'" /></div>
                 <div class="mm-conn-card settings-group settings-switches">
-                  <div class="settings-switch"><span><label :for="`${formId}-embed`">Find related memories by meaning</label><small :id="`${formId}-embed-help`">Uses free local embeddings, not just matching words.</small></span><SwitchRoot :id="`${formId}-embed`" v-model="memory.embeddings" class="ss-switch" :aria-describedby="`${formId}-embed-help`"><SwitchThumb class="ss-thumb" /></SwitchRoot></div>
-                  <div class="settings-switch"><span><label :for="`${formId}-learn`">Learn from what people did</label><small :id="`${formId}-learn-help`">Turns simulation activity into memory during new runs. Costs extra model calls.</small></span><SwitchRoot :id="`${formId}-learn`" v-model="memory.extract_activity" class="ss-switch" :aria-describedby="`${formId}-learn-help`"><SwitchThumb class="ss-thumb" /></SwitchRoot></div>
+                  <div class="settings-switch"><span><label :for="`${formId}-embed`">Find related memories by meaning</label><small :id="`${formId}-embed-help`">Uses free local embeddings, not just matching words.</small></span><Switch :id="`${formId}-embed`" v-model="memory.embeddings" :aria-describedby="`${formId}-embed-help`" /></div>
+                  <div class="settings-switch"><span><label :for="`${formId}-learn`">Learn from what people did</label><small :id="`${formId}-learn-help`">Turns simulation activity into memory during new runs. Costs extra model calls.</small></span><Switch :id="`${formId}-learn`" v-model="memory.extract_activity" :aria-describedby="`${formId}-learn-help`" /></div>
                 </div>
               </div>
 
@@ -231,11 +232,11 @@ async function save() {
             <span v-if="error" class="settings-footer-error" role="alert"><CircleAlert :size="15" aria-hidden="true" />{{ error }}</span>
             <span v-else-if="saved" class="settings-saved" role="status"><Check :size="14" aria-hidden="true" />Saved</span>
             <span v-else-if="state.restart_required" class="settings-note" role="status">Restart MarketMirror to use the new memory settings.</span>
-            <span v-else class="settings-note">Changes apply to new chats and runs. Saving makes no model call.</span>
+            <span v-else class="settings-note"><InfoHint :theme="theme" label="When changes apply">Changes apply to new chats and runs. Saving makes no model call.</InfoHint></span>
             <Button type="submit" :form="formId" :disabled="saving"><LoaderCircle v-if="saving" :size="15" class="settings-spin" aria-hidden="true" />{{ saving ? 'Saving…' : 'Save changes' }}</Button>
           </div>
         </div>
-      </TabsRoot>
+      </Tabs>
     </DialogContent>
   </Dialog>
 </template>
@@ -253,13 +254,11 @@ async function save() {
 .settings-tab:hover{background:color-mix(in srgb,var(--text) 5%,transparent);color:var(--text)}
 .settings-tab[data-state='active']{background:var(--accent-2);color:var(--text);font-weight:600}
 .settings-tab[data-state='active'] :deep(svg){color:var(--accent)}
-.settings-tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .settings-tab-label{flex:1;min-width:0}
 .settings-tab-select{display:none}
 .settings-unsaved-dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex-shrink:0}
 .settings-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
 .settings-main{flex:1;min-height:0;padding:24px 28px 28px;overflow-y:auto;overscroll-behavior:contain}
-.settings-main:focus-visible{outline:2px solid var(--accent);outline-offset:-4px;border-radius:8px}
 .settings-intro{margin-bottom:18px}
 .settings-intro h3{margin:0 0 4px;font-size:18px;font-weight:600;letter-spacing:-.2px}
 .settings-intro p,.settings-note{margin:0;font-size:13px;line-height:1.6;color:var(--muted)}
@@ -298,14 +297,6 @@ async function save() {
 .settings-switch>span{display:grid;gap:4px;min-width:0}
 .settings-switch label{font-size:13px;font-weight:550;color:var(--text);cursor:pointer}
 .settings-switch small{color:var(--muted);font-size:12px;font-weight:400;line-height:1.6}
-/* Switch (reka-ui SwitchRoot), the same look as on the Connections page. */
-.ss-switch{position:relative;display:inline-flex;flex-shrink:0;align-items:center;width:36px;height:20px;padding:2px;border:0;border-radius:999px;background:color-mix(in srgb,var(--muted) 42%,var(--line));cursor:pointer;transition:background-color .15s}
-.ss-switch[data-state='checked']{background:var(--accent)}
-.ss-switch:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.ss-switch[data-disabled]{opacity:.5;cursor:not-allowed}
-.ss-thumb{display:block;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgb(0 0 0 / 25%);transition:transform .15s}
-.ss-thumb[data-state='checked']{transform:translateX(16px)}
-:global(.workspace-settings[data-theme='dark'] .ss-thumb[data-state='checked']){background:var(--primary-foreground,#2c2940)}
 .settings-status-card{display:flex;gap:12px;align-items:flex-start}
 .settings-status-card>svg{color:var(--accent);flex-shrink:0;margin-top:2px}
 /* The footer sits under the scrolling section, never on top of it. */
@@ -320,7 +311,7 @@ async function save() {
 .settings-alert>span{flex:1;min-width:180px;overflow-wrap:anywhere}
 .settings-spin{animation:settings-spin 1s linear infinite}
 @keyframes settings-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.settings-spin{animation:none}.ss-switch,.ss-thumb{transition:none}}
+@media(prefers-reduced-motion:reduce){.settings-spin{animation:none}}
 .settings-hosted-source{display:grid;gap:14px}
 .settings-start{justify-self:start}
 .settings-account-line{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted);overflow-wrap:anywhere}
@@ -329,7 +320,6 @@ async function save() {
 .settings-source-options{display:flex;flex-wrap:wrap;gap:16px}
 .settings-source-options label{display:flex;align-items:center;gap:8px;font-size:13px}
 .settings-source-options input{width:16px;height:16px;accent-color:var(--accent)}
-.settings-fields button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 @media(pointer:coarse){.settings-tab{min-height:44px}.settings-switch{min-height:52px}}
 @media(max-width:760px){
   /* On a phone the dialog fills the screen less a small margin; the section picker becomes a select. */
@@ -339,7 +329,6 @@ async function save() {
   .settings-tabs{display:none}
   .settings-tab-select{display:flex;align-items:center;position:relative;margin:12px 16px 0}
   .settings-tab-select select{width:100%;height:44px;padding:0 36px 0 14px;border:1px solid var(--line)!important;border-radius:10px;background:var(--panel-2)!important;color:var(--text);font-size:14px;font-weight:550;appearance:none}
-  .settings-tab-select select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .settings-tab-select svg{position:absolute;right:14px;transform:rotate(90deg);pointer-events:none;color:var(--muted)}
   .settings-main{padding:16px 16px 20px}
   .settings-grid,.settings-grid-three{grid-template-columns:1fr}

@@ -1,20 +1,38 @@
 <template>
-  <div ref="root" class="rwm" :class="{ dark: theme === 'dark', full: isFull }">
+  <div ref="root" class="rwm" :class="{ dark: theme === 'dark', full: isFull, compact }" :data-map-state="mapState">
+    <div class="rwm-stage">
     <div ref="el" class="rwm-canvas" :style="{ height: height + 'px' }" role="region" :aria-label="label" tabindex="0"></div>
     <div v-if="$slots.overlay" class="rwm-overlay"><slot name="overlay" /></div>
     <div v-if="$slots.corner" class="rwm-corner"><slot name="corner" /></div>
-    <div v-if="!failed" class="rwm-ctrls" role="toolbar" aria-label="Map controls">
+    <div v-if="!failed" class="rwm-ctrls" :class="{ 'menu-open': menuOpen }" role="toolbar" aria-label="Map controls" aria-orientation="vertical">
       <div class="rwm-ctrl-group">
-        <button type="button" aria-label="Zoom in" title="Zoom in" @click="map?.zoomIn()"><Plus :size="16" /></button>
-        <button type="button" aria-label="Zoom out" title="Zoom out" @click="map?.zoomOut()"><Minus :size="16" /></button>
+        <button type="button" aria-label="Zoom in" title="Zoom in" @click="map?.zoomIn()"><Plus :size="16" aria-hidden="true" /></button>
+        <button type="button" aria-label="Zoom out" title="Zoom out" @click="map?.zoomOut()"><Minus :size="16" aria-hidden="true" /></button>
       </div>
-      <button type="button" class="rwm-ctrl" :aria-pressed="tilted" :title="tilted ? 'Flat view' : 'Tilt to 3D'" :aria-label="tilted ? 'Flat view' : 'Tilt to 3D'" @click="toggleTilt"><span class="rwm-3d">{{ tilted ? '2D' : '3D' }}</span></button>
-      <button type="button" class="rwm-ctrl" aria-label="Point north" title="Point north" @click="map?.resetNorthPitch(); tilted = false"><Compass :size="16" :style="{ transform: `rotate(${-bearing}deg)` }" /></button>
-      <button type="button" class="rwm-ctrl" aria-label="Show everyone" title="Show everyone" @click="fitAll"><Locate :size="16" /></button>
-      <button v-if="canFull" type="button" class="rwm-ctrl" :aria-label="isFull ? 'Exit full screen' : 'Full screen'" :title="isFull ? 'Exit full screen' : 'Full screen'" @click="toggleFull"><Minimize2 v-if="isFull" :size="16" /><Maximize2 v-else :size="16" /></button>
+      <!-- on a small map the rest of the controls fold into one menu, so the column never sticks out above the map -->
+      <DropdownMenuRoot v-if="compact" v-model:open="menuOpen" :modal="false">
+        <DropdownMenuTrigger class="rwm-ctrl" aria-label="More map controls" title="More map controls"><Ellipsis :size="16" aria-hidden="true" /></DropdownMenuTrigger>
+        <DropdownMenuContent class="rwm-menu" side="left" align="end" :side-offset="6" :collision-padding="8">
+          <DropdownMenuItem class="rwm-menu-item" @select="toggleTilt"><span class="rwm-3d" aria-hidden="true">{{ tilted ? '2D' : '3D' }}</span>{{ tilted ? 'Flat view' : 'Tilt to 3D' }}</DropdownMenuItem>
+          <DropdownMenuItem class="rwm-menu-item" @select="pointNorth"><Compass :size="16" aria-hidden="true" />Point north</DropdownMenuItem>
+          <DropdownMenuItem class="rwm-menu-item" @select="fitAll"><Locate :size="16" aria-hidden="true" />Show everyone</DropdownMenuItem>
+          <DropdownMenuItem v-if="canFull" class="rwm-menu-item" @select="toggleFull"><Minimize2 v-if="isFull" :size="16" aria-hidden="true" /><Maximize2 v-else :size="16" aria-hidden="true" />{{ isFull ? 'Exit full screen' : 'Full screen' }}</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenuRoot>
+      <template v-else>
+        <button type="button" class="rwm-ctrl" :aria-pressed="tilted" :title="tilted ? 'Flat view' : 'Tilt to 3D'" :aria-label="tilted ? 'Flat view' : 'Tilt to 3D'" @click="toggleTilt"><span class="rwm-3d" aria-hidden="true">{{ tilted ? '2D' : '3D' }}</span></button>
+        <button type="button" class="rwm-ctrl" aria-label="Point north" title="Point north" @click="pointNorth"><Compass :size="16" aria-hidden="true" :style="{ transform: `rotate(${-bearing}deg)` }" /></button>
+        <button type="button" class="rwm-ctrl" aria-label="Show everyone" title="Show everyone" @click="fitAll"><Locate :size="16" aria-hidden="true" /></button>
+        <button v-if="canFull" type="button" class="rwm-ctrl" :aria-label="isFull ? 'Exit full screen' : 'Full screen'" :title="isFull ? 'Exit full screen' : 'Full screen'" @click="toggleFull"><Minimize2 v-if="isFull" :size="16" aria-hidden="true" /><Maximize2 v-else :size="16" aria-hidden="true" /></button>
+      </template>
     </div>
     <p v-if="failed" class="rwm-fail" role="status">{{ failed }}</p>
-    <p v-else-if="fellBack" class="rwm-offline" role="status">The street map could not load, so this is the offline map.</p>
+    </div>
+    <p v-if="!failed && fellBack" class="rwm-offline" role="status">
+      <WifiOff :size="14" aria-hidden="true" />
+      <span>The street map did not load, so this is the offline map.</span>
+      <button type="button" @click="retryTiles">Try again</button>
+    </p>
   </div>
 </template>
 
@@ -24,7 +42,8 @@
 // Natural Earth countries and works offline. People are points, interactions are great-circle arcs with a moving
 // head, answers to the brand are pulsing rings, and an optional heat layer shows where weighted points cluster.
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Compass, Locate, Maximize2, Minimize2, Minus, Plus } from 'lucide-vue-next'
+import { DropdownMenuContent, DropdownMenuItem, DropdownMenuRoot, DropdownMenuTrigger } from 'reka-ui'
+import { Compass, Ellipsis, Locate, Maximize2, Minimize2, Minus, Plus, WifiOff } from 'lucide-vue-next'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
@@ -33,7 +52,7 @@ import { canGoFullscreen } from '../../workspace/fullscreen'
 import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
 const props = defineProps({
-  points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight? }
+  points: { type: Array, default: () => [] }, // { id, lon, lat, color, title, sub, size?, dim?, selected?, weight?, shape?: solid | half | ring }
   arcs: { type: Array, default: () => [] }, // { from:[lon,lat], to:[lon,lat], color, past? }
   pulses: { type: Array, default: () => [] }, // { lon, lat, color }
   basemap: { type: String, default: 'auto' }, // auto | streets | dark | satellite | simple
@@ -47,9 +66,12 @@ const props = defineProps({
 })
 const emit = defineEmits(['select', 'basemap-fallback'])
 const el = ref(null), root = ref(null), failed = ref(''), fellBack = ref(false), tilted = ref(false), bearing = ref(0), isFull = ref(false)
+// loading | idle | failed, for tests and screenshots that must wait for the tiles; compact folds the controls into a menu
+const mapState = ref('loading'), compact = ref(false), menuOpen = ref(false), canFull = ref(false)
+const COMPACT_WIDTH = 600, COMPACT_HEIGHT = 330
 const map = shallowRef(null)
 let m = null // the MapLibre map; `map` mirrors it for the template
-let maplibre = null, popup = null, raf = 0, disposed = false, fitted = false, styleKey = '', observer = null
+let maplibre = null, popup = null, raf = 0, disposed = false, fitted = false, styleKey = '', observer = null, rootObserver = null, attribFolded = false
 let headsAt = -Infinity // time of the last mm-heads update (throttled, see mapHeads.js)
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -106,7 +128,7 @@ const fc = (features) => ({ type: 'FeatureCollection', features })
 function pointData() {
   return fc(props.points.filter((p) => Number.isFinite(p.lon) && Number.isFinite(p.lat)).map((p) => ({
     type: 'Feature', id: undefined, geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-    properties: { id: String(p.id), color: p.color || '#507cba', title: p.title || '', sub: p.sub || '', size: p.size || 5, dim: p.dim ? 1 : 0, sel: p.selected ? 1 : 0, w: p.weight ?? 1, mix: String(p.mix ?? '') }
+    properties: { id: String(p.id), color: p.color || '#507cba', title: p.title || '', sub: p.sub || '', size: p.size || 5, dim: p.dim ? 1 : 0, sel: p.selected ? 1 : 0, w: p.weight ?? 1, mix: String(p.mix ?? ''), shape: p.shape || 'solid' }
   })))
 }
 let arcPaths = []
@@ -139,14 +161,26 @@ function addLayers() {
     // clusters are drawn as donut markers (see drawDonuts); this layer only keeps them out of the dot layer
     m.addLayer({ id: 'mm-clusters', type: 'circle', source: 'mm-people', filter: ['has', 'point_count'], paint: { 'circle-radius': 0, 'circle-opacity': 0 } })
   }
+  // shapes carry the answer as well as colour: solid, a dot with a light centre (half) or an empty ring
+  // zoom may only feed a top-level interpolate, so the scale (k) and offset (add) go inside each stop
+  const radius = (k, add = 0) => ['interpolate', ['linear'], ['zoom'],
+    1, ['+', ['*', ['case', ['==', ['get', 'sel'], 1], 8, ['*', ['get', 'size'], 0.8]], k], add],
+    10, ['+', ['*', ['case', ['==', ['get', 'sel'], 1], 12, ['*', ['get', 'size'], 1.6]], k], add]]
+  const ring = ['==', ['get', 'shape'], 'ring'], hole = dark ? '#1b1d21' : '#ffffff'
+  const opacity = ['case', ['==', ['get', 'dim'], 1], 0.35, 0.95]
+  m.addLayer({ id: 'mm-sel', type: 'circle', source: 'mm-people', filter: ['all', ['!', ['has', 'point_count']], ['==', ['get', 'sel'], 1]],
+    paint: { 'circle-radius': radius(1, 4), 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-width': 2.5, 'circle-stroke-color': dark ? '#fff0be' : '#383168' } })
   m.addLayer({ id: 'mm-dots', type: 'circle', source: 'mm-people', filter: ['!', ['has', 'point_count']],
     paint: {
-      'circle-color': ['get', 'color'],
-      'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, ['case', ['==', ['get', 'sel'], 1], 8, ['*', ['get', 'size'], 0.8]], 10, ['case', ['==', ['get', 'sel'], 1], 12, ['*', ['get', 'size'], 1.6]]],
-      'circle-opacity': ['case', ['==', ['get', 'dim'], 1], 0.35, 0.95],
-      'circle-stroke-width': ['case', ['==', ['get', 'sel'], 1], 2.5, 1],
-      'circle-stroke-color': ['case', ['==', ['get', 'sel'], 1], dark ? '#fff0be' : '#383168', dark ? 'rgba(10,14,18,.8)' : 'rgba(255,255,255,.9)']
+      'circle-color': ['case', ring, hole, ['get', 'color']],
+      'circle-radius': radius(1),
+      'circle-opacity': opacity,
+      'circle-stroke-opacity': opacity,
+      'circle-stroke-width': ['case', ring, 2.4, 1],
+      'circle-stroke-color': ['case', ring, ['get', 'color'], dark ? 'rgba(10,14,18,.8)' : 'rgba(255,255,255,.9)']
     } })
+  m.addLayer({ id: 'mm-dot-core', type: 'circle', source: 'mm-people', filter: ['all', ['!', ['has', 'point_count']], ['==', ['get', 'shape'], 'half']],
+    paint: { 'circle-radius': radius(0.42), 'circle-color': hole, 'circle-opacity': opacity } })
 }
 
 function mixProperties() {
@@ -204,10 +238,13 @@ function drawDonuts() {
 }
 function clearDonuts() { for (const mk of markers.values()) mk.remove(); markers.clear() }
 function queueDonuts() { if (!donutQueued) { donutQueued = true; requestAnimationFrame(drawDonuts) } }
-const OUR_LAYERS = ['mm-heat', 'mm-arcs-past', 'mm-arcs-now', 'mm-heads', 'mm-pulses', 'mm-clusters', 'mm-cluster-n', 'mm-dots']
+const OUR_LAYERS = ['mm-heat', 'mm-arcs-past', 'mm-arcs-now', 'mm-heads', 'mm-pulses', 'mm-clusters', 'mm-cluster-n', 'mm-sel', 'mm-dots', 'mm-dot-core']
 const OUR_SOURCES = ['mm-arcs', 'mm-heads', 'mm-pulses', 'mm-people', 'mm-heat-src']
 function rebuild() {
-  if (!m || !m.isStyleLoaded()) return
+  // the cluster donuts count by colour key, so a new key (segment or answer) needs the source rebuilt. isStyleLoaded()
+  // stays false while tiles stream in, which used to skip this and keep the old colours; layers can be added as soon
+  // as the style itself has loaded, and before that the style.load handler adds them with the current keys.
+  if (!m || !m.style?._loaded) return
   clearDonuts()
   for (const l of OUR_LAYERS) if (m.getLayer(l)) m.removeLayer(l)
   for (const src of OUR_SOURCES) if (m.getSource(src)) m.removeSource(src)
@@ -261,6 +298,7 @@ function applyStyle() {
   const key = `${kind}:${props.theme}`
   if (key === styleKey) return
   styleKey = key
+  mapState.value = 'loading'
   m.setStyle(styleFor(kind), { diff: false })
 }
 
@@ -272,6 +310,7 @@ async function init() {
     maplibre.setWorkerUrl?.(worker.default)
   } catch {
     failed.value = 'The map library could not load.'
+    mapState.value = 'failed'
     return
   }
   if (disposed || !el.value) return
@@ -283,10 +322,18 @@ async function init() {
   } catch (err) {
     console.warn('Map could not start:', err?.message || err)
     failed.value = 'This browser cannot draw the map (WebGL is turned off). The list of people below still works.'
+    mapState.value = 'failed'
     return
   }
   map.value = m
-  m.addControl(new maplibre.ScaleControl({ maxWidth: 90, unit: 'metric' }), 'bottom-right')
+  // the scale sits bottom-left, clear of the controls; it is hidden on small maps (see .compact)
+  m.addControl(new maplibre.ScaleControl({ maxWidth: 90, unit: 'metric' }), 'bottom-left')
+  // "loading" is set again only when the style changes, never per frame (the arc animation updates a source every frame)
+  m.on('idle', () => {
+    mapState.value = 'idle'
+    // compact attribution starts open and covers the corner tiles on a small map; start it folded behind its (i) button
+    if (!attribFolded) { attribFolded = true; root.value?.querySelector('.maplibregl-ctrl-attrib.maplibregl-compact-show')?.classList.remove('maplibregl-compact-show') }
+  })
   m.on('rotate', () => { bearing.value = m.getBearing() })
   m.on('pitchend', () => { tilted.value = m.getPitch() > 5 })
   popup = new maplibre.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: 'rwm-pop' })
@@ -300,7 +347,10 @@ async function init() {
   m.on('error', (e) => {
     // a street style that cannot load (offline, blocked, or the tile host is down) falls back to the offline map
     const src = String(e?.sourceId || e?.error?.url || e?.error?.message || '')
+    // our own people, arcs and heat layers are not tiles; their errors must not switch the map to offline
+    if (/^mm-/.test(e?.sourceId || '') || /layers\.mm-/.test(e?.error?.message || '')) { console.warn('Map layer error:', e?.error?.message || e); return }
     if (!fellBack.value && resolvedBasemap() !== 'simple' && (!m.isStyleLoaded() || fromTileHost(src))) {
+      console.warn('Street map did not load; showing the offline map.', src || e?.error?.message || '')
       fellBack.value = true
       emit('basemap-fallback')
       applyStyle()
@@ -330,10 +380,23 @@ function toggleTilt() {
   m.easeTo({ pitch: on ? 55 : 0, bearing: on ? -15 : 0, duration: reduced ? 0 : 800 })
   tilted.value = on
 }
-const canFull = canGoFullscreen(document)
+function pointNorth() { m?.resetNorthPitch(); tilted.value = false }
 function toggleFull() {
   if (document.fullscreenElement) document.exitFullscreen?.()
-  else if (canFull) root.value?.requestFullscreen?.()
+  else if (canFull.value) root.value?.requestFullscreen?.()
+}
+// the street map failed; try it again (also when the reader picks another map type)
+function retryTiles() {
+  if (!fellBack.value) return
+  fellBack.value = false
+  styleKey = ''
+  applyStyle()
+}
+function measure() {
+  const r = root.value
+  if (!r) return
+  compact.value = r.clientWidth < COMPACT_WIDTH || props.height < COMPACT_HEIGHT
+  if (!compact.value) menuOpen.value = false
 }
 const onFull = () => { isFull.value = document.fullscreenElement === root.value; setTimeout(() => m?.resize(), 50) }
 
@@ -343,17 +406,27 @@ function fitAll() { fitted = false; fit(true) }
 defineExpose({ flyTo, fit: fitAll })
 
 watch(() => [props.points, props.arcs, props.pulses], setData)
-watch(() => [props.basemap, props.theme], applyStyle)
+watch(() => props.basemap, () => { if (fellBack.value) retryTiles(); else applyStyle() })
+watch(() => props.theme, applyStyle)
+watch(() => props.height, measure)
 watch(() => props.globe, () => { applyProjection(); m?.setRenderWorldCopies(!props.globe) })
 watch(() => props.mixKeys.map((m) => m.key + m.color).join('|'), rebuild)
 watch(() => props.heat, (v) => m?.getLayer('mm-heat') && m.setLayoutProperty('mm-heat', 'visibility', v ? 'visible' : 'none'))
 
-onMounted(() => { init(); document.addEventListener('fullscreenchange', onFull) })
+onMounted(() => {
+  // iPhone Safari cannot put a div in full screen, so the button only shows where it works
+  canFull.value = canGoFullscreen(globalThis.document) && !!root.value?.requestFullscreen
+  measure()
+  if (typeof ResizeObserver !== 'undefined') { rootObserver = new ResizeObserver(measure); rootObserver.observe(root.value) }
+  init()
+  document.addEventListener('fullscreenchange', onFull)
+})
 onBeforeUnmount(() => {
   disposed = true
   document.removeEventListener('fullscreenchange', onFull)
   cancelAnimationFrame(raf)
   observer?.disconnect()
+  rootObserver?.disconnect()
   popup?.remove()
   clearDonuts()
   m?.remove()
@@ -364,12 +437,20 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .rwm { position: relative; min-width: 0; }
+/* the map and everything drawn over it; the offline note sits below this box */
+.rwm-stage { position: relative; }
 .rwm-canvas { width: 100%; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--panel-2); }
 .rwm-canvas:focus-visible { outline: 2px solid var(--accent, #25785d); outline-offset: 2px; }
 .rwm.full { background: var(--panel); }
 .rwm.full .rwm-canvas { height: 100vh !important; border-radius: 0; border: 0; }
-.rwm-corner { position: absolute; left: 10px; bottom: 28px; z-index: 3; }
-.rwm-ctrls { position: absolute; right: 10px; bottom: 44px; z-index: 3; display: grid; gap: 8px; justify-items: end; }
+/* bottom edge: scale bottom-left, map type tiles above it, attribution (i) bottom-right, controls above it */
+.rwm-corner { position: absolute; left: 10px; bottom: 38px; z-index: 3; }
+.rwm.compact .rwm-corner { bottom: 10px; }
+.rwm-ctrls { position: absolute; right: 10px; bottom: 40px; z-index: 3; display: grid; gap: 8px; justify-items: end; }
+.rwm.compact .rwm-ctrls { gap: 6px; }
+/* the open menu draws above the search and person card */
+.rwm-ctrls.menu-open { z-index: 6; }
+.rwm.compact :deep(.maplibregl-ctrl-scale) { display: none; }
 .rwm-ctrl-group { display: grid; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; box-shadow: 0 2px 10px rgba(0,0,0,.14); }
 .rwm-ctrl-group button + button { border-top: 1px solid var(--line); }
 .rwm-ctrl-group button, .rwm-ctrl { display: grid; place-items: center; width: 36px; height: 36px; border: 0; background: var(--panel); color: var(--text); cursor: pointer; }
@@ -377,18 +458,31 @@ onBeforeUnmount(() => {
 .rwm-ctrl-group button:hover, .rwm-ctrl:hover { background: var(--panel-2); }
 .rwm-ctrl[aria-pressed='true'] { color: var(--accent, #25785d); }
 .rwm-ctrl-group button:focus-visible, .rwm-ctrl:focus-visible { outline: 2px solid var(--accent, #25785d); outline-offset: -2px; }
+.rwm-ctrl[data-state='open'] { background: var(--panel-2); }
+.rwm :deep(.rwm-menu) { z-index: 20; min-width: 180px; padding: 4px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.rwm :deep(.rwm-menu-item) { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 6px; font-size: 13px; cursor: pointer; outline: none; user-select: none; }
+.rwm :deep(.rwm-menu-item[data-highlighted]) { background: var(--panel-2); }
+.rwm :deep(.rwm-menu-item:focus-visible) { box-shadow: inset 0 0 0 2px var(--accent, #25785d); }
+.rwm :deep(.rwm-menu-item .rwm-3d) { width: 16px; text-align: center; }
 .rwm-3d { font-size: 11px; font-weight: 700; letter-spacing: .02em; }
 .rwm :deep(.maplibregl-ctrl-scale) { background: color-mix(in srgb, var(--panel) 80%, transparent); color: var(--text); border-color: var(--muted); font-size: 10px; }
-@media (max-width: 600px) { .rwm-ctrls { gap: 6px; } .rwm-ctrl-group button, .rwm-ctrl { width: 40px; height: 40px; } }
-.rwm-overlay { position: absolute; top: 10px; left: 10px; z-index: 3; max-width: calc(100% - 70px); }
+@media (pointer: coarse) { .rwm-ctrl-group button, .rwm-ctrl { width: 44px; height: 44px; } .rwm :deep(.rwm-menu-item) { min-height: 44px; } }
+/* the overlay (search, person card) sits above the map type tiles in the corner */
+.rwm-overlay { position: absolute; top: 10px; left: 10px; z-index: 4; max-width: calc(100% - 70px); }
 .rwm :deep(.rwm-donut) { border: 0; background: none; padding: 0; cursor: pointer; filter: drop-shadow(0 2px 6px rgba(0,0,0,.25)); }
 .rwm :deep(.rwm-donut:focus-visible) { outline: 2px solid var(--accent, #25785d); outline-offset: 2px; border-radius: 50%; }
 .rwm :deep(.rwm-donut text) { font: 600 11px/1 inherit; fill: #17181a; }
 .rwm :deep(.rwm-donut-hole) { fill: #ffffff; }
 .rwm.dark :deep(.rwm-donut text) { fill: #ececec; }
 .rwm.dark :deep(.rwm-donut-hole) { fill: #1b1d21; }
-.rwm-fail, .rwm-offline { position: absolute; left: 10px; bottom: 10px; margin: 0; max-width: calc(100% - 20px); font-size: 12px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
-.rwm-fail { top: 50%; bottom: auto; transform: translateY(-50%); }
+.rwm-fail { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); margin: 0; max-width: calc(100% - 20px); font-size: 12px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); color: var(--muted); }
+/* below the map, so it never covers the tiles, the controls or the person card */
+.rwm-offline { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 6px 0 0; font-size: 12px; color: var(--muted); }
+.rwm-offline span { flex: 1 1 14rem; min-width: 0; }
+.rwm-offline button { min-height: 32px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.rwm-offline button:hover { background: var(--panel-2); }
+.rwm-offline button:focus-visible { outline: 2px solid var(--accent, #25785d); outline-offset: 1px; }
+.rwm.full .rwm-offline { position: absolute; left: 10px; top: 10px; z-index: 5; margin: 0; padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
 .rwm :deep(.rwm-pop .maplibregl-popup-content) { background: var(--panel, #fff); color: var(--text, #17181a); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.18); display: grid; gap: 2px; }
 .rwm :deep(.rwm-pop .maplibregl-popup-content span) { color: var(--muted); font-size: 11px; }
 .rwm :deep(.rwm-pop .maplibregl-popup-tip) { display: none; }
