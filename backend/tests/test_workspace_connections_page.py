@@ -122,7 +122,8 @@ def test_check_before_saving_saves_nothing_and_reports_hints(client, transport, 
 
 def test_check_refuses_private_addresses_and_bad_fields(client, transport):
     assert client.post("/api/workspace/connectors/test", headers=H, json={"url": "http://127.0.0.1:5061/mcp"}).status_code == 400
-    assert client.post("/api/workspace/connectors/test", headers=H, json={"url": "https://mcp.example.com/mcp", "headers": {}}).status_code == 400
+    assert client.post("/api/workspace/connectors/test", headers=H, json={"url": "https://mcp.example.com/mcp", "headers": {"Host": "evil.example"}}).status_code == 400
+    assert client.post("/api/workspace/connectors/test", headers=H, json={"url": "https://mcp.example.com/mcp", "cookies": {}}).status_code == 400
     assert not transport
 
 

@@ -319,13 +319,13 @@ Returns: {models:[{id,provider,base_url,source}],sources,checked_at,truncated}
 
 ### `GET /api/workspace/connectors`
 
-Safe saved remote MCP configuration and actual discovery status; tokens omitted.
+Safe saved remote MCP configuration and actual discovery status; tokens, header values and OAuth tokens omitted.
 
-Returns: connector array
+Returns: connector array with auth {type, signed_in, account, provider} and header_names
 
 ### `POST /api/workspace/connectors`
 
-Save a public HTTPS Streamable HTTP MCP server with write-only bearer credential; no connection or tool call.
+Save a public HTTPS Streamable HTTP MCP server with write-only credentials (bearer token, custom headers, or auth_type oauth with an optional pasted client ID and secret); no connection or tool call.
 
 Request body:
 
@@ -333,7 +333,14 @@ Request body:
 {
   "name": "Meta Ads",
   "url": "https://mcp.facebook.com/ads",
-  "token": "write-only",
+  "auth_type": "oauth",
+  "oauth_client_id": "your-app-id",
+  "headers": [
+    {
+      "name": "X-Api-Key",
+      "value": "write-only"
+    }
+  ],
   "enabled": false,
   "allowed_tools": [],
   "protocol_version": "2025-11-25"
@@ -361,9 +368,33 @@ Returns: safe connector
 
 ### `DELETE /api/workspace/connectors/{connector_id}`
 
-Remove connector configuration and its stored credential.
+Remove connector configuration and its stored credentials; OAuth tokens are revoked first where the server has a revocation endpoint.
 
-Returns: {id,deleted:true}
+Returns: {id,deleted:true,revoked}
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/start`
+
+Begin OAuth sign-in (MCP authorization spec): discovery from the 401, dynamic registration or the pasted client ID, PKCE S256, state and the resource parameter; sets a short-lived HttpOnly cookie for the callback.
+
+Returns: {authorization_url, provider, issuer_host, redirect_uri}
+
+### `GET /api/workspace/connectors/oauth/callback/{issuer_key}`
+
+Loopback redirect target for the sign-in popup, one path per sign-in service (issuer_key: 16 hex characters of the issuer's SHA-256): checks the single-use state, the browser cookie, the issuer path and iss, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
+
+Query parameters:
+
+- `code`: Authorization code from the provider
+- `state`: The state sent with the authorization request
+- `iss`: The issuer (RFC 9207); required when the server's metadata says it sends it
+
+Returns: HTML page that reports the result to the app and closes
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/sign-out`
+
+Revoke (where possible) and delete a connector's OAuth tokens; the connector stays.
+
+Returns: safe connector with revoked
 
 ### `POST /api/workspace/connectors/{connector_id}/discover`
 
@@ -373,7 +404,7 @@ Returns: safe connector with status, tools, checked_at, error
 
 ### `POST /api/workspace/connectors/test`
 
-Check an MCP server before saving it: initialize and list tools, save nothing; ?connector=<id> reuses that connector's saved token only for its saved address.
+Check an MCP server before saving it: initialize and list tools, save nothing; on a 401 the reply says whether it wants OAuth sign-in or a token; ?connector=<id> reuses that connector's saved token, headers or sign-in only for its saved address.
 
 Query parameters:
 
@@ -385,11 +416,17 @@ Request body:
 {
   "url": "https://mcp.example.com/mcp",
   "token": "write-only",
+  "headers": [
+    {
+      "name": "X-Api-Key",
+      "value": "write-only"
+    }
+  ],
   "protocol_version": "2025-11-25"
 }
 ```
 
-Returns: {status,error,tools,tools_truncated,checked_at}
+Returns: {status,error,tools,tools_truncated,checked_at,auth:{type,provider?,registration?,redirect_uri?,usable?}}
 
 ### `GET /api/workspace/mcp-setup`
 
