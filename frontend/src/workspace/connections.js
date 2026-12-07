@@ -287,12 +287,17 @@ export function primaryAction(state = {}) {
  * The host is the server's punycode form, so look-alike letters show as xn--.
  */
 export function trustPrompt(trust = {}) {
-  const host = String(trust.issuer_host || 'this sign-in service')
+  // The whole issuer (host and path): one host can serve many tenants, so the host alone can look unchanged.
+  const where = String(trust.issuer_display || trust.issuer_host || 'this sign-in service')
+  const host = String(trust.issuer_host || where)
   if (trust.reason === 'client_issuer_changed') {
-    return { title: 'The sign-in service changed', body: `This server now sends sign-in to ${host}. Your client ID and secret go there only if you trust it.`,
-      confirm: `Trust ${host}?`, host }
+    const before = trust.previous_display ? String(trust.previous_display) : ''
+    const body = trust.same_host && before
+      ? `This server now sends sign-in to ${where} instead of ${before}: the same host, but a different path, which can be a different account or tenant. Your client ID and secret go there only if you trust it.`
+      : `This server now sends sign-in to ${where}${before ? ` instead of ${before}` : ''}. Your client ID and secret go there only if you trust it.`
+    return { title: 'The sign-in service changed', body, confirm: `Trust ${where}?`, host, where }
   }
-  return { title: 'Trust this sign-in service?', body: `Signing in sends your client ID and secret to ${host}.`, confirm: `Trust ${host}?`, host }
+  return { title: 'Trust this sign-in service?', body: `Signing in sends your client ID and secret to ${where}.`, confirm: `Trust ${where}?`, host, where }
 }
 
 /** One line under a saved server: who is signed in, or what to do next (`action` is a button label). */

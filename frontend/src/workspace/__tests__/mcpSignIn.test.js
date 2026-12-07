@@ -123,6 +123,20 @@ test('recheck: the trust question names the sign-in service host, first use and 
   assert.equal(trustPrompt({}).host, 'this sign-in service')
 })
 
+test('recheck: the trust question shows the whole issuer and points out a path change on the same host', () => {
+  const first = trustPrompt({ issuer_host: 'login.microsoftonline.com', issuer_display: 'login.microsoftonline.com/tenant-a/v2.0', reason: 'issuer_trust_required' })
+  assert.match(first.body, /login\.microsoftonline\.com\/tenant-a\/v2\.0/)
+  assert.equal(first.confirm, 'Trust login.microsoftonline.com/tenant-a/v2.0?')
+  const switched = trustPrompt({ issuer_host: 'login.microsoftonline.com', issuer_display: 'login.microsoftonline.com/tenant-b/v2.0',
+    previous_display: 'login.microsoftonline.com/tenant-a/v2.0', same_host: true, reason: 'client_issuer_changed' })
+  assert.match(switched.body, /tenant-b\/v2\.0 instead of login\.microsoftonline\.com\/tenant-a\/v2\.0/)
+  assert.match(switched.body, /same host, but a different path/)
+  assert.equal(switched.confirm, 'Trust login.microsoftonline.com/tenant-b/v2.0?')
+  const moved = trustPrompt({ issuer_host: 'b.example', issuer_display: 'b.example', previous_display: 'a.example', same_host: false, reason: 'client_issuer_changed' })
+  assert.doesNotMatch(moved.body, /same host/)
+  assert.match(moved.body, /b\.example instead of a\.example/)
+})
+
 test('review: a refused saved sign-in offers Reconnect and keeps the account line', () => {
   assert.deepEqual(authLine({ status: 'auth_required', auth: { type: 'oauth', signed_in: true, account: 'ada@example.com' } }), { text: 'Signed in as ada@example.com', action: 'Reconnect' })
   assert.deepEqual(authLine({ status: 'connected', auth: { type: 'oauth', signed_in: true, account: 'ada@example.com' } }), { text: 'Signed in as ada@example.com', action: '' })
