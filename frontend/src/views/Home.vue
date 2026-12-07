@@ -608,13 +608,22 @@
                       <dt>Estimated calls before retries</dt>
                       <dd>{{ quote.estimated_calls }} calls</dd>
                     </div>
+                    <!-- [chat-forms] the comparison's dollar limit, which the server holds for both approvals -->
+                    <div v-if="quote.max_spend_usd != null" class="spend-limit-row">
+                      <dt>Spend limit</dt>
+                      <dd>{{ usd(quote.max_spend_usd) }} · {{ usd(quote.spent_usd) }} spent · room for {{ quote.spend_cap_calls }} calls</dd>
+                    </div>
                   </dl>
+                  <p v-if="spendBlock" class="notice error" role="alert">{{ spendBlock }}</p>
+                  <p v-else-if="shortCallLimit" class="notice error" role="alert">
+                    The call limit is below the {{ quote.estimated_calls }} answers still needed, so the comparison would stop partway.
+                  </p>
                   <label
                     >Total call limit for this stage<input
                       v-model.number="callLimit"
                       type="number"
                       :min="quote.calls_used + 1"
-                      max="1000"
+                      :max="quote.spend_cap_calls ?? 1000"
                       required
                   /></label>
                   <p class="small-note">
@@ -626,7 +635,7 @@
                     ><input v-model="consent" type="checkbox" required />I
                     approve these model calls using my connected
                     provider.</label
-                  ><button class="primary" :disabled="busy || !consent">
+                  ><button class="primary" :disabled="busy || !consent || !!spendBlock || shortCallLimit">
                     {{
                       prepared
                         ? 'Approve and compare'
@@ -1028,6 +1037,20 @@ const hasHistory = computed(
 const stepIndex = computed(() =>
   screen.value === 'brief' ? 0 : screen.value === 'variants' ? 1 : 2
 )
+// [chat-forms] a spend limit that cannot finish the comparison is refused here and on the server: stopping partway
+// would mean preparing the people again (and paying again) to finish
+const usd = (n) => `$${Number(n || 0).toFixed(2)}`
+const spendBlock = computed(() => {
+  const q = quote.value
+  if (!q || q.max_spend_usd == null) return ''
+  if (q.spend_limit_reached) return `The ${usd(q.max_spend_usd)} spend limit for this comparison is used up. Save it as a new comparison with a higher limit to go on.`
+  if (q.spend_enough === false) return `The ${usd(q.max_spend_usd)} spend limit is less than the rest of this comparison needs (about ${usd(q.spend_needed_usd)}). It would stop partway, and finishing would mean preparing the people again. Save it as a new comparison with a higher limit.`
+  return ''
+})
+const shortCallLimit = computed(() => {
+  const q = quote.value
+  return !!(q && prepared.value && Number(callLimit.value) < q.calls_used + q.estimated_calls)
+})
 const progressCounts = computed(() =>
   prepared.value
     ? {

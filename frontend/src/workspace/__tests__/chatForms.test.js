@@ -78,3 +78,21 @@ test('after approval the run screen counts every version', () => {
   assert.doesNotMatch(home, /people\.length \|\| 0\) \* 2\b/)
   assert.match(home, /\* \(inputs\.value\.variants\?\.length \|\| 2\)/)
 })
+
+test('the run screen shows the spend limit and refuses an approval that would stop partway', () => {
+  const home = source('views/Home.vue')
+  assert.match(home, /<dt>Spend limit<\/dt>/)
+  assert.match(home, /room for \{\{ quote\.spend_cap_calls \}\} calls/)
+  assert.match(home, /:max="quote\.spend_cap_calls \?\? 1000"/)
+  assert.match(home, /:disabled="busy \|\| !consent \|\| !!spendBlock \|\| shortCallLimit"/)
+  assert.match(home, /q\.spend_enough === false/)
+  assert.match(home, /Number\(callLimit\.value\) < q\.calls_used \+ q\.estimated_calls/)
+})
+
+test('an agent details card claims the composer only while its turn is the newest message', () => {
+  const card = source('components/workspace/agent/MissingInputsCard.vue')
+  assert.doesNotMatch(card, /latest: \(\) => true/)
+  assert.match(card, /latest: \(\) => props\.latest/)
+  assert.match(source('components/workspace/agent/AgentTurn.vue'), /<MissingInputsCard[^>]*:latest="latest"/)
+  assert.match(source('components/workspace/ChatWorkspace.vue'), /<AgentTurn[^>]*:latest="m\.id === lastMessageId"/)
+})

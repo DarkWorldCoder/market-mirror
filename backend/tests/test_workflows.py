@@ -354,9 +354,10 @@ def test_three_versions_run_and_pick_the_top_two_gap(client):
     record = new(c, three)
     assert [v["label"] for v in record["inputs"]["variants"]] == ["Version A", "Version B", "Version C"]
     quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
-    assert quote["later_calls"] == 4 * 3 and quote["usd_per_call"] == w.USD_PER_CALL
-    assert quote["rough_usd"] == round(quote["estimated_calls"] * w.USD_PER_CALL, 2)
-    assert quote["rough_usd_total"] == round((quote["estimated_calls"] + 12) * w.USD_PER_CALL, 2)
+    prepare_price, test_price = w.call_usd("prepare", "test-model"), w.call_usd("test", "test-model")
+    assert quote["later_calls"] == 4 * 3 and quote["usd_per_call"] == prepare_price and quote["later_usd_per_call"] == test_price
+    assert quote["rough_usd"] == round(quote["estimated_calls"] * prepare_price, 2)
+    assert quote["rough_usd_total"] == round(quote["estimated_calls"] * prepare_price + 12 * test_price, 2)
     assert not fake.calls
     record = approve(c, record, "prepare")
     assert data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))["remaining_items"] == 12
@@ -391,33 +392,64 @@ def test_source_url_returns_title_and_description_without_model_calls(client, mo
     assert page["h1"] == "Start running today" and page["text"] == "Fitloop helps beginners run." and not fake.calls
 
 
-def test_spend_limit_caps_both_approvals_on_the_server(client):
-    """$0.05 at $0.005 a call is 10 calls for the whole comparison, whatever call limit the page sends."""
+def test_spend_limit_is_priced_for_the_model_and_caps_both_approvals(client, monkeypatch):
+    """At $1 per million tokens a prepare call plans at $0.006 and a test call at $0.00225; the limit is in dollars."""
     c, fake, _ = client
+    monkeypatch.setenv("MM_USD_PER_MTOK", "1,1")
     record = new(c, {**INPUTS, "max_spend_usd": 0.05})
     assert record["inputs"]["max_spend_usd"] == 0.05
     quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
-    assert quote["spend_cap_calls"] == 10 and quote["suggested_call_limit"] == 3 and not quote["spend_limit_reached"]
+    assert quote["usd_per_call"] == 0.006 and quote["later_usd_per_call"] == 0.00225 and quote["model"] == "test-model"
+    assert quote["spend_cap_calls"] == 8 and quote["suggested_call_limit"] == 3 and quote["spend_enough"] is True
+    assert quote["spend_needed_usd"] == round(0.006 + 8 * 0.00225, 2)
     record = approve(c, record, "prepare", limit=1000)
-    assert record["stages"]["prepare"]["call_limit"] == 10 and record["stages"]["prepare"]["calls_used"] == 1
+    assert record["stages"]["prepare"]["call_limit"] == 8 and record["stages"]["prepare"]["calls_used"] == 1
+    # what prepare really spent (20 + 10 tokens) comes off before the comparison's share
+    assert w.spent_usd(record) == 30 / 1e6
     quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))
-    assert quote["spend_cap_calls"] == 9 and quote["suggested_call_limit"] == 9    # 10 minus the call prepare used
+    assert quote["spend_cap_calls"] == 22 and quote["suggested_call_limit"] == 22
     record = approve(c, record, "test", limit=1000)
-    assert record["stages"]["test"]["call_limit"] == 9
+    assert record["stages"]["test"]["call_limit"] == 22
     assert record["stages"]["test"]["status"] == "completed" and len(fake.calls) == 9
 
 
-def test_spend_limit_used_up_refuses_a_retry(client, monkeypatch):
+def test_a_dearer_model_gets_fewer_calls_for_the_same_limit(client, monkeypatch):
+    c, _, _ = client
+    record = new(c, {**INPUTS, "max_spend_usd": 1})
+    monkeypatch.setenv("MM_USD_PER_MTOK", "1,5")        # Haiku list price
+    haiku = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
+    monkeypatch.setenv("MM_USD_PER_MTOK", "3,15")       # Sonnet list price: three times the dollars per call
+    sonnet = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
+    assert sonnet["usd_per_call"] == round(3 * haiku["usd_per_call"], 6)
+    assert sonnet["spend_cap_calls"] == haiku["spend_cap_calls"] // 3
+
+
+def test_a_limit_too_small_for_the_whole_comparison_is_refused_before_anything_runs(client, monkeypatch):
     c, fake, _ = client
-    monkeypatch.setenv("MARKET_MIRROR_USD_PER_CALL", "0.025")
-    record = approve(c, new(c, {**INPUTS, "max_spend_usd": 0.05}), "prepare")      # 2 calls in all; prepare uses 1
+    monkeypatch.setenv("MM_USD_PER_MTOK", "1,1")
+    record = new(c, {**INPUTS, "people": 20, "max_spend_usd": 0.05})      # 4 prepare calls + 40 test calls: about $0.11
+    quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "prepare"}))
+    assert quote["spend_enough"] is False and quote["spend_needed_usd"] == 0.11
+    response = c.post(f"/api/workflows/{record['id']}/approve", json={"phase": "prepare", "digest": quote["digest"],
+                      "call_limit": 50, "approved": True})
+    assert response.status_code == 409 and "preparing the people again" in response.get_json()["error"]
+    assert not fake.calls and not data(c.get(f"/api/workflows/{record['id']}"))["stages"]
+
+
+def test_the_run_stops_at_the_dollar_limit_and_a_used_up_limit_refuses_a_retry(client, monkeypatch):
+    """Real calls cost more than planned: the server stops before the call that would cross the limit."""
+    c, fake, _ = client
+    monkeypatch.setenv("MM_USD_PER_MTOK", "1000,1000")                  # each fake call (30 tokens) costs $0.03
+    monkeypatch.setattr(w, "TYPICAL_TOKENS", {"prepare": (1, 1), "test": (1, 1)})   # but plans at $0.002
+    record = approve(c, new(c, {**INPUTS, "max_spend_usd": 0.05}), "prepare")
     record = approve(c, record, "test", limit=50)
-    assert record["stages"]["test"]["call_limit"] == 1 and record["stages"]["test"]["status"] == "failed"
+    assert record["stages"]["test"]["status"] == "failed" and "$0.05 spend limit is reached" in record["stages"]["test"]["error"]
+    assert len(fake.calls) == 2 and w.spent_usd(record) <= 0.05 + 0.03
     quote = data(c.post(f"/api/workflows/{record['id']}/estimate", json={"phase": "test"}))
     assert quote["spend_limit_reached"]
     response = c.post(f"/api/workflows/{record['id']}/approve", json={"phase": "test", "digest": quote["digest"],
                       "call_limit": 50, "approved": True, "retry": True})
-    assert response.status_code == 409 and "spend limit" in response.get_json()["error"]
+    assert response.status_code == 409 and "used up" in response.get_json()["error"]
     assert len(fake.calls) == 2
 
 
@@ -428,19 +460,21 @@ def test_spend_limit_is_checked(client, cap):
 
 
 class OneCall:
-    def __init__(self, answer):
-        self.calls, self.answer = [], answer
+    def __init__(self, reply):
+        self.calls, self.reply = [], reply
 
-    def chat_json(self, messages, **kwargs):
+    def chat(self, messages, **kwargs):
         self.calls.append((messages, kwargs))
-        return self.answer
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
 
 
 def test_extract_makes_one_tool_free_call_with_the_chosen_model(client, monkeypatch):
     c, fake, _ = client
     from app.services import workspace_chat
-    model = OneCall({"name": "Fitloop", "audience": "Beginner runners", "ideas": ["a", "b", "c", "d", "e"], "people": 30,
-                     "action": "browse_page", "country": 7, "details": "  Price ₹299  "})
+    model = OneCall('Here you go: {"name": "Fitloop", "audience": "Beginner runners", "ideas": ["a", "b", "c", "d", "e"], '
+                    '"people": 30, "action": "browse_page", "country": 7, "details": "  Price ₹299  "} done')
     chosen = []
     monkeypatch.setattr(workspace_chat, "_model", lambda model_id=None: chosen.append(model_id) or model)
     out = data(c.post("/api/workflows/extract", json={"text": "fitloop, for beginner runners", "model": "m_" + "a" * 24}))
@@ -448,13 +482,16 @@ def test_extract_makes_one_tool_free_call_with_the_chosen_model(client, monkeypa
                               "ideas": ["a", "b", "c", "d"], "people": 30}, "model_calls": 1}
     assert chosen == ["m_" + "a" * 24] and len(model.calls) == 1 and not fake.calls
     messages, kwargs = model.calls[0]
-    assert kwargs["max_attempts"] == 1 and [m["role"] for m in messages] == ["system", "user"]
-    assert "tools" not in kwargs and "browse_page" not in messages[0]["content"]
+    # plain chat(): no JSON-mode request that a provider could reject and send again, and no tools
+    assert "response_format" not in kwargs and "tools" not in kwargs and [m["role"] for m in messages] == ["system", "user"]
+    assert "browse_page" not in messages[0]["content"]
+    assert w.first_json_object("no json here") == {} and w.first_json_object('x {"a": 1} {"b": 2}') == {"a": 1}
 
 
 def test_extract_checks_input_and_passes_model_errors(client, monkeypatch):
     c, _, _ = client
     from app.services import workspace_chat
+    from app.utils.spend_cap import SpendCapReached
     assert c.post("/api/workflows/extract", json={"text": " "}).status_code == 400
     assert c.post("/api/workflows/extract", json={"text": "x" * 2001}).status_code == 400
     assert c.post("/api/workflows/extract", json={"text": "hi", "model": "gpt-4"}).status_code == 400
@@ -464,3 +501,40 @@ def test_extract_checks_input_and_passes_model_errors(client, monkeypatch):
     monkeypatch.setattr(workspace_chat, "_model", refuse)
     response = c.post("/api/workflows/extract", json={"text": "runners"})
     assert response.status_code == 409 and "Connect a model" in response.get_json()["error"]
+    monkeypatch.setattr(workspace_chat, "_model", lambda model_id=None: OneCall(SpendCapReached("The $5 spend cap is reached.")))
+    response = c.post("/api/workflows/extract", json={"text": "runners"})
+    assert response.status_code == 409 and response.get_json() == {"success": False, "error": "The $5 spend cap is reached."}
+    monkeypatch.setattr(workspace_chat, "_model", lambda model_id=None: OneCall(RuntimeError("401 key sk-secret rejected")))
+    response = c.post("/api/workflows/extract", json={"text": "runners"})
+    assert response.status_code == 502 and "sk-secret" not in response.get_data(as_text=True)
+    assert response.get_json()["error"].startswith("The model did not answer")
+
+
+def test_documents_are_read_only_as_far_as_the_form_keeps(client, tmp_path):
+    import fitz
+    from app.utils.file_parser import FileParser
+    pdf = tmp_path / "long.pdf"
+    doc = fitz.open()
+    for n in range(80):
+        doc.new_page().insert_text((72, 72), f"Page {n + 1} of the product brief.")
+    doc.save(pdf)
+    doc.close()
+    text, cut = FileParser.extract_text_bounded(str(pdf), max_chars=24000, max_pages=60, timeout_s=10)
+    assert cut and "Page 60 " in text and "Page 61 " not in text
+    text, cut = FileParser.extract_text_bounded(str(pdf), max_chars=100, max_pages=60, timeout_s=10)
+    assert cut and len(text) <= 100
+    text, cut = FileParser.extract_text_bounded(str(pdf), max_chars=24000, max_pages=60, timeout_s=0)
+    assert cut and text == ""
+    short = tmp_path / "short.txt"
+    short.write_text("Real billing terms")
+    assert FileParser.extract_text_bounded(str(short)) == ("Real billing terms", False)
+    c, fake, _ = client
+    page = data(c.post("/api/workflows/source", data={"file": (io.BytesIO(pdf.read_bytes()), "long.pdf")}))
+    assert page["truncated"] and "Page 61 " not in page["text"] and not fake.calls
+
+
+def test_an_oversized_upload_is_refused_before_it_is_parsed(client):
+    c, _, _ = client
+    big = io.BytesIO(b"x" * (6 * 1024 * 1024))
+    response = c.post("/api/workflows/source", data={"file": (big, "big.txt")})
+    assert response.status_code == 413 and response.get_json() == {"success": False, "error": "The document must be smaller than 5 MB"}

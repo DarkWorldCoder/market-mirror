@@ -96,6 +96,11 @@ test('the spend limit travels with the comparison so the server can hold it for 
   assert.ok(spendTooLow(quote, 5))
   assert.ok(spendTooLow({ ...quote, spend_cap_calls: 0, spend_limit_reached: true }, 5))
   assert.ok(!spendTooLow({ ...quote, spend_cap_calls: 10 }, 5))
+  // the limit has to cover the comparison too, not only preparing the people, or it stops partway
+  assert.ok(spendTooLow({ ...quote, spend_cap_calls: 10, later_calls: 40 }, 5))
+  assert.ok(!spendTooLow({ ...quote, spend_cap_calls: 50, later_calls: 40 }, 5))
+  assert.ok(spendTooLow({ ...quote, spend_cap_calls: 50, later_calls: 40, spend_enough: false }, 5))
+  assert.ok(!spendTooLow({ ...quote, spend_cap_calls: 50, later_calls: 40, spend_enough: true }, 5))
 })
 
 test('a deleted chat takes its drafts along; month-old drafts are dropped', () => {

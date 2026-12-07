@@ -2,7 +2,8 @@
 from pathlib import Path
 import tempfile
 
-from flask import Blueprint, jsonify, request, Response, send_from_directory
+from flask import Blueprint, current_app, jsonify, request, Response, send_from_directory
+from werkzeug.exceptions import RequestEntityTooLarge
 
 from .setup import _guard, _loopback
 from ..services import workflows as service
@@ -20,6 +21,11 @@ def protect():
 @workflows_bp.errorhandler(ValueError)
 def bad_input(error):
     return jsonify(success=False, error=str(error)), 409 if isinstance(error, service.Conflict) else 400
+
+
+@workflows_bp.errorhandler(RequestEntityTooLarge)
+def too_large(error):
+    return jsonify(success=False, error="The document must be smaller than 5 MB"), 413
 
 
 @workflows_bp.errorhandler(FileNotFoundError)
@@ -109,11 +115,25 @@ def evidence(wid):
 def extract():
     """Exactly one model call with no tools, on the person's request: place a note the browser could not place."""
     from ..services import workspace_chat
+    from ..utils.spend_cap import SpendCapReached
     value = body()
     try:
         return ok(service.extract(value.get("text"), value.get("model")))
     except workspace_chat.ChatError as error:
         return jsonify(success=False, error=str(error)), error.status
+    except SpendCapReached as error:
+        return jsonify(success=False, error=str(error) or "The spend cap is reached, so no model call was made."), 409
+    except ValueError:
+        raise
+    except Exception:  # noqa: BLE001 - provider errors can hold account details; never pass them on
+        current_app.logger.exception("workflow extract failed")
+        return jsonify(success=False, error="The model did not answer. Try again, or pick a field for the text."), 502
+
+
+# A 5 MB document plus room for the multipart headers; the app-wide limit (50 MB) is far too large for this route.
+SOURCE_MAX_BYTES = 5 * 1024 * 1024 + 64 * 1024
+# A document is read only as far as the form keeps it: so many pages or characters, and only for so long.
+SOURCE_MAX_CHARS, SOURCE_MAX_PAGES, SOURCE_SECONDS = 24000, 60, 10.0
 
 
 @workflows_bp.post("/api/workflows/source")
@@ -121,6 +141,10 @@ def source():
     """Extract source text only: no model call, inferred facts or paid operation."""
     from ..services.cro_and_sparring import fetch_url_snapshot
     from ..utils.file_parser import FileParser
+    # Refuse an oversized body before it is read or parsed (413), not after the whole upload is in memory.
+    request.max_content_length = SOURCE_MAX_BYTES
+    if request.content_length is not None and request.content_length > SOURCE_MAX_BYTES:
+        raise RequestEntityTooLarge()
     if request.is_json:
         url = service.text(body(), "url", 2000)
         try:
@@ -146,10 +170,12 @@ def source():
         with tempfile.NamedTemporaryFile(suffix=suffix) as stream:
             stream.write(content)
             stream.flush()
-            extracted = FileParser.extract_text(stream.name)
+            extracted, cut = FileParser.extract_text_bounded(stream.name, max_chars=SOURCE_MAX_CHARS,
+                                                             max_pages=SOURCE_MAX_PAGES, timeout_s=SOURCE_SECONDS)
     except Exception:
         raise ValueError("Could not read this document. Paste its text instead.")
-    return ok({"text": extracted[:24000], "method": "document text; review and correct before testing"})
+    return ok({"text": extracted[:SOURCE_MAX_CHARS], "truncated": cut,
+               "method": "document text; review and correct before testing" + (" (the first part only)" if cut else "")})
 
 
 @workflows_bp.get("/")

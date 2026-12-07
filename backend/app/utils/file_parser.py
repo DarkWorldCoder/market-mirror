@@ -107,6 +107,34 @@ class FileParser:
         
         raise ValueError(f"无法处理的文件格式: {suffix}")
     
+    @classmethod
+    def extract_text_bounded(cls, file_path: str, max_chars: int = 24000, max_pages: int = 60,
+                             timeout_s: float = 10.0) -> "tuple[str, bool]":
+        """Read only as much as a caller keeps: stop after max_pages PDF pages, max_chars characters or timeout_s
+        seconds (checked between pages). Returns (text, cut short)."""
+        path = Path(file_path)
+        if not path.exists():
+            raise FileNotFoundError(f"文件不存在: {file_path}")
+        suffix = path.suffix.lower()
+        if suffix != '.pdf':
+            text = cls.extract_text(file_path)
+            return text[:max_chars], len(text) > max_chars
+        import time
+        import fitz  # PyMuPDF
+        parts, size, cut = [], 0, False
+        deadline = time.monotonic() + timeout_s
+        with fitz.open(file_path) as doc:
+            for index, page in enumerate(doc):
+                if index >= max_pages or size >= max_chars or time.monotonic() > deadline:
+                    cut = True
+                    break
+                text = page.get_text()
+                if text.strip():
+                    parts.append(text)
+                    size += len(text) + 2
+        text = "\n\n".join(parts)
+        return text[:max_chars], cut or len(text) > max_chars
+
     @staticmethod
     def _extract_from_pdf(file_path: str) -> str:
         """从PDF提取文本"""

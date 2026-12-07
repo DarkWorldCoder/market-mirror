@@ -168,7 +168,7 @@
         <div class="xf-pair">
           <div class="xf-field" :class="cls('size', 'spend_limit')">
             <span class="xf-label-row"><label :for="fid('spend_limit')">Spend limit in USD <span class="xf-opt">optional</span></label>
-              <InfoHint label="About the spend limit" :theme="theme">Caps the model calls of the whole comparison, preparing the people and comparing the ideas together, at a rough {{ money(perCall, 'USD') }} a call. The server holds the limit for both approvals. Your provider bills the real amount.</InfoHint></span>
+              <InfoHint label="About the spend limit" :theme="theme">A dollar limit for the whole comparison, preparing the people and comparing the ideas together, at your model's list price. The server checks what each call really used before the next one and refuses a plan that could not finish under it. Your provider bills the real amount.</InfoHint></span>
             <input :id="fid('spend_limit')" v-model.number="form.spend_limit" type="number" min="0.05" max="50" step="0.05" inputmode="decimal" placeholder="No limit"
               :aria-invalid="!!shown('size', 'spend_limit')" :aria-describedby="err('size', 'spend_limit')" @input="edited('spend_limit')" @blur="touch('spend_limit')" />
             <p v-if="shown('size', 'spend_limit')" :id="fid('spend_limit-e')" class="xf-error">{{ shown('size', 'spend_limit') }}</p>
@@ -212,15 +212,15 @@
           <p v-else-if="reviewError" class="xf-error" role="alert">{{ reviewError }} <button type="button" class="xf-link" @click="prepareReview">Try again</button></p>
           <template v-else-if="quote">
             <div class="xf-cost-head"><h4>Cost</h4>
-              <InfoHint label="How the cost is worked out" :theme="theme">A rough figure at {{ money(quote.usd_per_call, 'USD') }} per model call. Retries can raise it to about {{ money(quote.rough_usd_high, 'USD') }}. Your provider bills the real amount. Preparing the people and comparing the ideas are approved one at a time.</InfoHint></div>
+              <InfoHint label="How the cost is worked out" :theme="theme">A rough figure at {{ quote.model || 'your model' }}'s list price for typical calls. Retries can raise it to about {{ money(quote.rough_usd_high, 'USD') }}. Your provider bills the real amount. Preparing the people and comparing the ideas are approved one at a time.</InfoHint></div>
             <dl class="xf-costs">
               <div><dt>Prepare {{ form.people }} people</dt><dd>about {{ quote.estimated_calls }} calls · {{ money(quote.rough_usd, 'USD') }}</dd></div>
-              <div><dt>Compare the ideas, after you meet them</dt><dd>about {{ quote.later_calls }} calls · {{ money(round2(quote.later_calls * quote.usd_per_call), 'USD') }}</dd></div>
+              <div><dt>Compare the ideas, after you meet them</dt><dd>about {{ quote.later_calls }} calls · {{ money(quote.rough_usd_later ?? round2(quote.later_calls * quote.usd_per_call), 'USD') }}</dd></div>
               <div class="xf-total"><dt>Total</dt><dd>about {{ money(quote.rough_usd_total, 'USD') }}</dd></div>
-              <div v-if="form.spend_limit"><dt>Spend limit, both steps</dt><dd>{{ money(form.spend_limit, 'USD') }}, up to {{ Math.floor(form.spend_limit / quote.usd_per_call) }} calls</dd></div>
+              <div v-if="form.spend_limit"><dt>Spend limit, both steps</dt><dd>{{ money(form.spend_limit, 'USD') }}<template v-if="quote.spend_needed_usd != null">, about {{ money(quote.spend_needed_usd, 'USD') }} needed</template></dd></div>
               <div><dt>Model</dt><dd>{{ quote.provider?.models?.[0]?.model || 'Not connected' }}</dd></div>
             </dl>
-            <p v-if="spendTooLow(quote, form.spend_limit)" class="xf-error" role="alert">The spend limit covers fewer calls than preparing the people needs. <button type="button" class="xf-link" @click="openAt('size')">Raise it or use fewer people</button></p>
+            <p v-if="spendTooLow(quote, form.spend_limit)" class="xf-error" role="alert">The spend limit is less than the whole comparison needs<template v-if="quote.spend_needed_usd != null"> (about {{ money(quote.spend_needed_usd, 'USD') }} on {{ quote.model || 'this model' }})</template>. It would stop partway, and finishing would mean preparing the people again. <button type="button" class="xf-link" @click="openAt('size')">Raise it, or use fewer people or ideas</button></p>
             <p v-if="!quote.provider?.configured" class="xf-offer">Connect a model to approve. <button type="button" class="xf-link" @click="emit('settings')">Open model settings</button></p>
             <p v-if="approveError" class="xf-error" role="alert">{{ approveError }}</p>
             <div class="xf-actions">

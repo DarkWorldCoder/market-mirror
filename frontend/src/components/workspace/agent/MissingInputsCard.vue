@@ -26,7 +26,7 @@ import { ClipboardList } from 'lucide-vue-next'
 import { formErrors } from '../../../workspace/agentChat.js'
 import { fillFields } from '../../../workspace/formFill.js' // [chat-forms]
 import { useChatForm } from '../forms/chatForms.js' // [chat-forms]
-const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean })
+const props = defineProps({ card: { type: Object, required: true }, answered: { type: String, default: null }, busy: Boolean, latest: Boolean })
 const emit = defineEmits(['answer'])
 const values = reactive(Object.fromEntries((props.card.fields || []).map((f) => [f.name, ''])))
 const tried = ref(false)
@@ -50,9 +50,9 @@ function fillFromText(text) {
   else nextTick(() => sendEl.value?.focus())
   return true
 }
-// an open card is the turn that is waiting, so it is the newest thing in the chat
+// only while its turn is the newest message (or the person is working in the card); a later message releases it
 useChatForm({ id: `card-${props.card.id}`, label: 'details', fill: fillFromText },
-  { enabled: () => !props.answered && !props.busy, latest: () => true, root: rootEl })
+  { enabled: () => !props.answered && !props.busy, latest: () => props.latest, root: rootEl })
 </script>
 <style scoped src="./agent-cards.css"></style>
 <style scoped>

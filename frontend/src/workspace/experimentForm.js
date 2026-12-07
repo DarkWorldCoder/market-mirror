@@ -179,11 +179,13 @@ export function callLimitFor(quote, spendLimit) {
   if (cap == null) return suggested
   return Math.max(quote.calls_used + 1, Math.min(1000, suggested, cap))
 }
+// True when the limit cannot finish the whole comparison (preparing the people and comparing the ideas): it would stop
+// partway, and finishing would mean preparing the people again.
 export function spendTooLow(quote, spendLimit) {
   if (!quote) return false
-  if (quote.spend_limit_reached) return true
+  if (quote.spend_limit_reached || quote.spend_enough === false) return true
   const cap = quote.spend_cap_calls ?? (spendLimit === '' || spendLimit == null || !quote.usd_per_call ? null : Math.floor(Number(spendLimit) / quote.usd_per_call))
-  return cap != null && cap < quote.estimated_calls
+  return cap != null && cap < quote.estimated_calls + (quote.later_calls || 0)
 }
 
 // Save the comparison before showing its cost. Only a draft that no longer exists (404) is saved again as a new one;

@@ -4,7 +4,7 @@
       <p v-if="c.type === 'note'" class="agent-turn-note">{{ c.text }}</p>
       <ToolCard v-else-if="c.type === 'tool'" :card="c" />
       <template v-else-if="c.type === 'approval'">
-        <MissingInputsCard v-if="c.card.kind === 'form'" :card="c.card" :answered="answeredLabel(c)" :busy="busy" @answer="answer" />
+        <MissingInputsCard v-if="c.card.kind === 'form'" :card="c.card" :answered="answeredLabel(c)" :busy="busy" :latest="latest" @answer="answer" />
         <AudienceDesignCard v-else-if="c.card.kind === 'audience'" :card="c.card" :answered="answeredLabel(c)" :busy="busy" @answer="answer" />
         <ApprovalCard v-else :card="c.card" :answered="answeredLabel(c)" :busy="busy" @answer="answer" />
       </template>
@@ -32,7 +32,7 @@ import ResultsCard from './ResultsCard.vue'
 import AgentViewCard from './AgentViewCard.vue'
 import PendingAnswer from '../chat/PendingAnswer.vue'
 import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStatus.js'
-const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' } })
+const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, latest: Boolean /* [chat-forms] newest message */, run: { type: String, default: '' } })
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)
 function answeredLabel(c) {

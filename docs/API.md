@@ -547,7 +547,7 @@ Returns: workflow summaries
 
 ### `POST /api/workflows`
 
-Save a draft or a new comparison revision; no model calls. Two to four variants; max_spend_usd (0.05-50, optional) caps the model calls of both approvals together at the rough per-call price.
+Save a draft or a new comparison revision; no model calls. Two to four variants; max_spend_usd (0.05-50, optional) is a dollar limit for both approvals together: priced at the model's list price (spend_cap.price_for), checked against each call's recorded tokens before the next call, and an approval that could not finish under it is refused.
 
 Request body:
 
@@ -607,7 +607,7 @@ Request body:
 }
 ```
 
-Returns: {digest, provider, estimated_calls, calls_used, suggested_call_limit, later_calls, usd_per_call, rough_usd, rough_usd_total, rough_usd_high, max_spend_usd, spend_cap_calls, spend_limit_reached, cost_usd:null}
+Returns: {digest, provider, model, estimated_calls, calls_used, suggested_call_limit, later_calls, usd_per_call, later_usd_per_call, rough_usd, rough_usd_later, rough_usd_total, rough_usd_high, max_spend_usd, spent_usd, spend_cap_calls, spend_enough, spend_needed_usd, spend_limit_reached, cost_usd:null}
 
 ### `POST /api/workflows/{wid}/approve`
 
@@ -655,7 +655,7 @@ Returns: HTML evidence document
 
 ### `POST /api/workflows/extract`
 
-Exactly one model call with no tools, only when the person asks: place a note the chat form could not read locally into form fields.
+Exactly one model request with no tools and no JSON-mode retry, only when the person asks: place a note the chat form could not read locally into form fields. 409 when a spend cap is reached or no model is connected, 502 with a plain message when the provider fails.
 
 Request body:
 
@@ -670,7 +670,7 @@ Returns: {fields: {name?, product?, audience?, country?, city?, language?, ideas
 
 ### `POST /api/workflows/source`
 
-Extract editable public page text or an uploaded PDF/Markdown/text file up to 5MB; no model calls.
+Extract editable public page text or an uploaded PDF/Markdown/text file up to 5MB (413 above that, refused before parsing); a PDF is read up to 60 pages, 24,000 characters or 10 seconds; no model calls.
 
 Request body:
 
@@ -680,7 +680,7 @@ Request body:
 }
 ```
 
-Returns: {text, method, url?}
+Returns: {text, method, url?, title?, description?, h1?, truncated?}
 
 ### `POST /api/workflows/events`
 
