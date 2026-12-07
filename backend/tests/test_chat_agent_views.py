@@ -22,14 +22,14 @@ EVERY_VIEW = [
     {"view": "activity", "run": "fitloop_v2"}, {"view": "social_feed", "run": "fitloop_v2"},
     {"view": "landing", "run": "fitloop_v2"}, {"view": "brain_response", "run": "fitloop_v2"},
     {"view": "compare", "runs": ["fitloop_v2", "fitloop_v1"]},
-    {"view": "dashboard_map"}, {"view": "insights", "panel": "objections"}, {"view": "insights"},
+    {"view": "experiments"}, {"view": "dashboard_map"}, {"view": "insights", "panel": "objections"}, {"view": "insights"},
     {"view": "projects"}, {"view": "skills"}, {"view": "connectors"}, {"view": "settings_summary"}, {"view": "spend"},
 ]
 
 
 def test_the_view_list_covers_every_page_and_panel():
     assert set(T.VIEWS) == {"results", "reports", "audience", "world_map", "people", "buyer_responses", "activity",
-                            "social_feed", "landing", "brain_response", "compare", "dashboard_map", "insights",
+                            "social_feed", "landing", "brain_response", "compare", "experiments", "dashboard_map", "insights",
                             "projects", "skills", "connectors", "settings_summary", "spend"}
     assert set(T.INSIGHT_PANELS) == {"activity_calendar", "intent", "objections", "audiences", "trust", "spend", "live_runs"}
     schema = T.APP_TOOLS["open_view"]["parameters"]
@@ -135,3 +135,13 @@ def test_run_views_check_the_run_exists(monkeypatch):
         Executor().open_view({"view": "people", "run": "ghost"})
     with pytest.raises(ValueError, match="no saved run"):
         Executor().open_view({"view": "compare", "runs": ["ghost", "other"]})
+
+
+def test_the_experiments_overview_is_a_free_workspace_view():
+    assert T.normalize_view({"view": "experiments"}) == {"view": "experiments"}
+    with pytest.raises(ValueError):
+        T.normalize_view({"view": "experiments", "run": "fitloop_v2"})
+    assert T.classify("open_view", {"view": "experiments"})["cost"] == T.FREE
+    shown = Executor().open_view({"view": "experiments"})
+    assert shown["view"] == "experiments" and shown["shown"] == "inline in the chat"
+    assert "experiments" in T.APP_TOOLS["open_view"]["description"]

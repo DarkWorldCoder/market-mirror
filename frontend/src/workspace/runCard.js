@@ -3,6 +3,7 @@
 import { decisionText, decisionTone, displayTitle, shortText } from './compareRuns.js'
 import { sampleCount } from './charts.js'
 import { plural } from './plural.js'
+import { chipBehavior } from './chipAction.js'
 
 /**
  * The run page's tabs (RunView.vue), same ids and order, so "Open full page" lands on the matching tab, then the two
@@ -317,11 +318,12 @@ export function nextStepChips({ run, title = '', runs = [], files = [], summary 
   if (files.includes('config.json')) chips.push({ id: 'map', label: 'Show the world map', prompt: 'Show the world map', run, cost: 'free', kind: 'view', tab: 'market' })
   const other = compareChoices(runs, run, 1)[0]
   if (other) chips.push({ id: 'compare', label: 'Compare with the last run', prompt: `Compare ${label} with ${other.title}`, run, other: other.name, cost: 'free', kind: 'compare' })
-  if (mk.pricing || mk.offer) chips.push({ id: 'cheaper', label: 'Test a cheaper price', prompt: `Test a cheaper price for ${label}: plan a rerun of the buyer survey with a lower price, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent' })
+  if (mk.pricing || mk.offer) chips.push({ id: 'cheaper', label: 'Test a cheaper price', prompt: `Test a cheaper price for ${label}: <new price, for example $7 a month>. Plan a rerun of the buyer survey at that price, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent', behavior: 'fill' })
   if (mk.by_segment?.length > 1) chips.push({ id: 'segments', label: 'Which audience should we target?', prompt: 'Which audience should we target?', query: 'segment', run, cost: 'free', kind: 'local' })
   if (hasFeed(files)) chips.push({ id: 'feed', label: 'Show the social feed', prompt: 'Show the social feed', run, cost: 'free', kind: 'view', tab: 'feed' })
-  chips.push({ id: 'follow-up', label: 'Ask the buyers a follow-up', prompt: `Ask the simulated buyers from ${label} a follow-up question, and show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent' })
+  chips.push({ id: 'follow-up', label: 'Ask the buyers a follow-up', prompt: `Ask the simulated buyers from ${label} this follow-up question: <your question>. Show me the cost before anything runs.`, run, cost: 'approval', kind: 'agent', behavior: 'fill' })
   // keep one paid idea in view when there is room, so the free ones do not crowd it out
+  for (const c of chips) if (!c.behavior) c.behavior = chipBehavior(c)
   const fit = chips.filter((c) => !skip.has(c.id))
   const free = fit.filter((c) => c.cost === 'free'), paid = fit.filter((c) => c.cost !== 'free')
   return [...free.slice(0, Math.max(limit - 1, limit - paid.length)), ...paid].slice(0, limit)
@@ -355,6 +357,10 @@ export function localRunIntent(text) {
   const t = String(text || '').trim().toLowerCase().replace(/[?.!]+$/, '')
   if (/^why did (people|buyers|they) (say no|not buy|walk away)$|^(show|what were) the (top )?objections$/.test(t)) return { kind: 'objections', tab: 'thinking', verdict: 'no' }
   if (/^which (audience|segment) should (we|i) target$|^(which|what) (audience|segment) (is|was) (best|strongest)$/.test(t)) return { kind: 'segments', tab: 'market' }
+  // [chat-inline] the run page's other Results sections, answered from summary.json in the chat
+  if (/^(show|open|view|what is|what's|explain)( me)? (the )?(buyer |purchase |conversion |simulated |signup |sign-up )?funnel$|^where (did|do) (people|buyers|they) (drop|drop off|leave|stop)$/.test(t)) return { kind: 'funnel', tab: 'results' }
+  if (/^(show|open|view|what is|what's)( me)? (the )?(pricing|price (check|test|results|sensitivity)|price points?|willingness to pay)$|^(what|how much) (would|will) (people|buyers|they) pay$/.test(t)) return { kind: 'pricing', tab: 'results' }
+  if (/^(show|open|list|view)( me)? (the |all )?(saved )?(reports|report files|downloads|files)$|^download (the )?(full )?report$/.test(t)) return { kind: 'reports', tab: 'results' }
   const view = /^(show|open|view|explore) (me )?(the )?(results|world map|audience( and world map)?|3d world and audience|what the buyers said|buyer responses|(recorded )?activity|social feed|all reports|people|every simulated person|landing page analysis|brain response)$/.exec(t)
   if (!view) return null
   const what = view[4]
@@ -363,6 +369,31 @@ export function localRunIntent(text) {
 }
 
 const fmtPct = (v) => `${Math.round(v * 10) / 10}%`
+
+/** "Show the funnel" from summary.json: each step with its count and share of the first step. */
+export function funnelAnswer(summary) {
+  const rows = (Array.isArray(summary?.marketing?.funnel) ? summary.marketing.funnel : [])
+    .map((r) => (Array.isArray(r) ? { label: r[0], n: r[1] } : r)).filter((r) => r && r.label && num(r.n) != null)
+  if (!rows.length) return 'This run saved no buyer funnel. The results and saved reports are below.'
+  const top = rows[0].n || 0
+  const lines = rows.map((r, i) => `${i + 1}. **${r.label}**: ${Number(r.n).toLocaleString('en-US')}${top && i ? ` (${fmtPct((r.n / top) * 100)} of ${String(rows[0].label).toLowerCase()})` : ''}`)
+  const drop = rows.slice(1).map((r, i) => ({ from: rows[i], to: r, lost: rows[i].n ? 1 - r.n / rows[i].n : 0 })).sort((a, b) => b.lost - a.lost)[0]
+  const note = drop && drop.lost > 0 ? `The biggest drop is from **${drop.from.label}** to **${drop.to.label}** (${fmtPct(drop.lost * 100)} stop there).` : ''
+  return ['The buyer funnel from the saved run (no model call):', '', ...lines, ...(note ? ['', note] : [])].join('\n')
+}
+
+/** "Show the pricing" from summary.json: the acceptable range, the optimal price and each audience's thresholds. */
+export function pricingAnswer(summary, currency = '') {
+  const p = summary?.marketing?.pricing
+  if (!p || typeof p !== 'object') return 'This run saved no price check. The results and saved reports are below.'
+  const money = (v) => (num(v) == null ? '' : `${currency ? `${currency} ` : ''}${Number(v.toFixed(2))}`)
+  const head = [p.acceptable_low != null && p.acceptable_high != null ? `Acceptable range: **${money(p.acceptable_low)} to ${money(p.acceptable_high)}**` : '',
+    p.optimal != null ? `Optimal price: **${money(p.optimal)}**` : ''].filter(Boolean)
+  const segs = (Array.isArray(p.by_segment) ? p.by_segment : []).filter((r) => r && r.key).slice(0, 6)
+    .map((r) => `- **${r.key}**${Number.isInteger(r.n) ? ` (${r.n.toLocaleString('en-US')} people)` : ''}: cheap at ${money(r.cheap) || '–'}, expensive at ${money(r.expensive) || '–'}, too expensive at ${money(r.too_expensive) || '–'}`)
+  if (!head.length && !segs.length) return 'This run saved a price check without price points. The saved reports are below.'
+  return ['What buyers would pay, from the saved run (no model call):', '', ...head.map((h) => `- ${h}`), ...(segs.length ? ['', 'By audience:', ...segs] : [])].join('\n')
+}
 
 /** "Why did people say no?" from summary.json: the saved objections in order, labelled simulated. */
 export function objectionAnswer(summary) {

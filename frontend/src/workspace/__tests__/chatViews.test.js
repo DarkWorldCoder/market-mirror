@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { CHAT_VIEWS, INSIGHT_PANELS, filterWords, localViewIntent, runNamed, slashView, splitSlash, viewIntro, viewSpec, viewTab } from '../chatViews.js'
+import { CHAT_VIEWS, INSIGHT_PANELS, asksPeople, filterWords, localViewIntent, runNamed, slashView, splitSlash, viewIntro, viewSpec, viewTab } from '../chatViews.js'
 import { featureCatalog, searchFeatures } from '../featureCatalog.js'
 import { seedFilters, buildPeople } from '../peopleExplorer.js'
 import { RUN_CARD_TABS } from '../runCard.js'
@@ -13,7 +13,7 @@ const ask = (text, opts = {}) => localViewIntent(text, { runs, ...opts })
 
 test('the view list matches the chat agent open_view enum and every run view has a card tab', () => {
   assert.deepEqual(Object.keys(CHAT_VIEWS).sort(), ['activity', 'audience', 'brain_response', 'buyer_responses', 'compare', 'connectors',
-    'dashboard_map', 'insights', 'landing', 'people', 'projects', 'reports', 'results', 'settings_summary', 'skills', 'social_feed', 'spend', 'world_map'])
+    'dashboard_map', 'experiments', 'insights', 'landing', 'people', 'projects', 'reports', 'results', 'settings_summary', 'skills', 'social_feed', 'spend', 'world_map'])
   assert.deepEqual(Object.keys(INSIGHT_PANELS), ['activity_calendar', 'intent', 'objections', 'audiences', 'trust', 'spend', 'live_runs'])
   const tabs = new Set(RUN_CARD_TABS.map((t) => t.id))
   for (const [view, info] of Object.entries(CHAT_VIEWS)) if (info.kind === 'run') assert.ok(tabs.has(viewTab(view)), view)
@@ -137,4 +137,22 @@ test('people filters from the chat match the run values, or become a search', ()
   assert.deepEqual(seedFilters(rows, { segment: 'India' }).country, ['India'])
   assert.equal(seedFilters(rows, { country: 'Peru' }).query, 'Peru')                      // never silently dropped
   assert.deepEqual(seedFilters(rows, { verdict: 'NO' }).verdict, ['no'])
+})
+
+test('the all-experiments overview opens from plain requests and /experiments, for free', () => {
+  for (const t of ['show all my experiments', 'Overview', 'what have I tested?', 'Show my experiments', 'list my experiments', 'all experiments', "everything we've tested", 'open the experiments overview']) {
+    assert.deepEqual(ask(t), { view: 'experiments' }, t)
+  }
+  assert.equal(ask('show my saved runs'), null)
+  const f = featureCatalog.find((x) => x.command === '/experiments')
+  assert.equal(f.view, 'experiments')
+  assert.equal(f.cost, 'free')
+  assert.ok(f.aliases.includes('overview'))
+  assert.match(viewIntro({ view: 'experiments' }), /no model call/)
+})
+
+test('asking simulated people or running a focus group is recognised, so it goes to the agent', () => {
+  for (const t of ['Ask Ishita Deshmukh (simulated person 368) from Fitloop: what is the thing you like?', 'Ask one of the simulated buyers from Fitloop: would you pay $9?',
+    'Run a focus group with simulated buyers from Fitloop about whether $9 a month feels fair. Show me the cost before anything runs.', 'ask the personas about pricing']) assert.equal(asksPeople(t), true, t)
+  for (const t of ['show the pricing', 'what would people pay?', 'Ask about my results', 'show the people']) assert.equal(asksPeople(t), false, t)
 })

@@ -1,6 +1,6 @@
 <template>
-  <section class="ovi-panel" aria-labelledby="ovi-aud-heading">
-    <div class="ovi-head"><div><h2 id="ovi-aud-heading"><UsersRound :size="16" aria-hidden="true" />Audiences you keep testing</h2></div><InfoHint label="How audiences are counted">Groups of simulated people that came up in the most runs, with the share who said they would take the offer. Bars show how many runs included the group. Rates are weighted by group size.</InfoHint></div>
+  <section class="ovi-panel" :aria-labelledby="headingId">
+    <div class="ovi-head"><div><h2 :id="headingId"><UsersRound :size="16" aria-hidden="true" />Audiences you keep testing</h2></div><InfoHint label="How audiences are counted">Groups of simulated people that came up in the most runs, with the share who said they would take the offer. Bars show how many runs included the group. Rates are weighted by group size.</InfoHint></div>
     <p v-if="!rows.length" class="ovi-empty">No audience groups recorded yet.</p>
     <template v-else>
       <ol class="ovi-bars" :aria-label="`${rows.length} audience groups, most frequent first`">
@@ -15,13 +15,14 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { UsersRound } from 'lucide-vue-next'
 import { barWidths, pct } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
 import InfoHint from '../InfoHint.vue'
 
 const props = defineProps({ segments: { type: Array, default: () => [] } })
+const headingId = `ovi-aud-heading-${useId()}`
 const rows = computed(() => props.segments.filter((s) => s && s.segment).slice(0, 8))
 const widths = computed(() => barWidths(rows.value, 'runs'))
 const number = (v) => new Intl.NumberFormat().format(Number(v) || 0)

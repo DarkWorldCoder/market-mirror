@@ -45,7 +45,8 @@ How to work:
   personas path to pass to market_test. market_test without approval still spends on the persona planner.
 - Show anything inline with open_view (free): a run's results, people (with filters), buyer_responses (with
   filters), activity, social_feed, world_map, landing, brain_response; two runs side by side (compare); and the
-  workspace's dashboard_map, insights panels, projects, skills, connectors, settings_summary and spend. Prefer
+  workspace's experiments overview (every run at once), dashboard_map, insights panels, projects, skills,
+  connectors, settings_summary and spend. Prefer
   open_view over describing a view in words. Compare two runs in numbers with compare_runs.
 - Simulated buyers are simulated: report numbers as directions with their margins, never as measurements.
 - For "what should I do next", "what worked", "what didn't", "ideas", "/advise", "what have we learned" or "what
@@ -379,7 +380,10 @@ class Turn:
                 call["arguments"] = {**call["arguments"], "config": cfg}
                 call["answers"] = {"approve_spend": {"action": "accept", "content": {"decision": decision}}}
             call["resumed"] = True
-            return self.finish_call_and_drive(call, self.handle(call), queued)
+            outcome = self.handle(call)
+            if outcome.get("error"):
+                return self.approved_call_failed(call, outcome)
+            return self.finish_call_and_drive(call, outcome, queued)
         if kind == "outside":
             if answer.get("decision") != "go":
                 return self.finish_call_and_drive(call, self.declined(call["name"], "The user chose Skip."), queued)
@@ -417,6 +421,14 @@ class Turn:
             self.emit("tool_result", {"id": call["id"], "tool": call["name"], "status": "completed", "result": result})
             return self.finish_call_and_drive(call, {"result": result}, queued)
         raise ValueError("Unknown approval.")
+
+    def approved_call_failed(self, call, outcome) -> Dict[str, Any]:
+        """A call the user approved failed: end the turn with a plain error instead of going back to the model, so
+        the browser shows the failure (and Retry) at once rather than waiting on another model reply."""
+        err = str((outcome.get("result") or {}).get("error") or "the tool failed").strip()[:600]
+        what = T.FAILED.get(call["name"]) or f"Couldn't finish {T.LABELS.get(call['name'], call['name']).lower()}"
+        self.add_tool_message(call, outcome)
+        return self.finish("failed", f"{what}: {err}", [])
 
     def finish_call_and_drive(self, call, outcome, queued):
         if "pause" in outcome:
@@ -694,7 +706,15 @@ class Turn:
         except Exception:  # noqa: BLE001
             plan = T.plan_from({}, None, getattr(self.ex, "usd_per_call", 0.005))
         self.t.setdefault("spend_calls", {})[call["id"]] = plan.get("total_calls")     # [routing] for the Used line
-        return {"pause": T.spend_card(name, args, plan, elicitation=elicitation, fit=fit, notes=cls["notes"]), "call": call}
+        card = T.spend_card(name, args, plan, elicitation=elicitation, fit=fit, notes=cls["notes"])
+        if name == "ask_buyers" and args.get("action") == "ask":
+            # one person answers: the card names them instead of the run's whole panel
+            try:
+                found = self.ex.person_of(args.get("simulation_id"), args.get("agent_id"))
+            except Exception:  # noqa: BLE001 - the card still shows the id and the one call
+                found = None
+            card = T.ask_card(card, args, found)
+        return {"pause": card, "call": call}
 
     def execute(self, call, cost) -> Dict[str, Any]:
         name, args = call["name"], call["arguments"]
@@ -766,6 +786,8 @@ class Turn:
         elif name in ("run_results", "run_query", "run_search", "run_graph", "runs_compare"):  # [run-index] chart cards
             from . import run_index_tools as RIT
             artifact = RIT.artifact(name, args, result)
+        elif name == "ask_buyers" and isinstance(result, dict):
+            artifact = self._buyer_artifact(args, result)
         elif name == "results" and isinstance(result, dict):
             run = os.path.basename(os.path.normpath(str(args.get("run") or "")))
             title = next((c.get("title") for c in self.ex.runs() if c.get("name") == run), None)
@@ -791,6 +813,30 @@ class Turn:
             return list(self.ex.advice_chips(run))[:3]
         except Exception:  # noqa: BLE001 - chips are a convenience
             return []
+
+    def _buyer_artifact(self, args: Dict[str, Any], result: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The in-chat card for ask_buyers: one person's answer, or a finished focus group (read in the browser from
+        the run's focus_group.json). The run is the one named in the call, else the run the chat is about."""
+        run = os.path.basename(os.path.normpath(str(args.get("run") or self.req.get("run") or ""))) if (args.get("run") or self.req.get("run")) else ""
+        if args.get("action") == "ask":
+            reply = result.get("reply")
+            if not isinstance(reply, str) or not reply.strip():
+                return None
+            return {"kind": "ask", "run": run, "simulation_id": args.get("simulation_id"),
+                    "agent_id": result.get("agent_id", args.get("agent_id")), "name": result.get("name"),
+                    "segment": result.get("segment"), "question": str(args.get("message") or "")[:2000],
+                    "reply": reply[:6000], "calls": 1, "usd": getattr(self.ex, "usd_per_call", None), "simulated": True}
+        done = result.get("result") if isinstance(result.get("result"), dict) else result
+        path = done.get("focus_group") if isinstance(done, dict) else None
+        if not path and not isinstance(done.get("shift"), dict):
+            return None
+        if isinstance(path, str) and path:
+            run = os.path.basename(os.path.dirname(os.path.normpath(path))) or run
+        return {"kind": "focus_group", "run": run, "simulation_id": args.get("simulation_id"),
+                "shift": done.get("shift") if isinstance(done.get("shift"), dict) else None,
+                "themes": [str(t)[:120] for t in (done.get("themes") or []) if t][:5],
+                "guide": [str(q)[:300] for q in (args.get("guide") or [])][:8],
+                "offer": str(args.get("offer") or "")[:300], "goal": str(args.get("goal") or "")[:200], "simulated": True}
 
     # ---- pause / finish -----------------------------------------------------------------
     def pause(self, card: Dict[str, Any], call: Optional[Dict[str, Any]], queued: List[Dict[str, Any]]) -> Dict[str, Any]:

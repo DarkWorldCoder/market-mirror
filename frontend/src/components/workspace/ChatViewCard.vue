@@ -7,7 +7,7 @@
         <span class="cvc-kicker"><component :is="icon" :size="13" aria-hidden="true" />{{ kicker }}</span>
         <h3 :id="`${uid}-title`">{{ title }}</h3>
       </div>
-      <span class="cvc-badges"><span class="cvc-badge free">Free · no model call</span><span v-if="simulated" class="cvc-badge sim">Simulated</span></span>
+      <span class="cvc-badges"><span class="cvc-badge free">Free · no model call</span></span>
     </header>
 
     <div class="cvc-body">
@@ -42,10 +42,25 @@
         </div>
       </template>
 
+      <template v-else-if="spec.view === 'experiments'">
+        <FxEmptyState v-if="!insights.total_runs && !runs.length" compact :heading-level="4" title="No experiments yet" description="Start a test and every run shows up here with its verdict, people and spend." />
+        <ExperimentsOverview v-else :insights="insights" :runs="runs" />
+      </template>
+
       <template v-else-if="spec.view === 'projects'">
+        <!-- [chat-inline] a project opens here: its context and runs (each run opens in this chat); starting a chat in it is a secondary link -->
         <ul v-if="projects.length" class="cvc-list" aria-label="Projects">
           <li v-for="p in projects" :key="p.id">
-            <RouterLink :to="{ path: '/', query: { project: p.id } }"><FolderOpen :size="16" aria-hidden="true" /><span><b>{{ p.name }}</b><small>{{ p.description || 'Project instructions and related chats' }}</small><small>{{ p.chat_ids?.length || 0 }} chats · {{ p.run_names?.length || 0 }} runs</small></span><ChevronRight :size="15" aria-hidden="true" /></RouterLink>
+            <button type="button" :aria-expanded="openProject === p.id" :aria-controls="`${uid}-project-${p.id}`" @click="openProject = openProject === p.id ? '' : p.id"><FolderOpen :size="16" aria-hidden="true" /><span><b>{{ p.name }}</b><small>{{ p.description || 'Project instructions and related chats' }}</small><small>{{ p.chat_ids?.length || 0 }} chats · {{ p.run_names?.length || 0 }} runs</small></span><ChevronDown :size="15" aria-hidden="true" class="cvc-chevron" :class="{ open: openProject === p.id }" /></button>
+            <div v-if="openProject === p.id" :id="`${uid}-project-${p.id}`" class="cvc-project">
+              <p v-if="p.instructions" class="cvc-project-text">{{ p.instructions.length > 400 ? `${p.instructions.slice(0, 400)}…` : p.instructions }}</p>
+              <div v-if="p.run_names?.length" class="cvc-day" role="group" :aria-label="`Runs in ${p.name}`">
+                <span>Runs:</span>
+                <button v-for="name in p.run_names" :key="name" type="button" @click="emit('open-run', name)">{{ runs.find((r) => r.name === name)?.title || name }}</button>
+              </div>
+              <p v-else class="cvc-project-text cvc-muted">No runs in this project yet.</p>
+              <RouterLink class="cvc-project-start" :to="{ path: '/', query: { project: p.id } }">Start a chat in this project</RouterLink>
+            </div>
           </li>
         </ul>
         <p v-else class="cvc-empty">No projects yet. A project keeps related chats, runs and instructions together.</p>
@@ -119,7 +134,9 @@
 // own session, so a view never shows more than that page would. No model calls.
 import { computed, defineAsyncComponent, ref, useId, watch } from 'vue'
 import { RouterLink } from 'vue-router'
-import { ChevronRight, ExternalLink, FolderOpen, Globe2, LayoutDashboard, Plug, RefreshCw, Settings2, Shapes, Wallet } from 'lucide-vue-next'
+import { ChevronDown, ExternalLink, FolderOpen, Globe2, LayoutDashboard, Library, Plug, RefreshCw, Settings2, Shapes, Wallet } from 'lucide-vue-next'
+import ExperimentsOverview from './chat/ExperimentsOverview.vue'
+import FxEmptyState from '../fx/FxEmptyState.vue'
 import LoadingSkeleton from './LoadingSkeleton.vue'
 import ActivityCalendar from './overview/ActivityCalendar.vue'
 import IntentPanel from './overview/IntentPanel.vue'
@@ -144,12 +161,13 @@ const uid = useId()
 const loading = ref(false), error = ref('')
 const insights = ref(normalizeInsights(null)), projects = ref([]), connectors = ref([]), settings = ref(null)
 const day = ref('')
+const openProject = ref('')
 
 const title = computed(() => (props.spec.view === 'insights' && props.spec.panel ? INSIGHT_PANELS[props.spec.panel] : CHAT_VIEWS[props.spec.view]?.label || 'View'))
-const kicker = computed(() => ({ dashboard_map: 'Dashboard', insights: 'Dashboard', projects: 'Workspace', skills: 'Workspace', connectors: 'Connections', settings_summary: 'Settings', spend: 'Spending' }[props.spec.view] || 'Workspace'))
-const icon = computed(() => ({ dashboard_map: Globe2, insights: LayoutDashboard, projects: FolderOpen, skills: Shapes, connectors: Plug, settings_summary: Settings2, spend: Wallet }[props.spec.view] || LayoutDashboard))
-const simulated = computed(() => !!CHAT_VIEWS[props.spec.view]?.simulated)
+const kicker = computed(() => ({ experiments: 'All experiments', dashboard_map: 'Dashboard', insights: 'Dashboard', projects: 'Workspace', skills: 'Workspace', connectors: 'Connections', settings_summary: 'Settings', spend: 'Spending' }[props.spec.view] || 'Workspace'))
+const icon = computed(() => ({ experiments: Library, dashboard_map: Globe2, insights: LayoutDashboard, projects: FolderOpen, skills: Shapes, connectors: Plug, settings_summary: Settings2, spend: Wallet }[props.spec.view] || LayoutDashboard))
 const fullPage = computed(() => ({
+  experiments: { to: '/workspace/reports', label: 'Open full page' },
   dashboard_map: { to: '/workspace', label: 'Open the dashboard' },
   insights: { to: '/workspace', label: 'Open the dashboard' },
   projects: { to: '/workspace/projects', label: 'All projects' },
@@ -159,7 +177,7 @@ const fullPage = computed(() => ({
 const needs = computed(() => {
   const v = props.spec.view
   return {
-    insights: ['dashboard_map', 'insights', 'spend'].includes(v),
+    insights: ['experiments', 'dashboard_map', 'insights', 'spend'].includes(v),
     projects: v === 'projects',
     connectors: v === 'connectors',
     settings: ['connectors', 'settings_summary', 'spend'].includes(v)
@@ -255,10 +273,21 @@ function connectorDetail(c) {
 .cvc-note { margin: 10px 0 12px; font-size: 11px; line-height: 1.6; color: var(--muted); }
 .cvc-sub { margin: 4px 0 8px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .cvc-list, .cvc-rows, .cvc-skills { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 6px; }
-.cvc-list a { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; color: var(--text); text-decoration: none; }
+.cvc-list button { width: 100%; background: var(--panel); font: inherit; text-align: left; cursor: pointer; }
+.cvc-list button:hover { background: var(--panel-2); }
+.cvc-list button:focus-visible, .cvc-project-start:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cvc-list a, .cvc-list button { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 11px 13px; border: 1px solid var(--line); border-radius: 12px; color: var(--text); text-decoration: none; }
 .cvc-list a:hover { background: var(--panel-2); }
-.cvc-list a > svg:first-child { color: var(--accent); flex-shrink: 0; }
-.cvc-list a > svg:last-child { margin-left: auto; color: var(--muted); flex-shrink: 0; }
+.cvc-list a > svg:first-child, .cvc-list button > svg:first-child { color: var(--accent); flex-shrink: 0; }
+.cvc-list a > svg:last-child, .cvc-list button > svg:last-child { margin-left: auto; color: var(--muted); flex-shrink: 0; }
+.cvc-chevron { transition: transform .15s; }
+.cvc-chevron.open { transform: rotate(180deg); }
+.cvc-project { padding: 10px 13px 4px; }
+.cvc-project-text { margin: 0 0 10px; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cvc-muted { color: var(--muted); }
+.cvc-project-start { display: inline-flex; min-height: 32px; align-items: center; font-size: 12px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+.cvc-project-start:hover { color: var(--text); }
+@media (prefers-reduced-motion: reduce) { .cvc-chevron { transition: none; } }
 .cvc-list span { min-width: 0; display: grid; gap: 2px; }
 .cvc-list b { font-size: 13px; font-weight: 550; overflow-wrap: anywhere; }
 .cvc-list small { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
