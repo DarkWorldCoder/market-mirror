@@ -160,7 +160,7 @@
                   screen === 'brief'
                     ? 'Tell us what is true.'
                     : screen === 'variants'
-                      ? 'Put two ideas side by side.'
+                      ? 'Put your ideas side by side.'
                       : results
                         ? 'A direction to investigate.'
                         : 'Review before model calls.'
@@ -223,7 +223,7 @@
               <div class="variants-grid">
                 <div v-for="(variant, index) in inputs.variants" :key="variant.id" class="variant-editor">
                   <div class="lean-field" :class="{ invalid: shown('ideas', `label${index}`) }">
-                    <label :for="fid(`label${index}`)"><span class="version-tag">{{ 'AB'[index] }}</span> Version name<span class="required-mark" aria-hidden="true">*</span></label>
+                    <label :for="fid(`label${index}`)"><span class="version-tag">{{ 'ABCD'[index] }}</span> Version name<span class="required-mark" aria-hidden="true">*</span></label>
                     <input :id="fid(`label${index}`)" v-model="variant.label" type="text" required :maxlength="LIMITS.label"
                       :aria-invalid="!!shown('ideas', `label${index}`)" @blur="touch(`label${index}`)" />
                     <p v-if="shown('ideas', `label${index}`)" class="field-error">{{ shown('ideas', `label${index}`) }}</p>
@@ -402,7 +402,7 @@
                   class="variant-editor"
                 >
                   <label
-                    ><span class="version-tag">{{ 'AB'[index] }}</span> Version
+                    ><span class="version-tag">{{ 'ABCD'[index] }}</span> Version
                     name<input
                       v-model="variant.label"
                       required
@@ -552,7 +552,7 @@
                 <p>
                   {{
                     prepared
-                      ? 'Review the fictional people below. Both versions use the same people, with no memory carried between versions.'
+                      ? 'Review the fictional people below. Every version uses the same people, with no memory carried between versions.'
                       : 'Preparing profiles uses model calls too. Review the estimate before generating anyone.'
                   }}
                 </p>
@@ -853,7 +853,7 @@ const emit = defineEmits(['workflow', 'settings'])
 const route = useRoute(),
   router = useRouter()
 const demo = 'https://darkworldcoder.github.io/market-mirror/demo/'
-const steps = ['Product', 'Two ideas', 'Review and compare']
+const steps = ['Product', 'Ideas', 'Review and compare']
 const platforms = ['instagram', 'facebook', 'tiktok', 'linkedin', 'x', 'reddit']
 const symbols = {
   ads: 'A/B',
@@ -1032,7 +1032,7 @@ const progressCounts = computed(() =>
   prepared.value
     ? {
         done: Object.keys(record.value?.exposures || {}).length,
-        total: (record.value?.people.length || 0) * 2,
+        total: (record.value?.people.length || 0) * (inputs.value.variants?.length || 2),
         unit: 'exposures saved'
       }
     : {

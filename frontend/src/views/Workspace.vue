@@ -182,6 +182,7 @@ import { cloudAccount } from '../workspace/cloud.js'
 import { account as accountRef, canEdit, role, signedIn, teamMode } from '../workspace/account.js'
 import TeamPanel from '../components/workspace/TeamPanel.vue'
 import OnboardingDialog from '../components/workspace/OnboardingDialog.vue'
+import { clearChatDrafts } from '../workspace/experimentForm.js' // [chat-forms]
 import WorkspaceSettings from '../components/workspace/WorkspaceSettings.vue'
 const GuidedSetup = defineAsyncComponent(() => import('./Home.vue'))
 import '../assets/workspace.css'
@@ -446,6 +447,7 @@ async function deleteChat(chat) {
     return
   }
   chats.value = chats.value.filter(item => item.id !== chat.id)
+  clearChatDrafts(chat.id) // [chat-forms] its unsent form drafts go with it
   try { localStorage.setItem('mm-conversations-v1', JSON.stringify(chats.value)) } catch { /* the server copy is gone */ }
   window.dispatchEvent(new Event('mm-chats-updated'))
   if (route.query.chat === chat.id) router.push('/')

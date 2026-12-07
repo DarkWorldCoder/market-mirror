@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { RECIPES, callLimitFor, clearDraft, draftKey, emptyForm, filterRecipes, firstOpenStep, fromWorkflowInputs, groupRecipes, loadDraft, saveDraft, spendTooLow, stepErrors, stepSummary, toWorkflowInputs } from '../experimentForm.js'
+import { RECIPES, callLimitFor, clearChatDrafts, clearDraft, draftKey, pruneOldDrafts, saveWorkflow, emptyForm, filterRecipes, firstOpenStep, fromWorkflowInputs, groupRecipes, loadDraft, saveDraft, spendTooLow, stepErrors, stepSummary, toWorkflowInputs } from '../experimentForm.js'
 import { blankIdea } from '../formFill.js'
 
 const ready = () => ({
@@ -77,4 +77,54 @@ test('drafts survive in storage and a broken storage is ignored', () => {
   assert.equal(loadDraft(key, broken), null)
   assert.equal(saveDraft(key, { form: ready() }, broken), false)
   clearDraft(key, broken)
+})
+
+const memoryStorage = () => {
+  const store = new Map()
+  return { store, get length() { return store.size }, key: (i) => [...store.keys()][i] ?? null,
+    getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) }
+}
+
+test('the spend limit travels with the comparison so the server can hold it for both approvals', () => {
+  const inputs = toWorkflowInputs({ ...ready(), spend_limit: 5 })
+  assert.equal(inputs.max_spend_usd, 5)
+  assert.equal(toWorkflowInputs({ ...ready(), spend_limit: '' }).max_spend_usd, null)
+  assert.equal(fromWorkflowInputs(inputs).spend_limit, 5)
+  // the server's own cap wins over the page's arithmetic
+  const quote = { suggested_call_limit: 3, calls_used: 0, estimated_calls: 4, usd_per_call: 0.005, spend_cap_calls: 2 }
+  assert.equal(callLimitFor(quote, 5), 2)
+  assert.ok(spendTooLow(quote, 5))
+  assert.ok(spendTooLow({ ...quote, spend_cap_calls: 0, spend_limit_reached: true }, 5))
+  assert.ok(!spendTooLow({ ...quote, spend_cap_calls: 10 }, 5))
+})
+
+test('a deleted chat takes its drafts along; month-old drafts are dropped', () => {
+  const storage = memoryStorage()
+  saveDraft(draftKey('chatA', 'm1'), { form: ready() }, storage)
+  saveDraft(draftKey('chatA', 'm2'), { form: ready() }, storage)
+  saveDraft(draftKey('chatB', 'm1'), { form: ready() }, storage)
+  storage.setItem('mm-theme', 'dark')
+  assert.equal(clearChatDrafts('chatA', storage), 2)
+  assert.deepEqual([...storage.store.keys()].sort(), [draftKey('chatB', 'm1'), 'mm-theme'])
+  const old = JSON.parse(storage.getItem(draftKey('chatB', 'm1')))
+  assert.equal(pruneOldDrafts(30, storage, old.saved + 29 * 864e5), 0)
+  assert.equal(pruneOldDrafts(30, storage, old.saved + 31 * 864e5), 1)
+  assert.deepEqual([...storage.store.keys()], ['mm-theme'])
+})
+
+test('saving before the review: only a missing draft is created again', async () => {
+  const calls = []
+  const fails = (status) => async (path, options) => {
+    calls.push(`${options.method} ${path}`)
+    if (options.method === 'PUT') throw Object.assign(new Error('nope'), { status })
+    return { id: 'wf_new' }
+  }
+  assert.deepEqual(await saveWorkflow(fails(404), 'wf_old', {}), { record: { id: 'wf_new' } })
+  assert.deepEqual(calls, ['PUT /api/workflows/wf_old', 'POST /api/workflows'])
+  calls.length = 0
+  assert.deepEqual(await saveWorkflow(fails(409), 'wf_old', {}), { alreadyRan: true })
+  await assert.rejects(saveWorkflow(fails(undefined), 'wf_old', {}), /nope/)        // a network glitch
+  await assert.rejects(saveWorkflow(fails(500), 'wf_old', {}), /nope/)
+  assert.deepEqual(calls, ['PUT /api/workflows/wf_old', 'PUT /api/workflows/wf_old', 'PUT /api/workflows/wf_old'])
+  assert.deepEqual(await saveWorkflow(async () => ({ id: 'wf_1' }), '', {}), { record: { id: 'wf_1' } })
 })

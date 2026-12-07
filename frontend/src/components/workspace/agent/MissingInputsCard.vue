@@ -1,5 +1,5 @@
 <template>
-  <section class="agent-card" :aria-label="card.title || 'A few details'">
+  <section ref="rootEl" class="agent-card" :aria-label="card.title || 'A few details'">
     <header><ClipboardList :size="16" aria-hidden="true" /><b>{{ card.title || 'A few details' }}</b><span v-if="answered" class="agent-answered">{{ answered }}</span></header>
     <p v-if="card.reason" class="agent-approval-message">{{ card.reason }}</p>
     <p class="sr-only" role="status" aria-live="polite">{{ announce }}</p>
@@ -14,14 +14,14 @@
         <small v-if="tried && errors[f.name]">{{ errors[f.name] }}</small>
       </label>
       <div class="agent-actions">
-        <button type="submit" class="primary" :disabled="busy">Send</button>
+        <button ref="sendEl" type="submit" class="primary" :disabled="busy">Send</button>
         <button type="button" :disabled="busy" @click="emit('answer', { pendingId: card.id, answer: { cancel: true }, label: 'Cancelled' })">Cancel</button>
       </div>
     </form>
   </section>
 </template>
 <script setup>
-import { computed, reactive, ref } from 'vue'
+import { computed, nextTick, reactive, ref } from 'vue'
 import { ClipboardList } from 'lucide-vue-next'
 import { formErrors } from '../../../workspace/agentChat.js'
 import { fillFields } from '../../../workspace/formFill.js' // [chat-forms]
@@ -36,8 +36,8 @@ function submit() {
   if (Object.keys(errors.value).length) return
   emit('answer', { pendingId: props.card.id, answer: { values: { ...values } }, label: 'Sent' })
 }
-// [chat-forms] typing in the composer answers this card: fill what can be placed, send once every required field is in
-const filled = ref(new Set()), announce = ref('')
+// [chat-forms] typing in the composer fills this card; the person checks the highlighted guesses and presses Send
+const filled = ref(new Set()), announce = ref(''), rootEl = ref(null), sendEl = ref(null)
 function unmark(name) { if (filled.value.has(name)) { const next = new Set(filled.value); next.delete(name); filled.value = next } }
 function fillFromText(text) {
   const { values: next, changed } = fillFields(props.card.fields, text, values)
@@ -45,12 +45,14 @@ function fillFromText(text) {
   Object.assign(values, next)
   filled.value = new Set(changed)
   const missing = Object.keys(errors.value)
-  announce.value = missing.length ? `Filled ${changed.length} of ${props.card.fields.length}. Still needed: ${props.card.fields.filter((f) => missing.includes(f.name)).map((f) => f.label).join(', ')}.` : 'Filled. Sending.'
-  if (!missing.length) submit()
-  else tried.value = true
+  announce.value = missing.length ? `Filled ${changed.length} of ${props.card.fields.length}. Still needed: ${props.card.fields.filter((f) => missing.includes(f.name)).map((f) => f.label).join(', ')}.` : 'Filled. Check the highlighted answers, then press Send.'
+  if (missing.length) tried.value = true
+  else nextTick(() => sendEl.value?.focus())
   return true
 }
-useChatForm({ id: `card-${props.card.id}`, label: 'details', fill: fillFromText }, () => !props.answered && !props.busy)
+// an open card is the turn that is waiting, so it is the newest thing in the chat
+useChatForm({ id: `card-${props.card.id}`, label: 'details', fill: fillFromText },
+  { enabled: () => !props.answered && !props.busy, latest: () => true, root: rootEl })
 </script>
 <style scoped src="./agent-cards.css"></style>
 <style scoped>

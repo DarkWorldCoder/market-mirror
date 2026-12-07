@@ -153,6 +153,8 @@ export function toWorkflowInputs(form) {
     country: form.country.trim(), language: form.language.trim() || 'English', platform: form.platform, people: Number(form.people),
     seed: 7, seeds: 1, ad_budget: form.ad_budget === '' || form.ad_budget == null ? null : Number(form.ad_budget),
     currency: form.currency || 'USD', claim_evidence: String(form.claim_evidence || '').trim(),
+    // the server holds this limit for both approvals (preparing people and comparing the ideas)
+    max_spend_usd: form.spend_limit === '' || form.spend_limit == null ? null : Number(form.spend_limit),
     variants: form.variants.map((v, i) => ({ id: `v${i + 1}`, label: v.label.trim(), text: v.text.trim() }))
   }
 }
@@ -162,22 +164,39 @@ export function fromWorkflowInputs(inputs = {}) {
   for (const key of ['name', 'source_url', 'product', 'facts', 'audience', 'country', 'language', 'platform', 'people', 'ad_budget', 'currency', 'claim_evidence']) {
     if (inputs[key] !== undefined && inputs[key] !== null) f[key] = inputs[key]
   }
+  if (inputs.max_spend_usd != null) f.spend_limit = inputs.max_spend_usd
   if (Array.isArray(inputs.variants) && inputs.variants.length) f.variants = inputs.variants.map((v, i) => ({ ...blankIdea(i), ...v, id: `v${i + 1}` }))
   f.auto = { language: false, currency: false }
   return f
 }
 
-// The model-call limit a spend limit allows, at the rough per-call price the backend reports.
+// The model-call limit to approve. The server already lowers its suggestion to what the spend limit leaves
+// (spend_cap_calls) and clamps whatever is sent, so this only mirrors it for an older backend.
 export function callLimitFor(quote, spendLimit) {
   if (!quote) return null
   const suggested = quote.suggested_call_limit
-  if (spendLimit === '' || spendLimit == null || !quote.usd_per_call) return suggested
-  const cap = Math.floor(Number(spendLimit) / quote.usd_per_call)
+  const cap = quote.spend_cap_calls ?? (spendLimit === '' || spendLimit == null || !quote.usd_per_call ? null : Math.floor(Number(spendLimit) / quote.usd_per_call))
+  if (cap == null) return suggested
   return Math.max(quote.calls_used + 1, Math.min(1000, suggested, cap))
 }
 export function spendTooLow(quote, spendLimit) {
-  if (!quote || spendLimit === '' || spendLimit == null || !quote.usd_per_call) return false
-  return Math.floor(Number(spendLimit) / quote.usd_per_call) < quote.estimated_calls
+  if (!quote) return false
+  if (quote.spend_limit_reached) return true
+  const cap = quote.spend_cap_calls ?? (spendLimit === '' || spendLimit == null || !quote.usd_per_call ? null : Math.floor(Number(spendLimit) / quote.usd_per_call))
+  return cap != null && cap < quote.estimated_calls
+}
+
+// Save the comparison before showing its cost. Only a draft that no longer exists (404) is saved again as a new one;
+// a comparison that already started (409) is reported, and any other failure is thrown, so a glitch never leaves a
+// second, separately approved draft behind. Returns { record } or { alreadyRan: true }.
+export async function saveWorkflow(call, id, inputs) {
+  if (id) {
+    try { return { record: await call(`/api/workflows/${id}`, { method: 'PUT', body: { inputs } }) } } catch (e) {
+      if (e?.status === 409) return { alreadyRan: true }
+      if (e?.status !== 404) throw e
+    }
+  }
+  return { record: await call('/api/workflows', { method: 'POST', body: { inputs } }) }
 }
 
 // ---- drafts, one per chat message, in this browser only ------------------------------------------------------
@@ -196,4 +215,23 @@ export function saveDraft(key, value, storage = globalThis.localStorage) {
 }
 export function clearDraft(key, storage = globalThis.localStorage) {
   try { storage?.removeItem(key) } catch { /* nothing saved */ }
+}
+function draftKeys(storage) {
+  try { return Array.from({ length: storage?.length || 0 }, (_, i) => storage.key(i)).filter((k) => k?.startsWith(PREFIX)) } catch { return [] }
+}
+// A deleted chat takes its form drafts with it.
+export function clearChatDrafts(chatId, storage = globalThis.localStorage) {
+  if (!chatId) return 0
+  const keys = draftKeys(storage).filter((k) => k.startsWith(`${PREFIX}${chatId}:`))
+  keys.forEach((k) => clearDraft(k, storage))
+  return keys.length
+}
+// Drafts nobody came back to for a month are dropped, so this browser does not keep them for ever.
+export function pruneOldDrafts(days = 30, storage = globalThis.localStorage, now = Date.now()) {
+  let removed = 0
+  for (const k of draftKeys(storage)) {
+    const draft = loadDraft(k, storage)
+    if (!draft || !draft.saved || now - draft.saved > days * 864e5) { clearDraft(k, storage); removed++ }
+  }
+  return removed
 }

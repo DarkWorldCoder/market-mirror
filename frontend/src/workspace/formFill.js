@@ -508,7 +508,12 @@ export function applyFill(form, found, { setRecipe = true } = {}) {
   } else if (found.region) set('region', found.region)
   if (found.language) { set('language', found.language); next.auto.language = false }
   set('platform', found.platform)
-  if (found.people != null) set('people', Math.min(60, Math.max(4, Math.round(found.people))))
+  const notes = []
+  if (found.people != null) {
+    const n = Math.round(found.people), kept = Math.min(60, Math.max(4, n))
+    if (kept !== n) notes.push(n > 60 ? `${n} people is more than one comparison takes, so it is set to 60` : `${n} people is too few, so it is set to 4`)
+    set('people', kept)
+  }
   if (found.spendLimit != null) set('spend_limit', found.spendLimit)
   if (found.adBudget) { set('ad_budget', found.adBudget.amount); set('currency', found.adBudget.currency); next.auto.currency = false }
   let dropped = 0
@@ -529,7 +534,7 @@ export function applyFill(form, found, { setRecipe = true } = {}) {
     if (JSON.stringify(list) !== JSON.stringify(next.variants)) { next.variants = list; changed.add('variants') }
     if (!next.recipe && setRecipe) set('recipe', 'ads')
   }
-  return { form: next, changed: [...changed], dropped }
+  return { form: next, changed: [...changed], dropped, notes }
 }
 
 export const FIELD_LABELS = {

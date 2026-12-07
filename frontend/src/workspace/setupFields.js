@@ -61,11 +61,17 @@ export function ideasErrors(inputs = {}) {
   const variants = Array.isArray(inputs.variants) ? inputs.variants : []
   variants.forEach((variant, index) => {
     if (blank(variant?.label)) errors[`label${index}`] = 'Give this version a short name.'
-    if (blank(variant?.text)) errors[`text${index}`] = `Add version ${'AB'[index]}.`
+    if (blank(variant?.text)) errors[`text${index}`] = `Add version ${'ABCD'[index]}.`
     else if (tooLong(variant.text, LIMITS.text)) errors[`text${index}`] = `Keep this under ${LIMITS.text} characters.`
   })
-  if (variants.length === 2 && !blank(variants[0]?.text) && variants[0].text.trim() === String(variants[1]?.text ?? '').trim())
-    errors.text1 = 'The two versions are identical. Change one of them.'
+  // any two versions with the same text, whatever their number
+  const seen = new Map()
+  variants.forEach((variant, index) => {
+    const text = String(variant?.text ?? '').trim()
+    if (!text || errors[`text${index}`]) return
+    if (seen.has(text)) errors[`text${index}`] = `This is the same as version ${'ABCD'[seen.get(text)]}. Change one of them.`
+    else seen.set(text, index)
+  })
   if (blank(inputs.audience)) errors.audience = 'Describe who should consider this.'
   if (blank(inputs.country)) errors.country = 'Choose a country or market.'
   if (blank(inputs.language)) errors.language = 'Choose a language.'

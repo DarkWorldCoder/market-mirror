@@ -33,7 +33,15 @@ test('ideas follow the limits the backend enforces', () => {
   assert.equal(ideasErrors({ ...ready(), platform: 'myspace' }).platform, 'Choose a channel.')
   const same = ready()
   same.variants[1].text = ' Ten minutes a day '
-  assert.match(ideasErrors(same).text1, /identical/)
+  assert.match(ideasErrors(same).text1, /same as version A/)
+  // three or four versions: a copy of any earlier one is caught, not only the first two
+  const three = ready()
+  three.variants.push({ label: 'C', text: 'Workouts that fit nap time' })
+  assert.match(ideasErrors(three).text2, /same as version B/)
+  three.variants[2].text = 'Twenty minutes, twice a week'
+  assert.equal(ideasErrors(three).text2, undefined)
+  three.variants.push({ label: 'D', text: '' })
+  assert.equal(ideasErrors(three).text3, 'Add version D.')
   const missing = ideasErrors({ ...ready(), country: '', language: '', audience: '' })
   assert.deepEqual(Object.keys(missing).sort(), ['audience', 'country', 'language'])
 })

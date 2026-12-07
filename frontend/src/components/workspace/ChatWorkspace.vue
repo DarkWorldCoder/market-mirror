@@ -34,7 +34,7 @@
           <div v-if="m.runs?.length" class="direct-run-list"><button v-for="r in m.runs" :key="r.name" @click="openEvidenceInChat(r.name, m.runIntent || 'reports')"><FileChartColumn /><span><b>{{ r.title || r.name }}</b><small>{{ r.people == null ? 'Saved experiment' : `${r.people} simulated participants` }}{{ r.decision ? ` · ${r.decision}` : '' }}</small></span><ChevronRight /></button></div>
           <RunAudienceCard v-if="m.audience_run" :name="m.audience_run" :theme="theme" />
           <!-- [chat-forms] step form; typing in the composer fills it -->
-          <div v-if="m.experiment_setup" class="direct-experiment"><ChatExperimentForm :chat-id="conversationId" :message-id="m.id" :workflow="m.experiment_setup.workflow || ''" :theme="theme" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" @settings="settingsOpen = true" @explore="exploreSkills" /></div>
+          <div v-if="m.experiment_setup" class="direct-experiment"><ChatExperimentForm :chat-id="conversationId" :message-id="m.id" :latest="m.id === lastMessageId" :workflow="m.experiment_setup.workflow || ''" :theme="theme" @workflow="(id) => { m.experiment_setup.workflow = id; persist() }" @settings="settingsOpen = true" @explore="exploreSkills" /></div>
           <BrowserObservation
             v-for="observation in m.browser_observations || []"
             :key="observation.session_id"
@@ -507,7 +507,7 @@ async function startExperiment() {
   scrollBottom()
 }
 // [chat-forms] while a form in the chat is open, the composer fills it; "Explore all skills" opens in the chat
-const chatForms = createChatForms()
+const chatForms = createChatForms({ model: selectedModel })
 provide(CHAT_FORMS, chatForms)
 const chatNav = inject('chatNav', null)
 function exploreSkills() {
@@ -726,6 +726,7 @@ async function send(text, options = {}) {
  }
  // [chat-forms] typing fills the open form instead of starting an answer
  if (!options.retryId && !options.chip && !options.previewUrl && !options.inspectUrl && !options.evidenceRun && answerMode.value !== 'note' && !text.startsWith('/') && chatForms.take(text)) return
+ chatForms.releaseAll() // [chat-forms] a message for the chat: forms the person was working in let go of the composer
  if (text.startsWith('/')) {
   const slash = splitSlash(text)
   const named = (command) => featureCatalog.find(item => item.command === command || item.aliases?.some(alias => `/${alias}` === command))

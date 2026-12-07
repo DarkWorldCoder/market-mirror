@@ -39,7 +39,8 @@ export async function ensureSession(force = false) {
 
 export async function api(path, options = {}) {
   await ensureSession()
-  if (options.body && typeof options.body !== 'string') {
+  // a FormData upload goes as is, so the browser sets its multipart boundary [chat-forms]
+  if (options.body && typeof options.body !== 'string' && !(typeof FormData !== 'undefined' && options.body instanceof FormData)) {
     options = { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers || {}) }, body: JSON.stringify(options.body) }
   }
   const send = () => fetch(path, { credentials: 'same-origin', ...options, headers: { ...(options.headers || {}), ...authHeaders() } })
@@ -54,7 +55,8 @@ export async function api(path, options = {}) {
   const type = response.headers.get('Content-Type') || ''
   const data = type.includes('json') ? await response.json() : await response.text()
   if (!response.ok || (data && data.success === false)) {
-    throw new Error((data && data.error) || `Request failed (${response.status})`)
+    // the status lets a caller tell a missing draft (404) from a conflict (409) [chat-forms]
+    throw Object.assign(new Error((data && data.error) || `Request failed (${response.status})`), { status: response.status })
   }
   return data && data.success !== undefined ? data.data : data
 }
