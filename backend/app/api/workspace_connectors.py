@@ -17,7 +17,7 @@ _LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
 
 @workspace_connectors_bp.before_request
 def protect():
-    if request.path.startswith(oauth.CALLBACK_PATH + "/"):
+    if request.method == "GET" and oauth.CALLBACK_RE.fullmatch(request.path):
         # The provider's redirect is a top-level navigation and cannot carry the setup token. It is accepted only on
         # this computer, and only with a live single-use state plus the HttpOnly cookie set when sign-in started.
         if not _loopback():
@@ -96,12 +96,29 @@ def oauth_start(connector_id):
     if not redirect_uri:
         raise oauth.OAuthError("Open MarketMirror on localhost or over https to sign in.", "redirect_unavailable")
     row = service._get(connector_id)
-    started = oauth.start(connector_id, dict(row), redirect_uri)
+    try:
+        started = oauth.start(connector_id, dict(row), redirect_uri)
+    except oauth.OAuthError as exc:
+        if exc.code not in ("issuer_trust_required", "client_issuer_changed"):
+            raise
+        # A pasted client ID needs the person to trust this sign-in service first: say which one, send nothing.
+        return jsonify(success=True, data={"trust_required": {"issuer": exc.issuer, "issuer_host": oauth.issuer_host(exc.issuer),
+                                                              "provider": oauth.provider_name(exc.issuer), "reason": exc.code, "message": str(exc)}})
     response = jsonify(success=True, data={"authorization_url": started["authorization_url"], "provider": started["provider"],
                                            "issuer_host": started["issuer_host"], "redirect_uri": started["redirect_uri"]})
     response.set_cookie(oauth.cookie_name(started["state"]), started["binding"], max_age=oauth.FLOW_TTL, httponly=True, samesite="Lax",
                         secure=request.is_secure, path=oauth.CALLBACK_PATH)
     return response
+
+
+@workspace_connectors_bp.post("/api/workspace/connectors/<connector_id>/oauth/trust")
+def oauth_trust(connector_id):
+    """Pin a pasted client ID to the sign-in service the person confirmed (body: {issuer}). The dialog shows the
+    service's host and asks for confirmation before calling this."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or set(body) != {"issuer"} or not isinstance(body["issuer"], str):
+        raise service.ConnectorError("Send the sign-in service to trust as {issuer}")
+    return jsonify(success=True, data=service.trust_issuer(connector_id, body["issuer"]))
 
 
 @workspace_connectors_bp.post("/api/workspace/connectors/<connector_id>/oauth/sign-out")
@@ -138,8 +155,10 @@ def _page(connector_id, ok, text):
     return response
 
 
-@workspace_connectors_bp.get(oauth.CALLBACK_PATH + "/<issuer_key>")
+@workspace_connectors_bp.get(oauth.CALLBACK_PATH + "/<string(length=16):issuer_key>")
 def oauth_callback(issuer_key):
+    if not oauth.KEY_RE.fullmatch(issuer_key):
+        return jsonify(success=False, error="Not found"), 404
     state = request.args.get("state")
     binding = request.cookies.get(oauth.cookie_name(state)) if isinstance(state, str) and state else None
     connector_id = None

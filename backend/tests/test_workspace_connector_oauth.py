@@ -230,6 +230,11 @@ def test_pasted_client_id_when_registration_is_not_offered(client, monkeypatch, 
     assert saved.status_code == 200
     assert "app-secret-xyz" not in saved.get_data(as_text=True)
     assert saved.json["data"]["auth"]["client_id"] == "my-meta-app" and saved.json["data"]["auth"]["client_secret_configured"] is True
+    # A pasted client is only used with a sign-in service the person trusted, after seeing its host.
+    asked = start(client, connector["id"]).json["data"]["trust_required"]
+    assert asked["issuer_host"] == "auth.fake.example" and asked["reason"] == "issuer_trust_required"
+    assert not world.token_requests
+    assert client.post(f"/api/workspace/connectors/{connector['id']}/oauth/trust", headers=H, json={"issuer": asked["issuer"]}).status_code == 200
     params, callback = sign_in(client, world, connector["id"])
     assert params["client_id"] == "my-meta-app"
     assert callback.status_code == 200
@@ -322,11 +327,11 @@ def test_without_pkce_support_sign_in_is_refused(client, monkeypatch):
 
 
 def test_callback_only_on_this_computer_and_without_the_api_token(client, world, monkeypatch):
-    remote = client.get(f"{CALLBACK_BASE}/abc?state=x&code=y", environ_base={"REMOTE_ADDR": "10.0.0.9"})
+    remote = client.get(f"{CALLBACK_BASE}/{'0' * 16}?state=x&code=y", environ_base={"REMOTE_ADDR": "10.0.0.9"})
     assert remote.status_code == 403
     monkeypatch.setenv("MM_API_AUTH_TOKEN", "t" * 40)
     assert client.get("/api/workspace/connectors", headers=H).status_code == 401
-    page = client.get(f"{CALLBACK_BASE}/abc?state=unknown&code=y")
+    page = client.get(f"{CALLBACK_BASE}/{'0' * 16}?state=unknown&code=y")
     assert page.status_code == 400 and "expired or was already used" in page.get_data(as_text=True)
     assert client.post("/api/workspace/connectors/mcp_000000000000/oauth/start").status_code == 401
 

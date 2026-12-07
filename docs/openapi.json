@@ -2224,7 +2224,7 @@
         ],
         "responses": {
           "200": {
-            "description": "{authorization_url, provider, issuer_host, redirect_uri}",
+            "description": "{authorization_url, provider, issuer_host, redirect_uri}, or {trust_required:{issuer, issuer_host, provider, reason, message}} when a pasted client ID first needs the sign-in service trusted",
             "content": {
               "application/json": {
                 "schema": {
@@ -2256,6 +2256,66 @@
             }
           }
         ],
+        "security": [
+          {
+            "LocalSetupToken": []
+          }
+        ]
+      }
+    },
+    "/api/workspace/connectors/{connector_id}/oauth/trust": {
+      "post": {
+        "summary": "Pin a pasted client ID to the sign-in service the person confirmed after seeing its host; the only way to change the pin; preset servers accept only their documented issuer",
+        "tags": [
+          "Local guided workflows (X-Setup-Token required)"
+        ],
+        "responses": {
+          "200": {
+            "description": "safe connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          },
+          "403": {
+            "description": "loopback or local setup token required"
+          },
+          "409": {
+            "description": "stale approval, immutable history or incompatible provider"
+          }
+        },
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "issuer": "https://auth.example.com"
+              }
+            }
+          }
+        },
         "security": [
           {
             "LocalSetupToken": []

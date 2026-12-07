@@ -376,7 +376,21 @@ Returns: {id,deleted:true,revoked}
 
 Begin OAuth sign-in (MCP authorization spec): discovery from the 401, dynamic registration or the pasted client ID, PKCE S256, state and the resource parameter; sets a short-lived HttpOnly cookie for the callback.
 
-Returns: {authorization_url, provider, issuer_host, redirect_uri}
+Returns: {authorization_url, provider, issuer_host, redirect_uri}, or {trust_required:{issuer, issuer_host, provider, reason, message}} when a pasted client ID first needs the sign-in service trusted
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/trust`
+
+Pin a pasted client ID to the sign-in service the person confirmed after seeing its host; the only way to change the pin; preset servers accept only their documented issuer.
+
+Request body:
+
+```json
+{
+  "issuer": "https://auth.example.com"
+}
+```
+
+Returns: safe connector
 
 ### `GET /api/workspace/connectors/oauth/callback/{issuer_key}`
 

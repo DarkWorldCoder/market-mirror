@@ -22,6 +22,7 @@ import re
 import secrets
 import threading
 import time
+from pathlib import Path
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 FLOW_TTL = 600                  # seconds a started sign-in stays valid
@@ -31,14 +32,19 @@ _FLOW_LOCK = threading.Lock()
 _MAX_FLOWS = 50
 COOKIE_PREFIX = "mm_oauth_"
 CALLBACK_PATH = "/api/workspace/connectors/oauth/callback"
+# The only paths the provider's redirect may use: the callback plus one issuer key (16 lowercase hex characters).
+CALLBACK_RE = re.compile(r"^/api/workspace/connectors/oauth/callback/[0-9a-f]{16}$")
+KEY_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
 class OAuthError(ValueError):
-    """A sign-in problem with a plain message that is safe to show (never a token or a response body)."""
+    """A sign-in problem with a plain message that is safe to show (never a token or a response body). `issuer` is
+    set when the problem is which sign-in service to trust, so the dialog can show its host and ask."""
 
-    def __init__(self, message, code="oauth_error"):
+    def __init__(self, message, code="oauth_error", issuer=None):
         super().__init__(message)
         self.code = code
+        self.issuer = issuer
 
 
 def _svc():
@@ -99,6 +105,8 @@ def _https(value, field):
         svc.check_public_host(parts.hostname)
     except svc.ConnectorError as exc:
         raise OAuthError("This server's sign-in page is on a private or local address, so MarketMirror will not use it.", "private_authorization_server") from exc
+    if not ascii_host(parts.hostname):
+        raise OAuthError(f"The sign-in server sent an invalid {field}.", "invalid_host")
     return value
 
 
@@ -114,18 +122,98 @@ KNOWN_ISSUERS = {"facebook.com": "Facebook", "meta.com": "Meta", "google.com": "
                  "notion.so": "Notion", "linear.app": "Linear"}
 
 
+# Sign-in services named in each preset server's own protected resource metadata (its `authorization_servers`,
+# read 2026-12-07). A preset server that names any other issuer is refused, and a pasted client ID for it is pinned
+# to this issuer from the start. Keep in step with MCP_PRESETS in frontend/src/workspace/connections.js.
+PINNED_ISSUERS = {
+    "https://mcp.facebook.com/ads": "https://www.facebook.com/ads",     # Meta Ads
+    "https://mcp.hubspot.com": "https://mcp.hubspot.com",               # HubSpot
+    "https://mcp.klaviyo.com/mcp": "https://mcp.klaviyo.com",           # Klaviyo
+    "https://mcp.posthog.com/mcp": "https://oauth.posthog.com",         # PostHog
+    "https://mcp.stripe.com": "https://access.stripe.com/mcp",          # Stripe
+    "https://mcp.notion.com/mcp": "https://mcp.notion.com",             # Notion
+    "https://mcp.linear.app/mcp": "https://mcp.linear.app",             # Linear
+}
+
+
+def same_issuer(a, b):
+    return isinstance(a, str) and isinstance(b, str) and a.rstrip("/") == b.rstrip("/")
+
+
+def pinned_issuer(server_url):
+    try:
+        return PINNED_ISSUERS.get(canonical_resource(server_url))
+    except ValueError:
+        return None
+
+
+def ascii_host(host):
+    """A hostname as shown to people: lowercase ASCII, with any non-ASCII label in punycode (xn--), so a look-alike
+    such as gооgle.com with Cyrillic letters shows as xn--ggle-55da.com. Empty when it has no valid ASCII form."""
+    host = (host or "").strip().lower().rstrip(".")
+    if not host:
+        return ""
+    try:
+        value = host.encode("idna").decode("ascii")
+    except (UnicodeError, ValueError):
+        return ""
+    return value if re.fullmatch(r"[a-z0-9.-]{1,253}", value) else ""
+
+
 def issuer_host(issuer):
-    return (urlsplit(issuer or "").hostname or "").lower()
+    return ascii_host(urlsplit(issuer or "").hostname or "")
+
+
+_PSL = None
+
+
+def _suffix_rules():
+    """The bundled Public Suffix List (public_suffix_list.dat next to this file; never fetched at runtime)."""
+    global _PSL
+    if _PSL is None:
+        rules, wildcards, exceptions = set(), set(), set()
+        path = Path(__file__).resolve().parent / "public_suffix_list.dat"
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("//"):
+                continue
+            target = exceptions if line.startswith("!") else wildcards if line.startswith("*.") else rules
+            rule = line[1:] if line.startswith("!") else line[2:] if line.startswith("*.") else line
+            rule = ascii_host(rule)
+            if rule:
+                target.add(rule)
+        _PSL = (rules, wildcards, exceptions)
+    return _PSL
+
+
+def registrable_domain(host):
+    """The public suffix plus one label (evil.co.uk, not co.uk), per the Public Suffix List algorithm."""
+    host = ascii_host(host)
+    labels = host.split(".") if host else []
+    if len(labels) < 2:
+        return host
+    rules, wildcards, exceptions = _suffix_rules()
+    suffix_len = 1                                   # the implicit "*" rule
+    for i in range(len(labels)):
+        candidate = ".".join(labels[i:])
+        if candidate in exceptions:
+            suffix_len = len(labels) - i - 1
+            break
+        if candidate in rules or (i + 1 < len(labels) and ".".join(labels[i + 1:]) in wildcards):
+            suffix_len = len(labels) - i
+            break
+    if suffix_len >= len(labels):
+        return host                                  # the host is itself a public suffix
+    return ".".join(labels[-(suffix_len + 1):])
 
 
 def provider_name(issuer):
-    """The button's name for a verified issuer: a fixed name for known domains, else the issuer's own domain."""
+    """The button's name for a verified issuer: a fixed name for known domains, else the issuer's registrable domain."""
     host = issuer_host(issuer)
     for domain, name in KNOWN_ISSUERS.items():
         if host == domain or host.endswith("." + domain):
             return name
-    labels = host.split(".")
-    return ".".join(labels[-2:]) if len(labels) >= 2 else (host or "the provider")
+    return registrable_domain(host) or host or "the provider"
 
 
 def issuer_key(issuer):
@@ -163,6 +251,10 @@ def discover(server_url, challenge=None):
     if not isinstance(servers, list) or not servers or not all(isinstance(s, str) for s in servers):
         raise OAuthError("The server does not name a sign-in service.", "no_authorization_server")
     issuer = _https(servers[0], "sign-in service address")
+    pinned = pinned_issuer(server_url)
+    if pinned and not same_issuer(issuer, pinned):
+        raise OAuthError(f"This server sends sign-in to {issuer_host(issuer)}, not to {issuer_host(pinned)} as its maker documents, "
+                         "so MarketMirror stopped.", "issuer_not_pinned", issuer)
     metadata = authorization_server_metadata(issuer)
     scope = challenge.get("scope")
     if not scope and isinstance(prm.get("scopes_supported"), list):
@@ -286,10 +378,15 @@ def start(connector_id, row, redirect_base):
     if oauth.get("client_source") == "manual" and oauth.get("client_id"):
         # A pasted client (and its secret) belongs to the sign-in service it was first used with. If the MCP server
         # later names another one, the secret would go to that service's token endpoint, so stop instead.
-        if oauth.get("client_issuer") and oauth["client_issuer"] != info["issuer"]:
-            raise OAuthError("This server now sends sign-in to a different service than the one your client ID was used with. "
-                             "Check the server, or paste the client ID again to trust the new service.", "client_issuer_changed")
-        client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source", "client_issuer")}
+        trusted = oauth.get("client_issuer") or pinned_issuer(row["url"])
+        if not trusted:
+            raise OAuthError(f"Sign-in for this server goes to {info['issuer_host']}. Trust this sign-in service before your "
+                             "client ID and secret are sent to it.", "issuer_trust_required", info["issuer"])
+        if not same_issuer(trusted, info["issuer"]):
+            raise OAuthError(f"This server now sends sign-in to {info['issuer_host']}, not to {issuer_host(trusted)} that your "
+                             "client ID was trusted with.", "client_issuer_changed", info["issuer"])
+        client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source")}
+        client["client_issuer"] = info["issuer"]
     elif (oauth.get("client_source") == "dynamic" and oauth.get("client_id") and oauth.get("client_issuer") == info["issuer"]
           and oauth.get("client_redirect_uri") == redirect_uri):
         client = {key: oauth.get(key) for key in ("client_id", "client_secret", "client_auth", "client_source", "client_issuer", "client_redirect_uri")}
@@ -354,8 +451,8 @@ def finish(state, code=None, error=None, binding=None, issuer=None, callback_key
     form = {"grant_type": "authorization_code", "code": code, "redirect_uri": flow["redirect_uri"],
             "code_verifier": flow["verifier"], "resource": info["resource"]}
     tokens = _token_request(info["token_endpoint"], form, {**client, "token_auth_methods": info.get("token_auth_methods")})
-    if client.get("client_source") == "manual" and not client.get("client_issuer"):
-        client["client_issuer"] = info["issuer"]      # bound from the first successful sign-in on
+    if client.get("client_source") == "manual" and not same_issuer(client.get("client_issuer"), info["issuer"]):
+        raise OAuthError("The sign-in answer came from a different service than expected. Start sign-in again.", "issuer_mismatch")
     values = {**tokens, **client, **{k: info[k] for k in _INFO_KEYS}}
     try:
         _svc().store_tokens(flow["connector_id"], flow["url"], values)
@@ -456,6 +553,16 @@ def revoke(oauth):
         except Exception:  # noqa: BLE001 - a failed revocation still deletes the tokens; the message never carries one
             ok = False
     return ok
+
+
+def check_trust(server_url, issuer):
+    """The issuer a person chose to trust for a pasted client ID: a valid https sign-in address, and the documented
+    one for a preset server."""
+    issuer = _https(issuer, "sign-in service address")
+    pinned = pinned_issuer(server_url)
+    if pinned and not same_issuer(issuer, pinned):
+        raise OAuthError(f"This server's maker documents {issuer_host(pinned)} as its sign-in service.", "issuer_not_pinned", issuer)
+    return issuer
 
 
 def flow_count():

@@ -248,6 +248,7 @@ def _clean_headers(value, old=None, reuse=False):
 def save(data, connector_id=None):
     if not isinstance(data, dict) or set(data) - _FIELDS:
         raise ConnectorError("Use name, url, token, headers, auth_type, enabled, allowed_tools or protocol_version")
+    dropped = None
     with _LOCK:
         rows = _read()
         old = _get(connector_id) if connector_id else None
@@ -288,9 +289,12 @@ def save(data, connector_id=None):
                 value = _text(value, "Client ID", 512)
                 if value:
                     if row["oauth"].get("client_id") != value or row["oauth"].get("client_source") != "manual":
+                        # A different client: drop the old one's secret and settings. The trusted sign-in service
+                        # stays; only trust_issuer (an explicit, confirmed action) changes it.
+                        pin = row["oauth"].get("client_issuer") if row["oauth"].get("client_source") == "manual" else None
                         row["oauth"] = {k: v for k, v in row["oauth"].items() if not k.startswith("client_")}
-                    # Pasting the client ID (again) is the user's say-so for the sign-in service it is used with next.
-                    row["oauth"].pop("client_issuer", None)
+                        if pin:
+                            row["oauth"]["client_issuer"] = pin
                     row["oauth"].update(client_id=value, client_source="manual")
             elif key == "oauth_client_secret":
                 value = _text(value, "Client secret", 2048)
@@ -330,6 +334,8 @@ def save(data, connector_id=None):
             raise ConnectorError("An Authorization header cannot be combined with sign-in")
         if moved or (old and old.get("auth_type") == "oauth" and row.get("auth_type") != "oauth"):
             # Signed-in tokens belong to the old address (their audience); never send them anywhere else.
+            if row["oauth"].get("access_token") or row["oauth"].get("refresh_token"):
+                dropped = dict(row["oauth"])
             row["oauth"] = {**{k: v for k, v in row["oauth"].items() if k.startswith("client_") and row["oauth"].get("client_source") == "manual"},
                             "token_gen": int(row["oauth"].get("token_gen") or 0) + 1}
         if old and (any(row.get(key) != old.get(key) for key in ("url", "token", "protocol_version", "headers", "auth_type"))
@@ -342,15 +348,20 @@ def save(data, connector_id=None):
         else:
             rows.append(row)
         _write(rows)
-        return _public(row)
+        public = _public(row)
+    if dropped:
+        _revoke_quietly({"oauth": dropped})
+    return public
 
 
 def remove(connector_id):
+    # Delete under the refresh lock (no refresh can be in flight), revoke after releasing it so a slow provider
+    # never blocks this connector's other requests.
     with _refresh_lock(connector_id):
         with _LOCK:
             row = dict(_get(connector_id))
             _write([item for item in _read() if item["id"] != connector_id])
-        revoked = _revoke_quietly(row)
+    revoked = _revoke_quietly(row)
     return {"id": connector_id, "deleted": True, "revoked": revoked}
 
 
@@ -366,8 +377,8 @@ def _revoke_quietly(row):
 
 def sign_out(connector_id):
     """Delete this connector's OAuth tokens, then revoke them where possible. The connector and its client ID stay.
-    Runs under the connector's refresh lock, and bumps the token generation, so a refresh in flight cannot write
-    fresh tokens back afterwards."""
+    Clears them under the connector's refresh lock and bumps the token generation, so a refresh cannot write fresh
+    tokens back afterwards; revocation runs after the lock is released."""
     with _refresh_lock(connector_id):
         with _LOCK:
             current = _get(connector_id)
@@ -378,8 +389,33 @@ def sign_out(connector_id):
             current.update(status="auth_required" if current.get("auth_type") == "oauth" else "not_tested", tools=[], allowed_tools=[], error=None)
             _write([current if item["id"] == connector_id else item for item in _read()])
             public = _public(current)
-        revoked = _revoke_quietly({"oauth": old})
+    # The generation moved on under the lock, so a later refresh finds no tokens; revoking can now take its time.
+    revoked = _revoke_quietly({"oauth": old})
     return {**public, "revoked": revoked}
+
+
+def trust_issuer(connector_id, issuer):
+    """Pin a pasted client ID to the sign-in service a person confirmed in the dialog (the host is shown to them).
+    The only way to change the pin; a preset server only accepts its documented issuer."""
+    dropped = None
+    with _LOCK:
+        current = _get(connector_id)
+        oauth = dict(current.get("oauth") or {})
+        if oauth.get("client_source") != "manual" or not oauth.get("client_id"):
+            raise ConnectorError("Only a pasted client ID is pinned to a sign-in service")
+        issuer = _oauth().check_trust(current["url"], issuer)
+        if oauth.get("issuer") and not _oauth().same_issuer(oauth["issuer"], issuer) and (oauth.get("access_token") or oauth.get("refresh_token")):
+            dropped = dict(oauth)
+            for key in _TOKEN_KEYS:
+                oauth.pop(key, None)
+            oauth["token_gen"] = int(oauth.get("token_gen") or 0) + 1
+        oauth["client_issuer"] = issuer
+        current["oauth"] = oauth
+        _write([current if item["id"] == connector_id else item for item in _read()])
+        public = _public(current)
+    if dropped:
+        _revoke_quietly({"oauth": dropped})
+    return public
 
 
 # ---------------------------------------------------------------- transport
@@ -536,19 +572,24 @@ _OAUTH_META = ("resource", "issuer", "token_endpoint", "revocation_endpoint", "s
 def update_oauth(connector_id, url, values):
     """Save discovered endpoints and the client for a connector, unless its address changed meanwhile. The auth type
     is not changed here: a working token connector stays one until sign-in really finishes (store_tokens)."""
+    dropped = None
     with _LOCK:
         current = _get(connector_id)
         if current["url"] != url:
             raise ConnectorError("Connector changed during sign-in. Start again.")
         oauth = dict(current.get("oauth") or {})
         if oauth.get("issuer") and values.get("issuer") and oauth["issuer"] != values["issuer"]:
-            # A different sign-in service: tokens from the old one are never sent again.
+            # A different sign-in service: tokens from the old one are never sent again, and are revoked below.
+            if oauth.get("access_token") or oauth.get("refresh_token"):
+                dropped = dict(oauth)
             for key in _TOKEN_KEYS:
                 oauth.pop(key, None)
             oauth["token_gen"] = int(oauth.get("token_gen") or 0) + 1
         oauth.update({key: values[key] for key in _OAUTH_META if key in values and values[key] is not None})
         current["oauth"] = oauth
         _write([current if item["id"] == connector_id else item for item in _read()])
+    if dropped:
+        _revoke_quietly({"oauth": dropped})
 
 
 def store_tokens(connector_id, url, values, expect_gen=None):
@@ -679,14 +720,12 @@ class _Client:
                 saved = store_tokens(self.connector_id, self.row["url"], fresh, expect_gen=int(stored.get("token_gen") or 0))
             except (LookupError, ConnectorError):
                 saved = None
-            if saved is None:
-                # Signed out, removed or changed while renewing: never keep or use these tokens.
-                try:
-                    _oauth().revoke(fresh)
-                except Exception:  # noqa: BLE001 - nothing is stored either way
-                    pass
-                raise ConnectorAuthenticationError("Signed out while the sign-in was being renewed.", status=401, code="signed_out")
-            self.row = {**self.row, "oauth": saved}
+            if saved is not None:
+                self.row = {**self.row, "oauth": saved}
+                return
+        # Signed out, removed or changed while renewing: never keep or use these tokens. Revoked outside the lock.
+        _revoke_quietly({"oauth": fresh})
+        raise ConnectorAuthenticationError("Signed out while the sign-in was being renewed.", status=401, code="signed_out")
 
     def rpc(self, method, params=None, notification=False):
         self.counter += 1
@@ -806,8 +845,6 @@ def discover(connector_id, redirect_uri=None):
         current = _get(connector_id)
         if any(row.get(key) != current.get(key) for key in ("url", "token", "protocol_version", "headers")):
             raise ConnectorError("Connector changed during discovery. Check it again.")
-        if auth and auth.get("type") == "oauth" and auth.get("usable") and current.get("auth_type") != "oauth":
-            current["auth_type"] = "oauth"
         if auth and auth.get("type") == "oauth" and auth.get("usable"):
             current.setdefault("oauth", {})["provider"] = auth["provider"]
         current.update(changes)

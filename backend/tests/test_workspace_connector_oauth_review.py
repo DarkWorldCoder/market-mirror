@@ -157,23 +157,76 @@ def test_expire_only_clears_the_refresh_token_that_failed(client, world, tmp_pat
 
 # ---------------------------------------------------------------- 3. a pasted client is bound to its issuer
 
-def test_pasted_client_is_bound_to_the_first_issuer_and_refused_elsewhere(client, monkeypatch, tmp_path):
+def trust(client, connector_id, issuer):
+    return client.post(f"/api/workspace/connectors/{connector_id}/oauth/trust", headers=H, json={"issuer": issuer})
+
+
+def test_pasted_client_needs_trust_first_and_is_refused_for_another_issuer(client, monkeypatch, tmp_path):
     world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    # First use: nothing is sent until the person trusts the service the server names (shown by host).
+    first = client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).json["data"]["trust_required"]
+    assert first == {"issuer": AUTH, "issuer_host": "auth.fake.example", "provider": "fake.example", "reason": "issuer_trust_required",
+                     "message": first["message"]}
+    assert "auth.fake.example" in first["message"]
+    assert not world.token_requests and not world.authorize_requests
+    assert trust(client, connector["id"], AUTH).status_code == 200
+    sign_in(client, world, connector["id"])
+    assert stored(tmp_path)["oauth"]["client_issuer"] == AUTH
+    # The MCP server now names another authorization server: refused, and the message names its host.
+    world.authorization_server = EVIL_AUTH
+    world.requests.clear()
+    changed = client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).json["data"]["trust_required"]
+    assert changed["reason"] == "client_issuer_changed" and changed["issuer_host"] == "evil-auth.example"
+    assert "evil-auth.example" in changed["message"] and "auth.fake.example" in changed["message"]
+    assert not [r for r in world.requests if r[0] == "evil-auth.example" and r[2] in ("/token", "/authorize")]
+    assert all("app-secret-123" not in json.dumps(r[3]) + r[4] for r in world.requests), "the secret never left"
+
+
+def test_saving_the_client_id_or_a_new_secret_never_unpins_the_issuer(client, monkeypatch, tmp_path):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    assert trust(client, connector["id"], AUTH).status_code == 200
+    # The edit dialog resends the saved ID with a rotated secret; a different ID is a new client for the same service.
+    for body in ({"oauth_client_id": "my-app", "oauth_client_secret": "rotated-secret-456"}, {"oauth_client_id": "my-app"}, {"oauth_client_id": "other-app"}):
+        assert client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H, json=body).status_code == 200
+        assert stored(tmp_path)["oauth"]["client_issuer"] == AUTH, body
+    # Only the trust action moves the pin, and it needs a valid https sign-in address.
+    assert trust(client, connector["id"], "http://evil-auth.example").status_code == 400
+    assert trust(client, connector["id"], EVIL_AUTH).status_code == 200
+    assert stored(tmp_path)["oauth"]["client_issuer"] == EVIL_AUTH
+
+
+def test_trusting_a_new_issuer_revokes_the_old_issuers_tokens(client, monkeypatch, tmp_path):
+    world = use(monkeypatch, FakeWorld(dcr=False))
+    connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
+    world.preregister("my-app", CALLBACK, secret="app-secret-123")
+    trust(client, connector["id"], AUTH)
+    sign_in(client, world, connector["id"])
+    access, refresh = world.issued[-1]
+    assert trust(client, connector["id"], EVIL_AUTH).status_code == 200
+    assert "access_token" not in stored(tmp_path)["oauth"]
+    assert access not in world.access and refresh not in world.refresh
+
+
+def test_preset_servers_are_pinned_to_their_documented_issuer(client, monkeypatch, tmp_path):
+    assert oauth.pinned_issuer("https://mcp.facebook.com/ads") == "https://www.facebook.com/ads"
+    assert oauth.pinned_issuer("HTTPS://MCP.HubSpot.com/") == "https://mcp.hubspot.com"
+    assert oauth.pinned_issuer(MCP_URL) is None
+    # A preset server naming another sign-in service is refused at discovery, for every kind of client.
+    monkeypatch.setitem(oauth.PINNED_ISSUERS, MCP_URL, AUTH)
+    world = use(monkeypatch, FakeWorld(dcr=False, authorization_server=EVIL_AUTH))
+    detected = client.post("/api/workspace/connectors/test", headers=H, json={"url": MCP_URL}).json["data"]["auth"]
+    assert detected["usable"] is False and "evil-auth.example" in detected["error"] and "auth.fake.example" in detected["error"]
+    assert not [r for r in world.requests if r[0] == "evil-auth.example"]
+    # A pasted client for a preset server is pinned from the start: no trust question, and no other issuer accepted.
+    world.authorization_server = AUTH
     connector = create(client, oauth_client_id="my-app", oauth_client_secret="app-secret-123")
     world.preregister("my-app", CALLBACK, secret="app-secret-123")
     sign_in(client, world, connector["id"])
     assert stored(tmp_path)["oauth"]["client_issuer"] == AUTH
-    # The MCP server now names another authorization server.
-    world.authorization_server = EVIL_AUTH
-    world.requests.clear()
-    refused = client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={})
-    assert refused.status_code == 400 and refused.json["code"] == "client_issuer_changed"
-    assert not [r for r in world.requests if r[0] == "evil-auth.example" and r[2] == "/token"]
-    assert all("app-secret-123" not in json.dumps(r[3]) + r[4] for r in world.requests), "the secret never left"
-    # Pasting the client ID again is the user's decision to trust the new service.
-    assert client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H, json={"oauth_client_id": "my-app"}).status_code == 200
-    assert "client_issuer" not in stored(tmp_path)["oauth"]
-    assert client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).status_code == 200
+    assert trust(client, connector["id"], EVIL_AUTH).status_code == 400
 
 
 # ---------------------------------------------------------------- 4. authorization server mix-up
@@ -297,3 +350,114 @@ def test_mapped_public_address_stays_public_and_nat64_is_refused_everywhere(clie
         mcp._resolve("https://nat64.example/mcp")
     with pytest.raises(oauth.OAuthError):
         mcp._fetch("GET", "https://nat64.example/.well-known/oauth-authorization-server")
+
+
+# ---------------------------------------------------------------- recheck: 7. discover never changes the auth type
+
+def test_a_401_offering_sign_in_does_not_turn_a_token_connector_into_oauth(client, world, tmp_path):
+    saved = client.post("/api/workspace/connectors", headers=H, json={"name": "Ads", "url": MCP_URL, "token": "bearer-1234"}).json["data"]
+    data = client.post(f"/api/workspace/connectors/{saved['id']}/discover", headers=H).json["data"]
+    assert data["status"] == "auth_required" and data["auth"]["detected"]["type"] == "oauth"
+    assert stored(tmp_path)["auth_type"] == "bearer"
+    world.requests.clear()
+    client.post(f"/api/workspace/connectors/{saved['id']}/discover", headers=H)
+    first = next(r for r in world.requests if r[2] == "/mcp")
+    assert first[3]["Authorization"] == "Bearer bearer-1234", "the token is still sent after the 401"
+
+
+def test_a_401_does_not_turn_a_custom_authorization_header_into_oauth(client, world, tmp_path):
+    saved = client.post("/api/workspace/connectors", headers=H, json={"name": "Api", "url": MCP_URL, "headers": {"Authorization": "Basic abcd"}}).json["data"]
+    client.post(f"/api/workspace/connectors/{saved['id']}/discover", headers=H)
+    assert stored(tmp_path)["auth_type"] == "none"
+    # The connector can still be edited and saved as before.
+    assert client.patch(f"/api/workspace/connectors/{saved['id']}", headers=H, json={"name": "Api 2", "headers": {"Authorization": ""}}).status_code == 200
+
+
+# ---------------------------------------------------------------- recheck: B. hosts shown as ASCII, names from the PSL
+
+def test_look_alike_hosts_show_as_punycode_and_names_use_the_public_suffix_list():
+    cyrillic = "https://accounts.g\u043e\u043egle.com"
+    assert oauth.issuer_host(cyrillic) == "accounts.xn--ggle-55da.com"
+    assert oauth.provider_name(cyrillic) == "xn--ggle-55da.com"
+    assert oauth.provider_name("https://login.evil.co.uk") == "evil.co.uk"
+    assert oauth.provider_name("https://auth.tenant.github.io") == "tenant.github.io"
+    assert oauth.provider_name("https://sso.example.com.au") == "example.com.au"
+    assert oauth.registrable_domain("www.ck") == "www.ck" and oauth.registrable_domain("a.b.ck") == "a.b.ck"
+    assert oauth.provider_name("https://www.facebook.com/ads") == "Facebook"
+
+
+def test_the_bundled_suffix_list_is_read_from_disk_only(monkeypatch):
+    monkeypatch.setattr(oauth, "_PSL", None)
+    monkeypatch.setattr(mcp, "_open", lambda *a, **k: pytest.fail("the list is never fetched"))
+    assert oauth.registrable_domain("x.y.example.co.uk") == "example.co.uk"
+
+
+def test_a_look_alike_issuer_is_shown_by_its_punycode_host(client, monkeypatch):
+    world = use(monkeypatch, FakeWorld(authorization_server="https://accounts.g\u043e\u043egle.com"))
+    detected = client.post("/api/workspace/connectors/test", headers=H, json={"url": MCP_URL}).json["data"]["auth"]
+    assert "Google" not in json.dumps(detected) and "\u043e" not in json.dumps(detected, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------- recheck: C. revocation runs outside the lock
+
+def test_sign_out_and_remove_revoke_after_releasing_the_connector_lock(client, world):
+    connector = create(client)
+    sign_in(client, world, connector["id"])
+    held = []
+    world.on_revoke = lambda token: held.append(mcp._refresh_lock(connector["id"]).locked())
+    client.post(f"/api/workspace/connectors/{connector['id']}/oauth/sign-out", headers=H, json={})
+    sign_in(client, world, connector["id"])
+    client.delete(f"/api/workspace/connectors/{connector['id']}", headers=H)
+    assert held and not any(held), "no revocation request ran while the lock was held"
+
+
+def test_a_refresh_that_lost_the_race_revokes_outside_the_lock(client, world, tmp_path):
+    connector = create(client)
+    sign_in(client, world, connector["id"])
+    set_stored(tmp_path, expires_at=1)
+    held = []
+    world.on_revoke = lambda token: held.append(mcp._refresh_lock(connector["id"]).locked())
+
+    def signed_out_elsewhere(form):
+        rows = json.loads((tmp_path / "workspace_connectors.json").read_text())
+        rows[0]["oauth"]["token_gen"] = int(rows[0]["oauth"].get("token_gen") or 0) + 1
+        (tmp_path / "workspace_connectors.json").write_text(json.dumps(rows))
+    world.on_refresh = signed_out_elsewhere
+    with pytest.raises(mcp.ConnectorAuthenticationError):
+        mcp._Client(dict(stored(tmp_path)), connector["id"])
+    assert held and not any(held)
+
+
+# ---------------------------------------------------------------- recheck: D. the callback exemption is exact
+
+@pytest.mark.parametrize("path", [BASE + "/" + "0" * 16 + "/more", BASE + "/" + "A" * 16, BASE + "/" + "0" * 15, BASE + "/" + "0" * 17, BASE])
+def test_only_the_exact_callback_path_skips_the_tokens(client, monkeypatch, path):
+    monkeypatch.setenv("MM_API_AUTH_TOKEN", "t" * 40)
+    assert client.get(path).status_code == 401
+    assert api.oauth.CALLBACK_RE.fullmatch(path) is None
+
+
+def test_the_exact_callback_path_still_skips_them(client, monkeypatch):
+    monkeypatch.setenv("MM_API_AUTH_TOKEN", "t" * 40)
+    assert client.get(BASE + "/" + "0" * 16 + "?state=x&code=y").status_code == 400
+
+
+# ---------------------------------------------------------------- recheck: E. dropped tokens are revoked
+
+def test_moving_the_address_revokes_the_dropped_tokens(client, world, tmp_path):
+    connector = create(client)
+    sign_in(client, world, connector["id"])
+    access, refresh = world.issued[-1]
+    assert client.patch(f"/api/workspace/connectors/{connector['id']}", headers=H, json={"url": "https://other.example.com/mcp"}).status_code == 200
+    assert "access_token" not in stored(tmp_path)["oauth"]
+    assert access not in world.access and refresh not in world.refresh
+
+
+def test_a_new_issuer_at_sign_in_revokes_the_old_issuers_tokens(client, world, tmp_path):
+    connector = create(client)
+    sign_in(client, world, connector["id"])
+    access, refresh = world.issued[-1]
+    world.authorization_server = EVIL_AUTH          # the server moved to another sign-in service (dynamic client)
+    assert client.post(f"/api/workspace/connectors/{connector['id']}/oauth/start", headers=H, json={}).status_code == 200
+    assert "access_token" not in stored(tmp_path)["oauth"]
+    assert access not in world.access and refresh not in world.refresh

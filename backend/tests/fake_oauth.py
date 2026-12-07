@@ -47,6 +47,7 @@ class FakeWorld:
         self.iss_supported, self.send_iss, self.resource_name = iss_supported, send_iss, resource_name
         self.issued = []             # (access, refresh) pairs in the order they were issued
         self.on_refresh = None       # called inside the token endpoint before a refresh is answered (race tests)
+        self.on_revoke = None        # called inside the revocation endpoint (lock tests)
         self.reject_tokens = False   # the MCP server refuses every token (a 401 that renewing cannot fix)
         self.authorize_base = authorize_base or AUTH
         self.clients = {}            # client_id -> {redirect_uris, secret}
@@ -142,6 +143,8 @@ class FakeWorld:
 
         @app.post("/revoke")
         def revoke():
+            if world.on_revoke:
+                world.on_revoke(request.form.get("token"))
             world.revoked.append(request.form.get("token"))
             world.access.pop(request.form.get("token"), None)
             world.refresh.pop(request.form.get("token"), None)
