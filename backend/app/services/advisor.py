@@ -39,6 +39,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 VERSION = 1
 MIN_N = 5                      # runs or comparisons needed before a rate across runs is read
 SEGMENT_SHRINK = 0.4           # claude_cli/marketing.py SEGMENT_SHRINK_PRIOR
+SPLIT_SHRINK = 0.55            # claude_cli/marketing.py SPLIT_SHRINK_PRIOR (split-test arms toward their average)
+THIN_N = 10                    # fewer people than this in either of two groups: a close call whatever the gap
 CLOSE_CALL_POINTS = 3          # claude_cli/marketing.py SEGMENT_CLOSE_CALL
 MAX_JSON = 25 * 1024 * 1024
 SIMULATED_LABEL = ("Simulated people, not real buyers: read every number as a direction with its margin, "
@@ -68,6 +70,34 @@ def _cli(name: str):
     spec.loader.exec_module(mod)  # type: ignore[union-attr]
     _CLI_MODS[name] = mod
     return mod
+
+
+def _by_path(key: str, path: str):
+    if key not in _CLI_MODS:
+        spec = importlib.util.spec_from_file_location(key, path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)  # type: ignore[union-attr]
+        _CLI_MODS[key] = mod
+    return _CLI_MODS[key]
+
+
+def _tools():
+    """The chat agent's tool table (cost classes, estimate_calls, refusal); stdlib, loaded by path when needed."""
+    try:
+        from .chat_agent import tools  # type: ignore
+        return tools
+    except ImportError:
+        return _by_path("mm_advisor_tools", os.path.join(os.path.dirname(__file__), "chat_agent", "tools.py"))
+
+
+def _mcp():
+    """The MCP server module, for spend_plan: the same market_test estimate the approval card shows."""
+    try:
+        from .chat_agent.bridge import mcp  # type: ignore
+        return mcp()
+    except ImportError:
+        return _by_path("mm_advisor_mcp", os.path.join(os.path.dirname(_BACKEND), "plugin", "skills", "market-mirror",
+                                                       "scripts", "mcp_server.py"))
 
 
 def _evidence_module():
@@ -173,6 +203,22 @@ def estimate(calls: int, per_call: float) -> Dict[str, Any]:
             "note": "rough: list price per call; the approval card shows the real plan before anything runs"}
 
 
+def estimate_for(tool: str, args: Dict[str, Any], people: Optional[int], per_call: float) -> Dict[str, Any]:
+    """The rough cost of one idea, from the same functions the approval card uses: spend_plan for market_test,
+    tools.estimate_calls + plan_from for the rest. Unknown (None) when they cannot tell, never a made-up count."""
+    try:
+        if tool == "market_test":
+            plan = _mcp().spend_plan(dict(args.get("config") or {}))
+        else:
+            T = _tools()
+            plan = T.plan_from(T.estimate_calls(tool, args, people), people, per_call)
+    except Exception:  # noqa: BLE001 - an estimate is a hint; the approval card is the authority
+        plan = {}
+    return {"calls": plan.get("total_calls"), "usd": plan.get("usd_estimate"), "steps": plan.get("model_calls") or {},
+            "usd_per_call": plan.get("usd_per_call", per_call),
+            "note": "rough: the same estimate the approval card starts from; it shows the real plan before anything runs"}
+
+
 # --------------------------------------------------------------------------
 # loading a run
 # --------------------------------------------------------------------------
@@ -273,16 +319,32 @@ def _people(run: Dict[str, Any]) -> int:
 # --------------------------------------------------------------------------
 
 def _messages(mk: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Messages with `value` to rank by. In a split test (each person saw one message) the value is the would-buy share
+    shrunk toward the arms' average (convert_yes_shrunk, else SPLIT_SHRINK); otherwise every person saw every message,
+    so the only fair reading is which one they preferred (`share`), never a would-buy rate per message."""
+    split = bool(mk.get("split_test"))
+    answered = _int(mk.get("answered") or _obj(mk.get("overall")).get("n"))
     rows = []
     for m in _list(mk.get("messages_ranked")):
         if not isinstance(m, dict):
             continue
-        rate, n = _num(m.get("convert_yes")), _int(m.get("votes") or m.get("n"))
+        if split:
+            rate, n = _num(m.get("convert_yes")), _int(m.get("votes") or m.get("n"))
+        else:
+            rate, n = _num(m.get("share")), answered
         if rate is None or not n:
             continue
         rows.append({"key": str(m.get("key") or ""), "label": _short(m.get("label") or m.get("key"), 140),
-                     "rate": rate, "n": n, "margin": margin_points(rate, n)})
-    return sorted(rows, key=lambda r: -r["rate"])
+                     "rate": rate, "n": n, "margin": margin_points(rate, n), "split": split,
+                     "shrunk": _num(m.get("convert_yes_shrunk")) if split else None})
+    if split and rows:
+        base = sum(r["rate"] for r in rows) / len(rows)
+        for r in rows:
+            if r["shrunk"] is None:
+                r["shrunk"] = round(base + SPLIT_SHRINK * (r["rate"] - base), 1)
+    for r in rows:
+        r["value"] = r["shrunk"] if r["shrunk"] is not None else r["rate"]
+    return sorted(rows, key=lambda r: -r["value"])
 
 
 def _creatives(ft: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -325,16 +387,29 @@ def _segments(mk: Dict[str, Any], real_checked: bool) -> List[Dict[str, Any]]:
         if shrunk is None and overall is not None and not real_checked:
             shrunk = round(overall + SEGMENT_SHRINK * (rate - overall), 1)
         rows.append({"key": str(s["key"]), "rate": rate, "n": n, "margin": margin_points(rate, n),
-                     "shrunk": shrunk, "objection": s.get("top_objection")})
-    return sorted(rows, key=lambda r: -r["rate"])
+                     "shrunk": shrunk, "value": shrunk if shrunk is not None else rate, "objection": s.get("top_objection")})
+    return sorted(rows, key=lambda r: -r["value"])
 
 
-def _close(a: Dict[str, Any], b: Optional[Dict[str, Any]]) -> bool:
-    """Two simulated shares the margins cannot separate."""
+def diff_margin(a: Dict[str, Any], b: Dict[str, Any]) -> float:
+    """95% margin of the difference of two independent shares: sqrt(ma^2 + mb^2), not the larger half-width."""
+    return math.sqrt((a.get("margin") or 0) ** 2 + (b.get("margin") or 0) ** 2)
+
+
+def _close(a: Dict[str, Any], b: Optional[Dict[str, Any]], key: str = "rate") -> bool:
+    """Two simulated shares the margins cannot separate (compared on `key`, the shrunk value when there is one)."""
     if not b:
         return False
-    ma, mb = a.get("margin") or 0, b.get("margin") or 0
-    return a["rate"] - b["rate"] <= max(ma, mb)
+    return abs(a[key] - b[key]) <= diff_margin(a, b)
+
+
+def segment_close(a: Dict[str, Any], b: Optional[Dict[str, Any]]) -> bool:
+    """A segment lead that is a close call: under CLOSE_CALL_POINTS once shrunk, or either group thinner than THIN_N
+    (claude_cli/marketing.py segment_shrink applies the same rule to the top two)."""
+    if not b:
+        return True
+    gap = (a.get("value") if a.get("value") is not None else a["rate"]) - (b.get("value") if b.get("value") is not None else b["rate"])
+    return abs(gap) < CLOSE_CALL_POINTS or a["n"] < THIN_N or b["n"] < THIN_N
 
 
 def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -344,18 +419,34 @@ def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict
     worked: List[Dict[str, Any]] = []
     didnt: List[Dict[str, Any]] = []
 
-    msgs = _messages(mk) if mk.get("split_test") or len(_list(mk.get("messages_ranked"))) > 1 else []
+    msgs = _messages(mk)
     if len(msgs) >= 2:
         top, low = msgs[0], msgs[-1]
-        tie = _close(top, msgs[1])
-        worked.append({"area": "message", "title": top["label"], "value": top["rate"], "unit": "% would buy",
-                       "margin": top["margin"], "n": top["n"], "simulated": True, "source": "summary.json (split test)",
-                       "detail": f"{_plus_minus(top['rate'], top['margin'])} of the {top['n']} people who saw it "
-                                 "said they would buy" + (f"; too close to call against {_short(msgs[1]['label'], 60)}" if tie else "")
-                                 + "."})
-        didnt.append({"area": "message", "title": low["label"], "value": low["rate"], "unit": "% would buy",
-                      "margin": low["margin"], "n": low["n"], "simulated": True, "source": "summary.json (split test)",
-                      "detail": f"Weakest message: {_plus_minus(low['rate'], low['margin'])} would buy (n={low['n']})."})
+        tie = _close(top, msgs[1], "value")
+        tie_txt = f"; too close to call against {_short(msgs[1]['label'], 60)}" if tie else ""
+        if top["split"]:
+            worked.append({"area": "message", "title": top["label"], "value": top["value"], "unit": "% would buy",
+                           "margin": top["margin"], "n": top["n"], "raw": top["rate"], "close_call": tie, "simulated": True,
+                           "source": "summary.json (split test)",
+                           "detail": f"About {_plus_minus(top['value'], top['margin'])} would buy once split-test gaps are "
+                                     f"shrunk toward the average ({top['rate']:g}% as answered by the {top['n']} people "
+                                     f"shown this message){tie_txt}."})
+            didnt.append({"area": "message", "title": low["label"], "value": low["value"], "unit": "% would buy",
+                          "margin": low["margin"], "n": low["n"], "raw": low["rate"], "simulated": True,
+                          "source": "summary.json (split test)",
+                          "detail": f"Weakest message: about {_plus_minus(low['value'], low['margin'])} would buy once shrunk "
+                                    f"({low['rate']:g}% as answered, n={low['n']})."})
+        else:
+            worked.append({"area": "message", "title": top["label"], "value": top["value"], "unit": "% preferred it",
+                           "margin": top["margin"], "n": top["n"], "close_call": tie, "simulated": True,
+                           "source": "summary.json (message preference)",
+                           "detail": f"Preferred by {_plus_minus(top['value'], top['margin'])} of the {top['n']} people "
+                                     f"who answered{tie_txt}. Everyone saw every message, so this is a preference, "
+                                     "not a split test of what makes people buy."})
+            didnt.append({"area": "message", "title": low["label"], "value": low["value"], "unit": "% preferred it",
+                          "margin": low["margin"], "n": low["n"], "simulated": True,
+                          "source": "summary.json (message preference)",
+                          "detail": f"Least preferred: {_plus_minus(low['value'], low['margin'])} of {low['n']} people."})
 
     ft = _obj(f.get("feed_test.json"))
     ads = _creatives(ft)
@@ -365,8 +456,10 @@ def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict
         rng = top.get("range")
         seeds = f"; {rng[0]:g}-{rng[1]:g}% across seeds" if rng else ""
         agree_txt = f", ranked first in {agree:g}% of seeds" if agree is not None else ""
+        ad_tie = _close(top, ads[1])
+        agree_txt += f"; too close to call against {_short(ads[1]['label'], 60)}" if ad_tie else ""
         worked.append({"area": "creative", "title": top["label"], "value": top["rate"], "unit": "% expected CTR",
-                       "margin": top["margin"], "range": rng, "n": top["n"], "simulated": True,
+                       "margin": top["margin"], "range": rng, "n": top["n"], "close_call": ad_tie, "simulated": True,
                        "source": "feed_test.json",
                        "detail": f"Expected click rate {_plus_minus(top['rate'], top['margin'])} over {top['n']} "
                                  f"impressions{seeds}{agree_txt}."})
@@ -378,18 +471,25 @@ def worked_and_didnt(run: Dict[str, Any], real_checked: bool) -> Tuple[List[Dict
     segs = _segments(mk, real_checked)
     if len(segs) >= 2:
         top, low = segs[0], segs[-1]
-        close = (top.get("shrunk") is not None and segs[1].get("shrunk") is not None
-                 and top["shrunk"] - segs[1]["shrunk"] < CLOSE_CALL_POINTS) or top["n"] < 10
-        shrunk = f", about {top['shrunk']:g}% once audience gaps are shrunk toward the average" if top.get("shrunk") is not None else ""
-        worked.append({"area": "audience", "title": top["key"], "value": top["rate"], "unit": "% would buy",
-                       "margin": top["margin"], "n": top["n"], "shrunk": top.get("shrunk"), "close_call": close,
-                       "simulated": True, "source": "summary.json (by audience)",
-                       "detail": f"{_plus_minus(top['rate'], top['margin'])} would buy (n={top['n']}){shrunk}."
+        close = segment_close(top, segs[1])
+        low_close = segment_close(segs[-2], low)
+
+        def seg_text(r: Dict[str, Any]) -> str:
+            if r.get("shrunk") is None:
+                return f"{_plus_minus(r['rate'], r['margin'])} would buy (n={r['n']})"
+            return (f"about {_plus_minus(r['shrunk'], r['margin'])} would buy once audience gaps are shrunk toward the "
+                    f"average ({r['rate']:g}% as answered, n={r['n']})")
+        worked.append({"area": "audience", "title": top["key"], "value": top["value"], "unit": "% would buy",
+                       "margin": top["margin"], "n": top["n"], "raw": top["rate"], "shrunk": top.get("shrunk"),
+                       "close_call": close, "simulated": True, "source": "summary.json (by audience)",
+                       "detail": seg_text(top)[0].upper() + seg_text(top)[1:] + "."
                                  + (" Close call: check it with real people before shifting budget." if close else "")})
-        didnt.append({"area": "audience", "title": low["key"], "value": low["rate"], "unit": "% would buy",
-                      "margin": low["margin"], "n": low["n"], "simulated": True, "source": "summary.json (by audience)",
-                      "detail": f"Weakest audience: {_plus_minus(low['rate'], low['margin'])} would buy (n={low['n']})"
-                                + (f"; top objection {low['objection']}" if low.get("objection") else "") + "."})
+        didnt.append({"area": "audience", "title": low["key"], "value": low["value"], "unit": "% would buy",
+                      "margin": low["margin"], "n": low["n"], "raw": low["rate"], "shrunk": low.get("shrunk"),
+                      "close_call": low_close, "simulated": True, "source": "summary.json (by audience)",
+                      "detail": f"Weakest audience: {seg_text(low)}"
+                                + (f"; top objection {low['objection']}" if low.get("objection") else "") + "."
+                                + (" Close call against the next one up." if low_close else "")})
 
     pricing = _obj(mk.get("pricing"))
     lo, hi, opt = _num(pricing.get("acceptable_low")), _num(pricing.get("acceptable_high")), _num(pricing.get("optimal"))
@@ -477,23 +577,26 @@ def confidence(run: Dict[str, Any]) -> Dict[str, Any]:
     blinding = _obj(manifest.get("blinding"))
     decision = _obj(summary.get("decision"))
     lines: List[str] = []
+    # the lines a short list must never drop come first: a failed real guardrail, no real check, weak market coverage
+    if decision.get("guardrail_hold"):
+        lines.append("A real A/B test guardrail failed, so the decision is capped below go.")
+    if not f.get("calibration.json"):
+        lines.append("No real answers have checked this run yet.")
+    cov = _obj(grade.get("market_coverage"))
+    if cov.get("flagged") and cov.get("note"):
+        lines.append(cov["note"])
+    if decision.get("derived"):
+        lines.append("The run saved no decision; the one shown is derived from its answers.")
     for line in _list(flags.get("lines")):
         lines.append(str(line))
     for w in warnings:
         lines.append(f"Fit check: {w['text']}")
-    cov = _obj(grade.get("market_coverage"))
-    if cov.get("flagged") and cov.get("note"):
-        lines.append(cov["note"])
     agree = _num(_obj(_obj(f.get("feed_test.json")).get("multi_seed")).get("winner_agreement"))
     if agree is not None and agree < 80:
         lines.append(f"The ad ranking moved between seeds: the winner came first in only {agree:g}% of them.")
     fg_shift = _obj(_obj(f.get("focus_group.json")).get("shift"))
     if fg_shift.get("conformity_flag"):
         lines.append("In the focus group, opinions converged after the discussion: weigh private verdicts over the room.")
-    if decision.get("guardrail_hold"):
-        lines.append("A real A/B test guardrail failed, so the decision is capped below go.")
-    if not f.get("calibration.json"):
-        lines.append("No real answers have checked this run yet.")
     return {"grade": grade.get("grade"), "meaning": grade.get("meaning"), "reasons": _list(grade.get("reasons"))[:8],
             "flags_raised": raised, "flag_lines": [str(x) for x in _list(flags.get("lines"))],
             "fit": fit.get("fit"), "fit_warnings": warnings,
@@ -566,14 +669,20 @@ def real_check(run: Dict[str, Any]) -> Dict[str, Any]:
 # --------------------------------------------------------------------------
 
 def _idea(id_: str, title: str, why: str, cost: str, tool: str, args: Dict[str, Any], prompt: str, score: float,
-          per_call: float, calls: int = 0, *, needs: Optional[str] = None, source: str = "") -> Dict[str, Any]:
+          per_call: float, *, people: Optional[int] = None, est_args: Optional[Dict[str, Any]] = None,
+          needs: Optional[str] = None, run_text: bool = False, source: str = "") -> Dict[str, Any]:
+    """One idea. `est_args` stands in for what the user still has to give (e.g. two variants) when estimating only;
+    it is never offered as the call's arguments. `run_text`: the prompt quotes text read from the run's files (an
+    ideas.json title, an objection or segment name), so the chip only fills the box and the user reads it first."""
     out = {"id": id_, "title": title, "why": why, "cost": cost, "cost_label": COST_LABEL[cost], "tool": tool,
            "args": args, "prompt": prompt, "score": score, "source": source,
-           # a chip that still needs something from the user fills the composer and waits; others may send
-           "action": "fill" if needs else "send"}
+           # a chip that still needs something from the user, or quotes the run's own text, fills the composer and
+           # waits; only a complete request with no run text may send (spend still meets the approval card)
+           "action": "fill" if needs or run_text else "send", "run_text": bool(run_text)}
     if needs:
         out["needs"] = needs
-    out["estimate"] = estimate(calls, per_call) if cost == SPEND else {"calls": 0, "usd": 0.0}
+    out["estimate"] = (estimate_for(tool, est_args or args, people, per_call) if cost == SPEND
+                       else {"calls": 0, "usd": 0.0})
     return out
 
 
@@ -584,7 +693,9 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
     summary = _obj(f.get("summary.json"))
     mk = _obj(summary.get("marketing"))
     decision = str(_obj(summary.get("decision")).get("decision") or "").lower()
-    people = _people(run) or 20
+    derived = bool(_obj(summary.get("decision")).get("derived"))
+    saved_go = decision == "go" and not derived          # a derived call never boosts or locks anything
+    people = len(run.get("people") or []) or _people(run) or None
     sim = _obj(f.get("run_manifest.json")).get("simulation_id") or summary.get("simulation_id")
     sim_args = {"simulation_id": sim} if sim else {}
     objection = next((d for d in didnt if d["area"] == "objection"), None)
@@ -601,7 +712,7 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          + (f"; the evidence grade is {conf['grade']}" if conf.get("grade") else "") + ".",
                          FREE, "human_panel", {"action": "export", "run": name, "format": "qualtrics"},
                          f"Export the real-people check for {name} as a Qualtrics survey.",
-                         90 if unreliable or decision == "go" else 75 if conf.get("grade") in ("C", "D") else 60,
+                         90 if unreliable or saved_go else 75 if conf.get("grade") in ("C", "D") else 60,
                          per_call, source=check.get("source") or "real_check.md"))
     tri = check.get("triage")
     if tri and not f.get("triage.json"):
@@ -609,14 +720,14 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          f"The simulation can separate {len(tri['test_for_real']) - 1} variant(s) from the control; "
                          "triage sizes the real test for half the simulated lift.",
                          FREE, "triage", {"run": name}, f"Pick the variants from {name} worth a real A/B test and size it.",
-                         70 if decision == "go" else 45, per_call, source=tri.get("source", "")))
+                         70 if saved_go else 45, per_call, source=tri.get("source", "")))
     elif tri and tri.get("n_per_arm"):
         out.append(_idea("ab_plan", f"Run a real A/B test of {', '.join(map(str, tri['test_for_real']))}",
                          f"About {tri['n_per_arm']:,} per arm" + (f", {tri['days']} days" if tri.get("days") else "")
                          + (" (baseline is simulated: give your real rate)" if tri.get("baseline_is_simulated") else "")
                          + ". Plan it with your real baseline and daily traffic.",
                          FREE, "ab_test", {"action": "plan"},
-                         f"Plan a real A/B test for {name}: my real baseline rate is ", 75 if decision == "go" else 40,
+                         f"Plan a real A/B test for {name}: my real baseline rate is ", 75 if saved_go else 40,
                          per_call, needs="your real baseline rate and daily traffic", source="triage.json"))
     if objection and sim:
         fix = next((p.get("answer_with") for p in _list(mk.get("playbook"))
@@ -626,8 +737,10 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          + (f"; the playbook suggests: {_short(fix, 120)}" if fix else "") + ".",
                          SPEND, "run_test", {**sim_args, "spec": {"type": "message"}},
                          f"Retest {name} with a message that answers '{objection['title']}'. My new message is: ",
-                         80 if decision in ("iterate", "no-go", "no_go") else 50, per_call, calls=people * 2,
-                         needs="the new message that answers it", source="summary.json (objections, playbook)"))
+                         80 if decision in ("iterate", "no-go", "no_go") else 50, per_call, people=people,
+                         est_args={**sim_args, "spec": {"type": "message", "variants": ["current", "new"]}},
+                         needs="the new message that answers it", run_text=True,
+                         source="summary.json (objections, playbook)"))
     if price and sim:
         lo = price["range"][0] if price.get("range") else None
         out.append(_idea("cheaper_price", "Test a cheaper price",
@@ -636,7 +749,9 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          SPEND, "run_test", {**sim_args, "spec": {"type": "price"}},
                          f"Test a cheaper price for {name}. Compare my current price with: ",
                          55 + (15 if objection and "price" in objection["title"].lower() or (objection and "cost" in objection["title"].lower()) else 0),
-                         per_call, calls=people * 2, needs="the prices to compare", source="summary.json (pricing)"))
+                         per_call, people=people,
+                         est_args={**sim_args, "spec": {"type": "price", "variants": ["current", "cheaper"]}},
+                         needs="the prices to compare", source="summary.json (pricing)"))
     if sim and (mk.get("has_survey") or objection):
         no_n = _num(_obj(mk.get("overall")).get("convert_no"))
         out.append(_idea("ask_no_voters", "Ask the no-voters why",
@@ -645,25 +760,32 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          SPEND, "ask_buyers", {**sim_args, "action": "focus_group", "people": 6},
                          f"Run a focus group for {name} with 6 simulated people who said no: what would change their mind? "
                          "Show me the cost before anything runs.",
-                         50 if decision != "go" else 35, per_call, calls=6 * (2 + 3) + 2, source="summary.json"))
+                         50 if decision != "go" else 35, per_call, people=people,
+                         est_args={**sim_args, "action": "focus_group", "people": 6,
+                                   "guide": ["what made you say no", "what would change your mind", "what would you pay"]},
+                         source="summary.json"))
     if top_aud and top_aud.get("close_call") and sim:
-        out.append(_idea("more_people", f"Add people to {top_aud['title']}",
+        more = max(20, int(top_aud.get("n") or 0) * 2)
+        cfg = {"name": f"{name}_more", "auto_personas": more, "survey": True}
+        out.append(_idea("more_people", f"Add people to {_short(top_aud['title'], 40)}",
                          "The leading audience is a close call or has fewer than 10 people; more simulated people "
                          "narrow the margin (real people narrow it more).",
-                         SPEND, "market_test", {"config": {"simulation_id": sim}},
-                         f"Rerun {name} with more simulated people in {top_aud['title']}. Show me the cost first.",
-                         35, per_call, calls=people, source="summary.json (by audience)"))
+                         SPEND, "market_test", {"config": cfg},
+                         f"Rerun {name} with {more} more simulated people in {top_aud['title']}. Show me the cost first.",
+                         35, per_call, run_text=True, source="summary.json (by audience)"))
     ft = _obj(f.get("feed_test.json"))
     ms = _obj(ft.get("multi_seed"))
     agree = _num(ms.get("winner_agreement"))
-    if ft and sim and (agree is None or agree < 80):
-        n_ads = len(_list(ft.get("creatives"))) or 2
+    creatives = [c for c in _list(ft.get("creatives")) if isinstance(c, dict)]
+    if ft and sim and creatives and (agree is None or agree < 80):
+        # `seeds` in a market_test config is the seed documents; the number of feed-test seeds is `seeds_n`
+        cfg = {"name": name, "simulation_id": sim, "creatives": creatives, "seeds_n": 3, "report": False}
         out.append(_idea("more_seeds", "Repeat the feed test on 3 seeds",
                          "The ad winner is not stable across seeds yet" + (f" ({agree:g}% agreement)" if agree is not None else "")
                          + "; three seeds that agree raise the evidence grade.",
-                         SPEND, "market_test", {"config": {"simulation_id": sim, "seeds": 3}},
-                         f"Repeat the feed test for {name} on 3 seeds. Show me the cost first.",
-                         40, per_call, calls=people * n_ads * 3, source="feed_test.json"))
+                         SPEND, "market_test", {"config": cfg},
+                         f"Repeat the feed test for {name} on 3 seeds with the same ads. Show me the cost first.",
+                         40, per_call, source="feed_test.json"))
     for i, idea in enumerate(_list(_obj(f.get("ideas.json")).get("ideas"))[:3]):
         if not isinstance(idea, dict) or not idea.get("title"):
             continue
@@ -672,8 +794,10 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
                          _short(idea.get("hypothesis") or idea.get("success_looks_like") or "From the run's test ideas.", 200),
                          SPEND, "run_test", {**sim_args, "spec": {"type": str(idea.get("type") or "message")}},
                          f"Simulate this test idea for {name}: {_short(idea['title'], 120)}. Show me the cost first.",
-                         pr, per_call, calls=people * 2, source="ideas.json"))
-    if decision == "go" and not f.get("forecast_lock.json"):
+                         pr, per_call, people=people,
+                         est_args={**sim_args, "spec": {"type": str(idea.get("type") or "message"), "variants": ["a", "b"]}},
+                         run_text=True, source="ideas.json"))
+    if saved_go and not f.get("forecast_lock.json"):
         out.append(_idea("lock_forecast", "Lock the forecast before launch",
                          "A locked, timestamped forecast is the only way to score this run against the real launch later.",
                          FREE, "cli", {"args": ["forecast", "lock", "--run-dir", f"mirofish_runs/{name}"]},
@@ -682,7 +806,7 @@ def candidates(run: Dict[str, Any], worked: List[Dict[str, Any]], didnt: List[Di
         out.append(_idea("first_survey", "Survey these people",
                          "This run has people but no survey or feed test results yet, so there is nothing to rank.",
                          SPEND, "run_test", {**sim_args, "spec": {"type": "message"}},
-                         f"Run a buyer survey on the people from {name}. The offer is: ", 95, per_call, calls=people,
+                         f"Run a buyer survey on the people from {name}. The offer is: ", 95, per_call, people=people,
                          needs="the offer and the messages to test", source="run_manifest.json"))
     if n_runs >= MIN_N and worked and not f.get("norms_position.json"):
         out.append(_idea("norms", "Compare with your other runs",
@@ -710,13 +834,13 @@ def _rank(ideas: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def best_next(ideas: List[Dict[str, Any]], decision: str, conf: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def best_next(ideas: List[Dict[str, Any]], decision: str, conf: Dict[str, Any], derived: bool = False) -> Optional[Dict[str, Any]]:
     if not ideas:
         return None
     pick = dict(ideas[0])
     reasons = []
     if decision:
-        reasons.append(f"the simulated call is {decision}")
+        reasons.append(f"the {'derived' if derived else 'simulated'} call is {decision}")
     if conf.get("flags_raised"):
         reasons.append("answer checks were raised (" + ", ".join(x.replace("_", " ") for x in conf["flags_raised"]) + ")")
     if conf.get("grade"):
@@ -748,7 +872,7 @@ def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_ca
     check = real_check(run)
     ideas = _rank(_filter_allowed(candidates(run, worked, didnt, conf, check, per_call, n_runs), allowed))
     dec = str(decision.get("decision") or "")
-    best = best_next(ideas, dec, conf)
+    best = best_next(ideas, dec, conf, bool(decision.get("derived")))
     others = [i for i in ideas if not best or i["id"] != best["id"]][:5]
     mk = _obj(summary.get("marketing"))
     empty = not (worked or didnt)
@@ -757,7 +881,7 @@ def advise_run(run_dir: str, *, n_runs: int = 1, allowed: Allowed = None, per_ca
         "title": manifest.get("title") or summary.get("project_name") or run["name"],
         "simulated": True, "label": SIMULATED_LABEL,
         "decision": {"decision": dec or None, "confidence": decision.get("confidence"), "summary": decision.get("summary"),
-                     "fixes": _list(decision.get("fixes"))[:3]},
+                     "fixes": _list(decision.get("fixes"))[:3], "derived": bool(decision.get("derived"))},
         "has_survey": bool(mk.get("has_survey")), "people": _people(run) or None,
         "worked": worked[:5], "didnt": didnt[:6], "best_next": best, "ideas": others,
         "real_check": check, "confidence": conf,
@@ -808,7 +932,7 @@ def advise_workspace(runs_root: str, *, allowed_run: Optional[Callable[[str], bo
     messages: Dict[str, Dict[str, Any]] = {}
     objections: Dict[str, Dict[str, Any]] = {}
     decisions = {"go": 0, "iterate": 0, "no-go": 0, "other": 0}
-    flagged_runs, graded = 0, {}
+    flagged_runs, briefs = 0, set()
     for path in dirs:
         summary = _obj(_read_json(os.path.join(path, "summary.json")))
         mk = _obj(summary.get("marketing"))
@@ -816,18 +940,24 @@ def advise_workspace(runs_root: str, *, allowed_run: Optional[Callable[[str], bo
         decisions[dec if dec in decisions else "other"] += 1
         if _obj(mk.get("answer_flags")).get("flagged"):
             flagged_runs += 1
+        offer = str(mk.get("offer") or summary.get("simulation_requirement") or "").strip().lower()[:200]
+        if offer:
+            briefs.add(offer)
         segs = _segments(mk, False)
         for s in segs:
             audiences.setdefault(s["key"], {"name": s["key"], "runs": 0, "led": 0, "trailed": 0})["runs"] += 1
-        if len(segs) >= 2:
+        # a lead counts only when it is not a close call: 3+ points apart once shrunk and 10+ people on both sides
+        if len(segs) >= 2 and not segment_close(segs[0], segs[1]):
             _tally(audiences, segs[0]["key"], True)
+        if len(segs) >= 2 and not segment_close(segs[-2], segs[-1]):
             _tally(audiences, segs[-1]["key"], False)
-        msgs = _messages(mk)
+        msgs = [m for m in _messages(mk) if m["split"]]       # only a split test ranks messages
         for m in msgs:
             k = _short(m["label"], 100)
             messages.setdefault(k, {"name": k, "runs": 0, "led": 0, "trailed": 0})["runs"] += 1
-        if len(msgs) >= 2:
+        if len(msgs) >= 2 and not segment_close(msgs[0], msgs[1]):
             _tally(messages, _short(msgs[0]["label"], 100), True)
+        if len(msgs) >= 2 and not segment_close(msgs[-2], msgs[-1]):
             _tally(messages, _short(msgs[-1]["label"], 100), False)
         for o in _list(mk.get("objections"))[:3]:
             if isinstance(o, dict) and o.get("label"):
@@ -840,7 +970,7 @@ def advise_workspace(runs_root: str, *, allowed_run: Optional[Callable[[str], bo
         key = "led" if lead else "trailed"
         picked = sorted((r for r in rows.values() if r[key]), key=lambda r: (-r[key], -r["runs"], r["name"]))[:5]
         return [{**r, "judged": r["runs"] >= MIN_N,
-                 "reading": (f"{r['name']}: {'led' if lead else 'trailed'} in {r[key]} of {r['runs']} runs"
+                 "reading": (f"{r['name']}: clearly {'led' if lead else 'trailed'} in {r[key]} of {r['runs']} runs"
                              + ("" if r["runs"] >= MIN_N else f" (too few to judge; {MIN_N} needed)") + ".")}
                 for r in picked]
 
@@ -851,9 +981,18 @@ def advise_workspace(runs_root: str, *, allowed_run: Optional[Callable[[str], bo
                              + (f", raised by {sum(r['shares']) / len(r['shares']):.0f}% on average" if r["shares"] else "")
                              + "."} for r in recurring if r["runs"] >= 2]
 
+    pooled = {"runs": len(dirs), "briefs": len(briefs),
+              "reading": (f"These counts pool {len(dirs)} runs across {len(briefs)} different offers or briefs; a lead in "
+                          "one brief may not carry over to another. Close calls (under 3 points once shrunk, or fewer "
+                          "than 10 people) are not counted as a lead." if len(briefs) > 1 else
+                          "Close calls (under 3 points once shrunk, or fewer than 10 people) are not counted as a lead.")}
     track = _track_record(runs_root) if with_track_record and allowed_run is None else None
     library = _library_stats(runs_root) if with_track_record and allowed_run is None else None
     ideas = _workspace_ideas(dirs, track, recurring, per_call)
+    if len(briefs) > 1:
+        lines_pooled = [pooled["reading"]]
+    else:
+        lines_pooled = []
     ideas = _rank(_filter_allowed(ideas, allowed))
     lines = []
     if flagged_runs:
@@ -864,15 +1003,17 @@ def advise_workspace(runs_root: str, *, allowed_run: Optional[Callable[[str], bo
     if len(dirs) < MIN_N:
         lines.append(f"Only {len(dirs)} run{'s' if len(dirs) != 1 else ''}: patterns across runs are too few to judge.")
     if track is None and allowed_run is not None:
-        lines.append("The track record across runs is shown in local mode only.")
+        lines.append("The track record and category norms across runs are shown in local mode only.")
+    lines = lines_pooled + lines
     best = best_next(ideas, "", {})
     out = {
         "version": VERSION, "kind": "workspace_advice", "runs": len(dirs), "simulated": True, "label": SIMULATED_LABEL,
         "decisions": decisions,
         "audiences": {"leading": reading(audiences, True), "trailing": reading(audiences, False)},
         "messages": {"leading": reading(messages, True), "trailing": reading(messages, False)},
-        "objections": recurring, "track_record": track, "library": library,
-        "norms": _norms_note(runs_root, len(dirs)),
+        "objections": recurring, "track_record": track, "library": library, "pooled": pooled,
+        # norms.json is built from every run in the folder: in team mode it would mix in other workspaces' runs
+        "norms": _norms_note(runs_root, len(dirs)) if allowed_run is None else None,
         "best_next": best, "ideas": [i for i in ideas if not best or i["id"] != best["id"]][:5],
         "confidence": {"do_not_trust": lines, "min_n": MIN_N},
         "latest_run": os.path.basename(dirs[0]), "model_calls": 0,
@@ -938,10 +1079,18 @@ def _workspace_ideas(dirs: List[str], track: Optional[Dict[str, Any]], recurring
                          source="scorecard"))
     if recurring:
         top = recurring[0]
+        latest_run = load_run(dirs[0])
+        people = len(latest_run.get("people") or []) or _people(latest_run) or None
+        sim = (_obj(latest_run["files"].get("run_manifest.json")).get("simulation_id")
+               or _obj(latest_run["files"].get("summary.json")).get("simulation_id"))
+        sim_args = {"simulation_id": sim} if sim else {}
         out.append(_idea("recurring_objection", f"Answer '{_short(top['name'], 50)}' up front",
-                         top["reading"] + " Fixing it once helps every test.", SPEND, "run_test", {"spec": {"type": "message"}},
+                         top["reading"] + " Fixing it once helps every test.", SPEND, "run_test",
+                         {**sim_args, "spec": {"type": "message"}},
                          f"Test a message that answers '{top['name']}' on the people from {latest}. My message is: ",
-                         70, per_call, calls=40, needs="the message that answers it", source="summary.json across runs"))
+                         70, per_call, people=people,
+                         est_args={**sim_args, "spec": {"type": "message", "variants": ["current", "new"]}},
+                         needs="the message that answers it", run_text=True, source="summary.json across runs"))
     if len(dirs) >= MIN_N:
         out.append(_idea("build_norms", "Build category norms", f"{len(dirs)} runs: enough to rank each run's simulated scores.",
                          FREE, "norms", {"action": "build"}, "Build category norms from my saved runs.", 40, per_call,
@@ -963,8 +1112,8 @@ def empty_advice(per_call: Optional[float] = None, allowed: Allowed = None) -> D
                   "There are no saved runs yet. A small market test (about 12 simulated people) shows the setup and the "
                   "kind of answers you get before you spend more.",
                   SPEND, "quickstart", {"answers": {"size": "small"}},
-                  "Help me set up my first market test. My product is ", 100, per_call, calls=12 + 3 + 3 + 1,
-                  needs="your product, who buys it and the price")
+                  "Help me set up my first market test. My product is ", 100, per_call,
+                  est_args={"answers": {"size": "small"}}, needs="your product, who buys it and the price")
     ideas = _rank(_filter_allowed([first], allowed))
     out = {"version": VERSION, "kind": "empty", "runs": 0, "simulated": True, "label": SIMULATED_LABEL,
            "best_next": best_next(ideas, "", {}), "ideas": [], "model_calls": 0,
@@ -994,7 +1143,8 @@ def chips(advice: Dict[str, Any], limit: int = 3) -> List[Dict[str, Any]]:
         if free:
             picked[-1 if len(picked) >= limit else len(picked):] = [free]
     return [{"id": i["id"], "label": _short(i["title"], 48), "prompt": i["prompt"], "cost": i["cost"],
-             "cost_label": i["cost_label"], "action": i.get("action", "send"), "tool": i["tool"],
+             "cost_label": i["cost_label"], "action": "fill" if i.get("run_text") else i.get("action", "fill"),
+             "run_text": bool(i.get("run_text")), "tool": i["tool"],
              "run": advice.get("run") or advice.get("latest_run"), "estimate": i.get("estimate")} for i in picked]
 
 

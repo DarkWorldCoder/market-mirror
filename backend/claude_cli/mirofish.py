@@ -2816,7 +2816,7 @@ def cmd_advise(c: Optional[Client], a) -> Any:
         runs = os.path.dirname(os.path.abspath(a.run_dir))
         run = os.path.basename(os.path.abspath(a.run_dir))
     try:
-        out = adv.advise(runs, run, scope=a.scope)
+        out = adv.advise(runs, run, scope=a.scope, allowed=adv._tools().refusal)   # never suggest what the chat refuses
     except ValueError as e:
         raise CLIError(str(e))
     if a.explain:

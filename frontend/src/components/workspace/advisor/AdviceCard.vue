@@ -10,7 +10,7 @@
     <header class="advice-head">
       <Lightbulb :size="16" aria-hidden="true" />
       <h3 :id="headingId">{{ heading }}</h3>
-      <VerdictBadge v-if="decision" :decision="decision" size="sm" />
+      <VerdictBadge v-if="decision" :decision="decision" :label="derived ? `${decisionText(decision)} (derived)` : ''" size="sm" />
     </header>
 
     <div v-if="loading" class="advice-loading"><ShimmerSkeleton :lines="5" height="12px" /><span class="advice-sr">Reading the saved run</span></div>
@@ -108,6 +108,7 @@ import { CircleAlert, FlaskConical, Layers, Lightbulb, ShieldQuestion, Sparkles,
 import FxEmptyState from '../../fx/FxEmptyState.vue'
 import ShimmerSkeleton from '../../fx/ShimmerSkeleton.vue'
 import VerdictBadge from '../../fx/VerdictBadge.vue'
+import { decisionText } from '../../../workspace/compareRuns.js'
 import { GRADE_TEXT, areaLabel, chipAction, chipTitle, costText, fetchAdvice, trustLines, valueText } from '../../../workspace/advisor.js'
 
 const props = defineProps({
@@ -133,6 +134,7 @@ const heading = computed(() => {
   return `What to do next: ${d.title || d.run}`
 })
 const decision = computed(() => data.value?.decision?.decision || '')
+const derived = computed(() => !!data.value?.decision?.derived)   // no saved decision: derived from the answers
 const best = computed(() => data.value?.best_next || null)
 const worked = computed(() => (data.value?.worked || []).slice(0, 4))
 const didnt = computed(() => (data.value?.didnt || []).slice(0, 5))

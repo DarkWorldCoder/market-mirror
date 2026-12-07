@@ -22,13 +22,15 @@ export function adviceRequest(rest = '', { runs = [], run = '' } = {}) {
 }
 
 /**
- * How a chip acts on click. A chip that still needs words from the user (a price, a message, a link) fills the
- * composer and waits; a complete request may send. Spend always reaches the approval card, because the chat agent
- * asks before any paid step. Same field name as the shared chip helper (`action: 'fill' | 'send'`).
+ * How a chip acts on click. A chip that still needs words from the user (a price, a message, a link), or whose prompt
+ * quotes text read from the run's files (`run_text`: an idea title, an objection or segment name), fills the composer
+ * so the person reads it first; only a complete request with no run text may send. Spend always reaches the approval
+ * card, because the chat agent asks before any paid step. Same field name as the shared chip helper
+ * (`action: 'fill' | 'send'`).
  */
 export function chipAction(chip) {
   if (!chip || typeof chip !== 'object') return 'fill'
-  if (chip.action === 'fill' || chip.needs) return 'fill'
+  if (chip.action === 'fill' || chip.needs || chip.run_text) return 'fill'
   return chip.action === 'send' ? 'send' : 'fill'
 }
 
@@ -71,14 +73,18 @@ export function areaLabel(area) { return AREA_LABELS[area] || String(area || '')
 export const GRADE_TEXT = { A: 'Firm enough to act on', B: 'A solid direction', C: 'A direction only', D: 'A sketch' }
 
 /** The few lines worth reading in the Confidence section: flags first, then fit warnings, then the rest. */
+// lines a short list must never push out: a failed guardrail, no real check, weak market coverage, a derived call
+const MUST_KEEP = /guardrail|real answers|represent less well|derived/i
+
 export function trustLines(conf, limit = 4) {
-  const lines = Array.isArray(conf?.do_not_trust) ? conf.do_not_trust : []
-  return lines.filter(Boolean).slice(0, limit)
+  const lines = (Array.isArray(conf?.do_not_trust) ? conf.do_not_trust : []).filter(Boolean)
+  const first = lines.filter((l) => MUST_KEEP.test(l))
+  return [...first, ...lines.filter((l) => !MUST_KEEP.test(l))].slice(0, Math.max(limit, first.length))
 }
 
 /** Advisor chips under an agent turn (sent on `done`), with at most 3 and only the known fields. */
 export function turnChips(turn) {
   const raw = Array.isArray(turn?.chips) ? turn.chips : []
   return raw.filter((c) => c && c.label && c.prompt).slice(0, 3)
-    .map((c) => ({ id: String(c.id || c.label), label: String(c.label), prompt: String(c.prompt), cost: c.cost === 'spend' ? 'spend' : 'free', action: chipAction(c), run: c.run || '', estimate: c.estimate || null }))
+    .map((c) => ({ id: String(c.id || c.label), label: String(c.label), prompt: String(c.prompt), cost: c.cost === 'spend' ? 'spend' : 'free', action: chipAction(c), run_text: !!c.run_text, run: c.run || '', estimate: c.estimate || null }))
 }

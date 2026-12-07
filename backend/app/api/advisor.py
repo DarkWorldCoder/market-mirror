@@ -6,9 +6,18 @@
                                                               estimate and runs nothing
 
 In team mode a member sees advice only for the runs in their workspace's run index; the track record across runs
-(scorecard, library) scans the whole runs folder, so it is left out there.
+(scorecard, library, norms) scans the whole runs folder, so it is left out there.
+
+/explain is throttled per workspace (EXPLAIN_LIMIT calls per EXPLAIN_WINDOW_S seconds, one at a time) and answers 429
+with retry_after when the limit is reached; nothing is called then.
 """
 from __future__ import annotations
+
+import os
+import threading
+import time
+from collections import deque
+from typing import Deque, Dict
 
 from flask import Blueprint, jsonify, request
 
@@ -20,6 +29,32 @@ from .runs import runs_root
 
 advisor_bp = Blueprint("advisor", __name__)
 logger = get_logger("mirofish.api.advisor")
+
+EXPLAIN_LIMIT = int(os.environ.get("MM_ADVISOR_EXPLAIN_LIMIT") or 6)
+EXPLAIN_WINDOW_S = float(os.environ.get("MM_ADVISOR_EXPLAIN_WINDOW_S") or 600)
+_EXPLAIN_LOCK = threading.Lock()
+_EXPLAIN_CALLS: Dict[str, Deque[float]] = {}
+_EXPLAIN_BUSY: set = set()
+
+
+def _take_slot(workspace: str, now: float):
+    """(ok, retry_after_s): one explain per workspace at a time, EXPLAIN_LIMIT per EXPLAIN_WINDOW_S."""
+    with _EXPLAIN_LOCK:
+        calls = _EXPLAIN_CALLS.setdefault(workspace, deque())
+        while calls and now - calls[0] >= EXPLAIN_WINDOW_S:
+            calls.popleft()
+        if workspace in _EXPLAIN_BUSY:
+            return False, 5
+        if len(calls) >= EXPLAIN_LIMIT:
+            return False, max(1, int(EXPLAIN_WINDOW_S - (now - calls[0])) + 1)
+        calls.append(now)
+        _EXPLAIN_BUSY.add(workspace)
+        return True, 0
+
+
+def _release_slot(workspace: str) -> None:
+    with _EXPLAIN_LOCK:
+        _EXPLAIN_BUSY.discard(workspace)
 
 
 @advisor_bp.before_request
@@ -67,11 +102,18 @@ def explain():
     if body.get("approve_spend") is not True:
         return fail("Explaining the advice makes one model call. Approve the spend first.", 409,
                     code="approval_needed", estimate=est)
+    workspace = auth.workspace_id()
+    allowed, retry = _take_slot(workspace, time.monotonic())
+    if not allowed:
+        return fail(f"Explanations are limited to {EXPLAIN_LIMIT} every {int(EXPLAIN_WINDOW_S // 60)} minutes per "
+                    f"workspace, one at a time. Try again in {retry} s.", 429, code="rate_limited", retry_after=retry)
     from ..utils.llm_client import LLMClient
     try:
         text = LLMClient().chat(advisor.explain_messages(advice), temperature=0.3, max_tokens=700)
     except Exception as e:  # noqa: BLE001 - the provider's message never reaches the user verbatim
         logger.warning("advisor explain failed: %s", type(e).__name__)
         return fail("Your model could not explain the advice right now. The advice card itself is unchanged.", 502)
+    finally:
+        _release_slot(workspace)
     return ok({"explanation": str(text or "").strip()[:4000], "model_calls": 1, "estimate": est,
                "run": advice.get("run"), "kind": advice.get("kind")})

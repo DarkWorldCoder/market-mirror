@@ -1624,6 +1624,28 @@ Request body:
 
 Returns: {n_per_arm, total, days, mde_abs, mde_rel, at_n, mde_by_duration, markdown}
 
+### `GET /api/advisor`
+
+Advice from a run's saved files, no model call (viewer): what worked and what didn't with margins (audience and split-test rates shrunk toward the average), one best next step, 3-5 ideas with cost class, a rough cost from the approval card's own estimate and action fill or send, the real-people check and how far to trust it; scope=workspace counts clear leads across runs (close calls left out, pooled briefs said), the track record and win rates (local mode only); no runs: the first test. Query: run, scope=auto|run|workspace.
+
+Returns: {kind: run_advice|workspace_advice|empty, worked, didnt, best_next, ideas, chips, real_check, confidence, ...}
+
+### `POST /api/advisor/explain`
+
+Editor: the advice in plain words, one model call; 409 with the estimate unless approve_spend is true; at most MM_ADVISOR_EXPLAIN_LIMIT (6) per MM_ADVISOR_EXPLAIN_WINDOW_S (600 s) per workspace, one at a time, else 429 with retry_after.
+
+Request body:
+
+```json
+{
+  "run": "fitloop_launch",
+  "scope": "run",
+  "approve_spend": true
+}
+```
+
+Returns: {explanation, model_calls, estimate, run, kind}
+
 ### `POST /api/simulation/predict`
 
 Predictions with intervals, scaled by the calibration store (synchronous).

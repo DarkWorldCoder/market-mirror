@@ -5568,6 +5568,73 @@
         }
       }
     },
+    "/api/advisor": {
+      "get": {
+        "summary": "Advice from a run's saved files, no model call (viewer): what worked and what didn't with margins (audience and split-test rates shrunk toward the average), one best next step, 3-5 ideas with cost class, a rough cost from the approval card's own estimate and action fill or send, the real-people check and how far to trust it; scope=workspace counts clear leads across runs (close calls left out, pooled briefs said), the track record and win rates (local mode only); no runs: the first test. Query: run, scope=auto|run|workspace",
+        "tags": [
+          "Reliability and prediction"
+        ],
+        "responses": {
+          "200": {
+            "description": "{kind: run_advice|workspace_advice|empty, worked, didnt, best_next, ideas, chips, real_check, confidence, ...}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          }
+        }
+      }
+    },
+    "/api/advisor/explain": {
+      "post": {
+        "summary": "Editor: the advice in plain words, one model call; 409 with the estimate unless approve_spend is true; at most MM_ADVISOR_EXPLAIN_LIMIT (6) per MM_ADVISOR_EXPLAIN_WINDOW_S (600 s) per workspace, one at a time, else 429 with retry_after",
+        "tags": [
+          "Reliability and prediction"
+        ],
+        "responses": {
+          "200": {
+            "description": "{explanation, model_calls, estimate, run, kind}",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "bad request"
+          },
+          "404": {
+            "description": "not found"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              },
+              "example": {
+                "run": "fitloop_launch",
+                "scope": "run",
+                "approve_spend": true
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/simulation/predict": {
       "post": {
         "summary": "Predictions with intervals, scaled by the calibration store (synchronous)",

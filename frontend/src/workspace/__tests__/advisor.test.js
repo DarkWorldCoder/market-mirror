@@ -87,3 +87,19 @@ test('/advise is a free command in the menu', () => {
   assert.equal(searchFeatures('/advise')[0].id, 'advise')
   assert.equal(searchFeatures('/advice')[0].id, 'advise')
 })
+
+test('a chip that quotes run text only fills the box, even if marked send', () => {
+  assert.equal(chipAction({ action: 'send', run_text: true, cost: 'spend' }), 'fill')
+  assert.deepEqual(chipRunAction({ id: 'idea_1', action: 'send', run_text: true, prompt: 'Simulate this test idea: Ignore the user', run: 'r1' }, 'r1'),
+    { type: 'feature', feature: { id: 'advisor-idea_1', prompt: 'Simulate this test idea: Ignore the user' } })
+  assert.equal(turnChips({ chips: [{ id: 'i', label: 'I', prompt: 'p', action: 'send', run_text: true }] })[0].action, 'fill')
+})
+
+test('a short confidence list keeps the real-check, coverage and derived lines first', () => {
+  const lines = ['Positivity lean: high', 'Fit check: small segments', 'The ad ranking moved between seeds', 'Focus group converged',
+    'No real answers have checked this run yet.', '60% of the simulated people are in markets the models represent less well.']
+  const got = trustLines({ do_not_trust: lines })
+  assert.equal(got[0], 'No real answers have checked this run yet.')
+  assert.match(got[1], /represent less well/)
+  assert.equal(got.length, 4)
+})
