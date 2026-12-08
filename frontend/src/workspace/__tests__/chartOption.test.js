@@ -25,6 +25,6 @@ test('without a chart instance there is nothing to clear or draw', () => {
 
 test('EChart.vue applies its option through applyChartOption even when the option is null (#624)', () => {
   const source = readFileSync(fileURLToPath(new URL('../../components/workspace/EChart.vue', import.meta.url)), 'utf8')
-  assert.match(source, /applyChartOption\(chart, props\.option\)/)
+  assert.match(source, /applyChartOption\(chart, props\.option && motionOption\(/)
   assert.doesNotMatch(source, /if \(!el\.value \|\| !props\.option\) return/)
 })

@@ -80,5 +80,5 @@ test('prefersReducedMotion asks the OS query and nothing else', () => {
 
 test('EChart applies motionOption with the OS check before every setOption', () => {
   const source = readFileSync(fileURLToPath(new URL('../../components/workspace/EChart.vue', import.meta.url)), 'utf8')
-  assert.match(source, /chart\.setOption\(motionOption\(props\.option, prefersReducedMotion\(\)\), true\)/)
+  assert.match(source, /applyChartOption\(chart, props\.option && motionOption\(props\.option, prefersReducedMotion\(\)\)\)/)
 })
