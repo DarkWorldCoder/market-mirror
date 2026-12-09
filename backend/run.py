@@ -185,8 +185,19 @@ def startup_errors(host: str, production: bool, local_app: bool = False):
     validation for a public bind or for production deployments.
     """
     bootstrap = local_app and not production and host in ("127.0.0.1", "::1", "localhost")
-    errors = [] if bootstrap else Config.validate()
-    return errors + (Config.production_errors(host) if production else [])
+    errors = Config.setting_errors() if bootstrap else Config.validate()
+    return errors + _port_errors() + (Config.production_errors(host) if production else [])
+
+
+def _port_errors():
+    raw = os.environ.get('FLASK_PORT')
+    if raw is None or not raw.strip():
+        return []
+    try:
+        port = int(raw.strip())
+    except ValueError:
+        return [f"FLASK_PORT must be a whole number (got {raw!r})"]
+    return [] if 0 <= port < 65536 else [f"FLASK_PORT must be between 0 and 65535 (got {raw!r})"]
 
 
 def main():
