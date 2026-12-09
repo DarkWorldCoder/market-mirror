@@ -50,3 +50,18 @@ def test_startup_exits_with_code_1_and_no_traceback_on_a_bad_setting():
     assert out.returncode == 1
     assert "MEMORY_ENTITY_SIMILARITY" in out.stdout and "'high'" in out.stdout
     assert "Traceback" not in out.stderr
+
+
+def test_a_blank_flask_port_means_the_default_in_the_check_and_in_startup():
+    out = _run("import run, json; print(json.dumps([run._port_errors(), run._flask_port()]))", FLASK_PORT="  ")
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [[], 5001]
+    out = _run("import run, json; print(json.dumps([run._port_errors(), run._flask_port()]))", FLASK_PORT=" 8080 ")
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == [[], 8080]
+
+
+def test_the_job_worker_exits_with_code_1_on_a_bad_setting():
+    out = _run("from app.jobs import worker; import sys; sys.exit(worker.main([]))", COGNEE_INGEST_BATCH="twenty")
+    assert out.returncode == 1
+    assert "COGNEE_INGEST_BATCH" in out.stderr and "'twenty'" in out.stderr
+    assert "Traceback" not in out.stderr

@@ -189,15 +189,18 @@ def startup_errors(host: str, production: bool, local_app: bool = False):
     return errors + _port_errors() + (Config.production_errors(host) if production else [])
 
 
-def _port_errors():
+def _flask_port() -> int:
+    """FLASK_PORT as a number; unset or blank means 5001. Raises ValueError on anything else."""
     raw = os.environ.get('FLASK_PORT')
-    if raw is None or not raw.strip():
-        return []
+    return int(raw.strip()) if raw is not None and raw.strip() else 5001
+
+
+def _port_errors():
     try:
-        port = int(raw.strip())
+        port = _flask_port()
     except ValueError:
-        return [f"FLASK_PORT must be a whole number (got {raw!r})"]
-    return [] if 0 <= port < 65536 else [f"FLASK_PORT must be between 0 and 65535 (got {raw!r})"]
+        return [f"FLASK_PORT must be a whole number (got {os.environ.get('FLASK_PORT')!r})"]
+    return [] if 0 <= port < 65536 else [f"FLASK_PORT must be between 0 and 65535 (got {os.environ.get('FLASK_PORT')!r})"]
 
 
 def main():
@@ -218,7 +221,7 @@ def main():
     # 创建应用
     app = create_app()
 
-    port = int(os.environ.get('FLASK_PORT', 5001))
+    port = _flask_port()
     if production:
         serve_production(app, host, port)
     else:
