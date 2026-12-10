@@ -1,6 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { actionsByRound, buildResponses, filterResponses, plainLabel, summarizeResponses } from '../responses.js'
+import { actionsByRound, buildResponses, filterResponses, plainLabel, summarizeResponses, verdictsByAgent } from '../responses.js'
+
+test('map verdicts match Buyer responses: an unknown would-convert value is not counted as maybe', () => {
+  const responses = [
+    { agent_id: 1, answer: { would_convert: 'Yes', main_objection: 'Price' } },
+    { agent_id: 2, answer: { would_convert: 'definitely', main_objection: 'Price' } },
+    { agent_id: 3, answer: { would_convert: 'maybe ', main_objection: 'Price' } },
+    { agent_id: 4, answer: { main_objection: 'Price' } }
+  ]
+  const map = verdictsByAgent(responses)
+  assert.deepEqual(map, { 1: 'yes', 3: 'maybe' })
+  const s = summarizeResponses(buildResponses({ survey: { responses }, index: [] }))
+  assert.deepEqual(s.verdicts, { yes: 1, maybe: 1, no: 0 })
+  assert.equal(Object.values(map).filter((v) => v === 'maybe').length, s.verdicts.maybe)
+})
 
 const index = [{ agent_id: 1, name: 'Asha', segment: 'Students', country: 'India', city: 'Pune' }, { agent_id: 2, name: 'Ben', segment: 'Parents', country: 'Kenya' }]
 const survey = { responses: [

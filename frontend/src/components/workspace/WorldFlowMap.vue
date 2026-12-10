@@ -183,6 +183,7 @@ import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, pl
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
 import { availableBasemaps, loadMapConfig } from '../../workspace/mapConfig'
 import { feedEdges, plainDid } from '../../workspace/runActivity'
+import { verdictsByAgent } from '../../workspace/responses.js'
 import { plural } from '../../workspace/plural.js'
 import { prefersReducedMotion } from '../../workspace/charts.js'
 
@@ -268,15 +269,10 @@ const stepFeed = computed(() => firstOf(stepThoughts.value, feedShown.value))
 const activeIds = computed(() => new Set([...stepEdges.value.map((e) => String(e.from)), ...stepThoughts.value.filter((t) => !t.account).map((t) => String(t.agent_id))]))
 const feedTitle = computed(() => ({ before: 'Thinking while scrolling', after: 'What they said afterwards', all: 'Everything written in the rounds' })[current.value?.id] || (current.value ? 'Written this round' : 'What people wrote'))
 
-const verdictById = computed(() => {
-  const out = {}
-  for (const r of props.responses || []) {
-    const v = String(r?.answer?.would_convert || '').toLowerCase()
-    if (r && r.agent_id !== undefined && v) out[String(r.agent_id)] = /^(yes|maybe|no)$/.test(v) ? v : 'maybe'
-  }
-  return out
-})
-const hasVerdicts = computed(() => Object.keys(verdictById.value).length > 0)
+// same rule as Buyer responses (verdictOf): an answer that is not yes, maybe or no is "Not asked", not maybe
+const verdictById = computed(() => verdictsByAgent(props.responses))
+// any survey answer, including unknown ones, so an unknown-only run still shows its "Not asked" state; counts use verdictById
+const hasVerdicts = computed(() => (props.responses || []).some((r) => String(r?.answer?.would_convert ?? '').trim() !== ''))
 // each person at their city when the gazetteer knows it, otherwise spread around their country's centre
 const located = computed(() => {
   const idx = gazetteer.value, found = {}, centres = {}, counts = {}, out = {}
