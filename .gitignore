@@ -79,3 +79,11 @@ scenarios/
 
 # MarketMirror-Bench downloads and summaries (human data stays out of the repo)
 benchmarks/bench/cache/
+
+# run index cache files (backend/app/services/run_index), never inside a run folder but ignored anywhere
+*.run_index.sqlite
+*.run_index.sqlite.lock
+.run_index.sqlite
+*.run_index.sqlite.tmp-*
+*.run_index.sqlite.json
+*.run_index.sqlite.failed

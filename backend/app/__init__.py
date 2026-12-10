@@ -29,6 +29,17 @@ def _cors_origins():
     return None if Config.is_production() else _DEV_CORS_ORIGINS
 
 
+def _prune_run_indexes():
+    """[run-index] At startup, in the background: delete cached run indexes whose run folder is gone."""
+    import threading
+
+    def work():
+        from .api.runs import runs_root
+        from .services.run_index import store
+        store.maybe_prune(runs_root(), force=True)
+    threading.Thread(target=work, name="run-index-prune", daemon=True).start()
+
+
 def create_app(config_class=Config):
     """Flask应用工厂函数"""
     app = Flask(__name__)
@@ -130,6 +141,9 @@ def create_app(config_class=Config):
     app.register_blueprint(jobs_bp)
     from .api.abtest import abtest_bp
     app.register_blueprint(abtest_bp)
+    from .api.run_index import run_index_bp      # [run-index] results, queries, search and graph per saved run
+    app.register_blueprint(run_index_bp)
+    _prune_run_indexes()                          # [run-index] drop the cached index of runs deleted while stopped
 
     # Team mode fails at start, not at the first sign-in, when its password hasher or database is missing.
     from . import auth
