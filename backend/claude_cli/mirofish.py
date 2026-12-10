@@ -337,8 +337,10 @@ def _poll_loop(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str,
 
 def read_text_arg(v: Optional[str]) -> Optional[str]:
     if v and v.startswith("@"):
-        with open(v[1:], "r", encoding="utf-8") as f:
-            return f.read().strip()
+        try:
+            return market_cli.read_arg_file(v).strip()
+        except market_cli.ArgFileError as e:
+            raise CLIError(str(e)) from None
     return v
 
 
@@ -4909,7 +4911,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if c is not None and getattr(a, "emotions", None):
             c.emotions = a.emotions
         result = COMMANDS[a.cmd](c, a)
-    except CLIError as e:
+    except (CLIError, market_cli.ArgFileError) as e:
         print(json.dumps({"success": False, "error": str(e)}, ensure_ascii=False), flush=True)
         log(f"error: {e}")
         return 1
