@@ -281,6 +281,28 @@ class PostMockTests(unittest.TestCase):
                 html = feed_view.post_mock({"platform": "reddit", "page": page, "text": "hello"}, {})
                 self.assertIn(f">{expected} · ", html)
 
+    def test_glyphs_hidden_and_counts_labelled_per_platform(self):
+        import re
+        glyphs = "♡♥💬➤🔖➦🔁▲▼⬆›▶▦◼🌐👍"
+        hidden = '<span aria-hidden="true">'
+        cr_base = {"text": "Try it today", "headline": "Try it", "cta": "Shop", "format": "video", "page": "Acme Co"}
+        m = {"reactions": {"like": 3, "upvote": 5, "downvote": 1}, "comments": 4, "saves": 2, "shares": 6,
+             "comments_list": [{"name": "Ann (parent)", "segment": "Mums", "text": "Nice"}]}
+        for platform in ("instagram", "reddit", "tiktok", "x", "facebook", "linkedin"):
+            with self.subTest(platform=platform):
+                html = feed_view.post_mock(dict(cr_base, platform=platform), m)
+                bare = []
+                for g in glyphs:
+                    for mt in re.finditer(re.escape(g), html):
+                        before = html[:mt.start()]
+                        start = before.rfind(hidden)
+                        if start < 0 or "</span>" in before[start:]:
+                            bare.append(g)
+                self.assertFalse(bare, f"{platform}: glyph without aria-hidden {bare}")
+                unlabelled = [mt.group(0) for mt in re.finditer(r'data-count="\w+"[^>]*>\d+</(?:span|b)>(.{0,80})', html, re.S)
+                              if "pm-sr" not in mt.group(1) and not re.match(r"\s*(likes|comments|shares|saves)", mt.group(1))]
+                self.assertFalse(unlabelled, f"{platform}: count without text label")
+
 
 if __name__ == "__main__":
     unittest.main()
