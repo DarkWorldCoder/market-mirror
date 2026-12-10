@@ -6,6 +6,16 @@ const VERDICTS = ['yes', 'maybe', 'no']
 const norm = (v) => String(v ?? '').trim().toLowerCase()
 export const verdictOf = (v) => (VERDICTS.includes(norm(v)) ? norm(v) : '')
 
+/** agent_id -> yes | maybe | no for every survey answer with a valid would-convert value; other values are left out. */
+export function verdictsByAgent(responses) {
+  const out = {}
+  for (const r of responses || []) {
+    const v = verdictOf(r?.answer?.would_convert)
+    if (r && r.agent_id !== undefined && v) out[String(r.agent_id)] = v
+  }
+  return out
+}
+
 /** One row per thing a person said or thought. */
 export function buildResponses({ survey, feed, stream, index } = {}) {
   const byId = new Map((index || []).map((p) => [String(p.agent_id), p]))
