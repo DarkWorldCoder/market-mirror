@@ -184,6 +184,7 @@ import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
 import { availableBasemaps, loadMapConfig } from '../../workspace/mapConfig'
 import { feedEdges, plainDid } from '../../workspace/runActivity'
 import { plural } from '../../workspace/plural.js'
+import { prefersReducedMotion } from '../../workspace/charts.js'
 
 const props = defineProps({
   index: { type: Array, default: () => [] },
@@ -211,7 +212,7 @@ const basemaps = [
   { id: 'simple', label: 'Simple', icon: Layers, hint: 'Country shapes only; works offline' }
 ]
 let timer = null
-const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+const reduced = prefersReducedMotion()
 
 const people = computed(() => props.index.filter((r) => (r.kind || 'persona') === 'persona'))
 const allById = computed(() => Object.fromEntries(props.index.map((r) => [String(r.agent_id), r])))

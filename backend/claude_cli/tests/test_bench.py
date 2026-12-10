@@ -385,6 +385,40 @@ class CLI(unittest.TestCase):
         self.assertIn("twin_1.json", err.getvalue())
         self.assertIn("--fetch", err.getvalue())
 
+    def test_result_records_the_data_hash_and_licence(self):
+        import hashlib
+
+        def run_upworthy():
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = mirofish.main(["bench", "--suite", "upworthy", "--data", CSV, "--out", d, "--methods", "generic_reader"])
+            self.assertEqual(code, 0)
+            with open(os.path.join(d, "bench_upworthy.json"), encoding="utf-8") as f:
+                return json.load(f)
+
+        first, second = run_upworthy(), run_upworthy()
+        self.assertIn("data", first, "bench result has no data block")
+        self.assertEqual(first["data"]["sha256"], hashlib.sha256(open(CSV, "rb").read()).hexdigest())
+        self.assertEqual(first["data"]["sha256"], second["data"]["sha256"])
+        self.assertEqual(first["data"]["rows"], second["data"]["rows"])
+        self.assertGreater(first["data"]["rows"], 0)
+        self.assertEqual(first["data"]["licence"], "CC BY 4.0")
+        self.assertTrue(first["data"]["source_url"].startswith("https://"))
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for p in range(3):
+            with open(os.path.join(d, f"twin_{p}.json"), "w") as f:
+                json.dump(with_demographics(twin_row(p, [1, 2, 2]), f"R{p}"), f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(mirofish.main(["bench", "--suite", "twin2k", "--cache", d, "--out", d, "--n", "3", "--items", "3"]), 0)
+        with open(os.path.join(d, "bench_twin2k.json"), encoding="utf-8") as f:
+            twin = json.load(f)["data"]
+        self.assertEqual(twin["rows"], 3)
+        self.assertEqual(len(twin["sha256"]), 64)
+        self.assertEqual(twin["licence"], "CC BY 4.0")
+
     def test_panel_without_run_dir_logs_warning(self):
         from unittest import mock
 

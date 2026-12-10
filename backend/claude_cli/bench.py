@@ -48,6 +48,34 @@ SALT = "marketmirror-bench-v1"
 Complete = Callable[[str, str], Tuple[str, Dict[str, Any]]]
 TWIN_ROWS_URL = ("https://datasets-server.huggingface.co/rows?dataset=LLM-Digital-Twin/Twin-2K-500&config=wave_split"
                  "&split=data&offset={offset}&length={length}")
+DATA_LICENCE = "CC BY 4.0"
+UPWORTHY_SOURCE_URL = "https://osf.io/jd64p/"            # the packages CSV (Matias et al. 2021)
+TWIN_SOURCE_URL = "https://huggingface.co/datasets/LLM-Digital-Twin/Twin-2K-500"
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def upworthy_data(path: str) -> Dict[str, Any]:
+    """The data block for an Upworthy result: SHA-256 of the packages CSV and its data rows."""
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        rows = sum(1 for _ in csv.DictReader(f))
+    return {"sha256": _sha256_file(path), "rows": rows, "licence": DATA_LICENCE, "source_url": UPWORTHY_SOURCE_URL}
+
+
+def twin_data(files: Sequence[str]) -> Dict[str, Any]:
+    """The data block for a Twin-2K-500 result: one SHA-256 over the cache files, taken in sorted name order."""
+    h = hashlib.sha256()
+    for f in sorted(files, key=os.path.basename):
+        h.update(os.path.basename(f).encode("utf-8") + b"\0" + _sha256_file(f).encode("ascii") + b"\n")
+    return {"sha256": h.hexdigest(), "rows": len(files), "licence": DATA_LICENCE, "source_url": TWIN_SOURCE_URL}
+
+
 PRICE_PER_MTOK = {"input": 1.0, "output": 5.0}       # Claude Haiku 4.5 list price, for the estimate only
 
 
