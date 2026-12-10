@@ -47,7 +47,7 @@ import { Compass, Ellipsis, Locate, Maximize2, Minimize2, Minus, Plus, WifiOff }
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
-import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { OFFLINE_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
 import { canGoFullscreen } from '../../workspace/fullscreen'
 import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
@@ -76,7 +76,7 @@ let headsAt = -Infinity // time of the last mm-heads update (throttled, see mapH
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
 // tile hosts come from the server (MM_MAP_TILES); "off" leaves only the offline map and makes no outside requests
-let cfg = DEFAULT_MAP_CONFIG
+let cfg = OFFLINE_MAP_CONFIG
 const withGlyphs = (style) => (cfg.glyphs ? { ...style, glyphs: cfg.glyphs } : style)
 function simpleStyle(dark) {
   return withGlyphs({
