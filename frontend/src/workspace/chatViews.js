@@ -16,6 +16,7 @@ export const CHAT_VIEWS = {
   landing: { kind: 'run', tab: 'landing', label: 'Landing page' },
   brain_response: { kind: 'run', tab: 'brain', label: 'Brain response' },
   compare: { kind: 'compare', label: 'Compare runs' },
+  experiments: { kind: 'workspace', label: 'All experiments' },
   dashboard_map: { kind: 'workspace', label: 'Audience map across runs', simulated: true },
   insights: { kind: 'workspace', label: 'Dashboard insights', simulated: true },
   projects: { kind: 'workspace', label: 'Projects' },
@@ -97,6 +98,7 @@ export function viewIntro(spec, title = '') {
     case 'brain_response': return `The predicted brain response for ${name} (research model, shown beside the simulated buyers, never given to them). No model call.`
     case 'audience': case 'world_map': return `The audience and world map for ${name}, read from the saved run with no model call. ${sim}`
     case 'results': case 'reports': return `The results for ${name}, read from the saved run with no model call. Use the tabs to look around. ${sim}`
+    case 'experiments': return 'Every experiment you have run, from your saved runs with no model call. Open any run here, or pick two to compare them.'
     case 'dashboard_map': return 'Where the simulated audiences of all your saved runs live, from saved files with no model call. People are invented; places are where they were set.'
     case 'insights': return spec.panel ? `${INSIGHT_PANELS[spec.panel]}, from your saved runs with no model call.` : 'The dashboard, here in the chat: what your saved runs add up to, read with no model call. Simulated numbers are directions, not measurements.'
     case 'projects': return 'Your projects. Opening one starts a chat with its context; nothing is sent until you write.'
@@ -151,6 +153,11 @@ export function runNamed(phrase, runs = [], { exact = false } = {}) {
 }
 
 const SIMPLE = [
+  // everything across runs: the all-experiments overview
+  [/^(?:overview|experiments overview|overview of (?:all )?(?:my )?(?:experiments|runs|tests)|all (?:my )?experiments|every experiment|my experiments)$/, { view: 'experiments' }],
+  [new RegExp(`^${SHOW}(?: my| all)? (?:experiments|all (?:my )?experiments|every experiment|experiments overview|overview|overview of (?:all )?(?:my )?(?:experiments|runs|tests))$`), { view: 'experiments' }],
+  [/^what (?:have|did) (?:i|we) (?:tested|test|tried|try|run|ran)(?: so far)?$/, { view: 'experiments' }],
+  [/^(?:everything|all) (?:i|we)(?:'ve| have) (?:tested|tried|run)(?: so far)?$/, { view: 'experiments' }],
   // money and settings: no run needed
   [new RegExp(`^(?:what'?s|what is|how much is|${SHOW}|check)(?: my| the)? (?:model )?(?:spend|spending|spend so far|spend cap|spending cap|spending limit|spend limit)(?: so far)?$`), { view: 'spend' }],
   [/^how much (?:have|did|has) (?:i|we|it|everything) (?:spent|spend|cost)(?: so far)?$/, { view: 'spend' }],
@@ -274,4 +281,13 @@ export function slashView(view, rest = '', { runs = [], run = '' } = {}) {
     if (panel) base.panel = panel
   }
   return { ...viewSpec(base), ...(CHAT_VIEWS[view]?.kind === 'run' && !target ? { needsRun: true } : {}) }
+}
+
+/**
+ * A message that asks simulated people something or runs a focus group ("Ask Ishita (simulated person 368) from …:",
+ * "Run a focus group with simulated buyers from … about …"). These go to the chat agent, which shows the cost first.
+ */
+export function asksPeople(text) {
+  const t = String(text || '').trim()
+  return /^run a focus group\b/i.test(t) || /^ask\b[^\n]{0,240}\b(?:simulated (?:person|people|buyers?)|buyers?|personas?|customers?)\b/i.test(t)
 }

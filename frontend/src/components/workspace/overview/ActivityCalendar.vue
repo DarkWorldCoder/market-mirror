@@ -1,7 +1,7 @@
 <template>
-  <section class="ovi-panel" aria-labelledby="ovi-cal-heading">
+  <section class="ovi-panel" :aria-labelledby="headingId">
     <div class="ovi-head">
-      <div><h2 id="ovi-cal-heading"><CalendarDays :size="16" aria-hidden="true" />When you ran experiments</h2></div><InfoHint label="About this calendar">Saved runs per day over the last six months. Pick a day to see its runs in the table below.</InfoHint>
+      <div><h2 :id="headingId" :aria-level="headingLevel === 2 ? undefined : headingLevel"><CalendarDays :size="16" aria-hidden="true" />When you ran experiments</h2></div><InfoHint label="About this calendar">Saved runs per day over the last six months. Pick a day to see its runs in the table below.</InfoHint>
       <button v-if="selected" type="button" class="ovi-chip" @click="$emit('select-day', '')"><X :size="13" aria-hidden="true" />Clear day</button>
     </div>
     <p v-if="!cal.shown" class="ovi-empty">No runs in the last six months<template v-if="cal.earlier">; {{ cal.earlier }} older {{ plural(cal.earlier, { one: 'run is', other: 'runs are' }) }} still in the table</template>.</p>
@@ -26,13 +26,15 @@
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import { CalendarDays, X } from 'lucide-vue-next'
 import { calendarWeeks, dayLabel } from '../../../workspace/overviewInsights.js'
 import { plural } from '../../../workspace/plural.js'
 import InfoHint from '../InfoHint.vue'
 
-const props = defineProps({ activity: { type: Array, default: () => [] }, selected: { type: String, default: '' } })
+const props = defineProps({ activity: { type: Array, default: () => [] }, selected: { type: String, default: '' }, headingLevel: { type: Number, default: 2 } })
+// [chat-inline] headingLevel: the level this panel's heading has where it is shown (4 inside a chat card)
+const headingId = `ovi-cal-heading-${useId()}`
 defineEmits(['select-day'])
 const hover = ref(null)
 const cal = computed(() => calendarWeeks(props.activity, new Date(), 26))

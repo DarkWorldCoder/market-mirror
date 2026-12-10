@@ -7,7 +7,7 @@
       <CircleAlert v-else :size="14" aria-hidden="true" />
       <b>{{ card.label || card.tool }}</b>
       <span class="agent-tool-cost" :class="card.cost">{{ costLabel(card.cost) }}</span>
-      <SimulatedBadge v-if="simulated && card.status === 'completed'" />
+      
       <small>{{ statusText }}</small>
     </summary>
     <div class="agent-tool-body">
@@ -31,10 +31,8 @@
 <script setup>
 import { computed } from 'vue'
 import { CircleAlert, CircleCheck, CircleSlash, LoaderCircle } from 'lucide-vue-next'
-import SimulatedBadge from './SimulatedBadge.vue'
-import { argsPreview, costLabel, durationText, isSimulated, lastLines } from '../../../workspace/agentChat.js'
+import { argsPreview, costLabel, durationText, lastLines } from '../../../workspace/agentChat.js'
 const props = defineProps({ card: { type: Object, required: true } })
-const simulated = computed(() => isSimulated(props.card.tool, props.card.simulated))
 const hasArgs = computed(() => props.card.args && Object.keys(props.card.args).length > 0)
 const statusText = computed(() => {
   const c = props.card
@@ -68,7 +66,7 @@ const statusAnnouncement = computed(() => {
 .agent-tool-body h4 { margin: 10px 0 4px; font-size: 11px; font-weight: 550; color: var(--muted); }
 .agent-tool-body pre { margin: 0; padding: 8px 10px; max-height: 220px; overflow: auto; border-radius: 8px; background: var(--panel-2); font-size: 11px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-tool-status-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.agent-tool-error { margin-top: 8px; color: #c2410c; line-height: 1.6; }
+.agent-tool-error { margin-top: 8px; color: color-mix(in srgb, #c2410c 55%, var(--text)); line-height: 1.6; }
 .spin { animation: agent-spin 1.4s linear infinite; }
 @keyframes agent-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }

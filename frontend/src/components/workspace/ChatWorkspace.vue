@@ -18,16 +18,18 @@
 
       </div>
       <div v-else class="direct-messages">
+        <!-- [chat-inline] the page's one heading once the chat has started: its title, for screen readers -->
+        <h1 class="sr-only">{{ chatHeading }}</h1>
         <article v-for="m in messages" :key="m.id" class="direct-message" :class="[m.role,{'other-member':m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id}]">
           <div v-if="m.role === 'assistant'" class="direct-message-label"><MarketMirrorLogo class="direct-mini-mark" :size="23" />MarketMirror</div>
           <MarkdownText v-if="m.role === 'assistant'" :text="m.content" /><div v-else class="direct-message-text">{{ m.content }}</div>
           <p v-if="m.kind === 'comment' || (m.role === 'user' && m.author && m.author.id !== cloudAccount?.account.id)" class="direct-author">{{ m.author?.email || 'You' }}{{ m.kind === 'comment' ? ' · Team note' : '' }}<template v-if="m.created"> · <time :datetime="isoTime(m.created)" :title="fullTime(m.created)">{{ shortTime(m.created) }}</time></template></p>
           <UploadedContext v-if="m.attachedFiles?.length" :files="m.attachedFiles" :theme="theme" />
-          <RunChatCard v-if="m.run_card" :name="m.run_card.run" :initial-tab="m.run_card.tab" :initial-verdict="m.run_card.verdict || ''" :filters="m.run_card.filters || null" :runs="runs" :theme="theme" @action="runCardAction" @loaded="rememberRun" @update:tab="(t) => { m.run_card.tab = t; persist() }" />
+          <RunChatCard v-if="m.run_card" :name="m.run_card.run" :initial-tab="m.run_card.tab" :initial-verdict="m.run_card.verdict || ''" :initial-reports="!!m.run_card.reports" :filters="m.run_card.filters || null" :runs="runs" :theme="theme" @action="runCardAction" @loaded="rememberRun" @update:tab="(t) => { m.run_card.tab = t; persist() }" />
           <ChatViewCard v-if="m.view_card" :spec="m.view_card" :runs="runs" :theme="theme" @panel="openPanel" @feature="selectFeature" @open-run="(run) => openEvidenceInChat(run, 'results')" />
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
-          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" :can-retry="m.id === lastMessageId && !!previousUser(m)" @retry="retryAnswer(m)" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
@@ -44,8 +46,12 @@
           />
           <ConnectedResult v-for="(result,i) in m.tool_results || []" :key="`tool-${i}`" :result="result" :theme="theme" />
           <ChatArtifact v-for="(a,i) in m.artifacts || []" :key="`${a.run}-${a.file}-${i}`" :name="a.run" :file="a.file" :path="a.path || []" :title="a.title || reportTitle(a.file)" :files="artifactFiles[a.run] || []" :theme="theme" />
-          <RouterLink v-if="m.workflow_id" class="direct-plan" :to="`/workflows/${m.workflow_id}`"><FlaskConical /><span><b>Your test draft is ready</b><small>Review the audience, ideas and model usage before running.</small></span><ChevronRight /></RouterLink>
-          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="s" type="button" :disabled="busy" @click="send(s)">{{ s }}</button></div>
+          <!-- [chat-inline] the draft opens here in the chat; the full page stays one secondary link away -->
+          <template v-if="m.workflow_id && !m.experiment_setup">
+            <button type="button" class="direct-plan" @click="m.experiment_setup = { workflow: m.workflow_id }; persist()"><FlaskConical /><span><b>Your test draft is ready</b><small>Open it here to review the audience, ideas and model usage before running.</small></span><ChevronRight /></button>
+            <RouterLink class="direct-plan-full" :to="`/workflows/${m.workflow_id}`">Open full page</RouterLink>
+          </template>
+          <div v-if="m.id === lastMessageId && m.suggestions?.length" class="direct-followups" role="group" aria-label="Suggested questions"><button v-for="s in m.suggestions" :key="String(s.label || s)" type="button" :disabled="busy" :title="chipBehavior(s) === 'fill' ? 'Fills the message box for you to finish' : ''" @click="useSuggestion(s)">{{ s.label || s }}</button></div>
           <div v-if="m.id === lastMessageId && m.role === 'assistant' && nextChips.length" class="direct-followups direct-next" role="group" aria-label="Suggested next steps">
             <span class="direct-next-label">Next steps</span>
             <button v-for="c in nextChips" :key="c.id" type="button" :disabled="busy" :title="c.cost === 'free' ? 'Free: answered from the saved run' : 'Uses model calls. You see the cost and approve it first.'" @click="useChip(c)">{{ c.label }}<small v-if="c.cost !== 'free'">asks first</small></button>
@@ -66,6 +72,7 @@
     <div class="direct-bottom">
       <p v-if="cloudSyncError" class="direct-error" role="status">{{ cloudSyncError }}<button @click="retryCloudSync">Retry sync</button></p>
       <p v-if="error" class="direct-error" role="alert">{{ error }} <button v-if="/model|provider|spend|connection/i.test(error)" @click="settingsOpen = true">Settings</button><button @click="error = ''" aria-label="Dismiss error"><X /></button></p>
+      <p v-if="waiting.pending.value.length" class="direct-context direct-waiting" role="status"><LoaderCircle :size="15" aria-hidden="true" /><span>{{ waiting.pending.value.map((p) => p.label).join(', then ') }} {{ waiting.pending.value.length === 1 ? 'opens' : 'open' }} when the current answer is done.</span><button type="button" @click="waiting.cancel()">Cancel</button></p>
       <p v-if="uploading" class="direct-context" role="status"><LoaderCircle :size="15" />Reading your files…</p>
       <p v-if="retainedContext.omitted" class="direct-context-limit">{{ retainedContext.omitted }} sources do not fit within the 24,000-character context limit.</p>
       <div v-if="selectedRunReview" class="direct-context">
@@ -93,7 +100,7 @@
         </div>
       </div>
         <div v-if="!messages.length" class="direct-starters" :class="{ four: homeStarters.length === 4 }">
-          <button v-for="s in homeStarters" :key="s.title" @click="s.to ? router.push(s.to) : s.action ? selectFeature(s) : send(s.prompt)"><component :is="s.icon" /><span><b>{{ s.title }}</b><small>{{ s.text }}</small></span></button>
+          <button v-for="s in homeStarters" :key="s.title" @click="s.to ? router.push(s.to) : s.action ? selectFeature(s) : useSuggestion(s)"><component :is="s.icon" /><span><b>{{ s.title }}</b><small>{{ s.text }}</small></span></button>
         </div>
         <section v-if="!messages.length && !activeProject && latestRun" class="dw-quick" aria-label="Quick looks at your latest experiment">
           <span class="dw-quick-label" :title="latestRun.title || latestRun.name">Latest: {{ displayTitle(latestRun.title || latestRun.name) }} <small>instant, free</small></span>
@@ -190,12 +197,15 @@ import { useChatCopyFeedback } from '../../workspace/chatCopyFeedback.js'
 import { account, canEdit, signedIn } from '../../workspace/account.js'
 import { reportTitle, savedReportFor } from '../../workspace/resultRouting.js'
 import { CHAT_VIEWS, localViewIntent, slashView, splitSlash, viewIntro, viewTab } from '../../workspace/chatViews.js'
-import { evidencePrompt, localRunIntent, messageRun, nextStepChips, objectionAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
+import { evidencePrompt, funnelAnswer, localRunIntent, messageRun, nextStepChips, objectionAnswer, pricingAnswer, runCardIntro, segmentAnswer, shownChips, tabForView } from '../../workspace/runCard.js'
 import { continueEntries, decisionText, decisionTone, displayTitle, evidenceTitle, findEvidenceChat, isCompareRequest, pickCompareRuns, shortText as shortTitle } from '../../workspace/compareRuns.js'
 import { plural } from '../../workspace/plural.js'
+import { chipAction, chipBehavior } from '../../workspace/chipAction.js' // [chat-inline]
+import { asksPeople } from '../../workspace/chatViews.js' // [chat-inline]
 import { settingsTabForAction } from '../../workspace/agentChat.js'
 import { runLink } from '../../router/index.js'
-import { provideChatNav } from '../../workspace/chatNav.js' // [chatNav]
+import { provideChatNav } from '../../workspace/chatNav.js' // [chat-inline]
+import { createIdleQueue } from '../../workspace/idleQueue.js' // [chat-inline]
 const props = defineProps({ runs: { type: Array, default: () => [] }, provider: { type: Object, default: () => ({}) }, theme: { default: 'light' } })
 const route = useRoute(), router = useRouter(), messages = ref([]), conversationId = ref(''), busy = ref(false), error = ref(''), selectedRun = ref(''), artifactFiles = ref({}), scrollArea = ref(null), context = ref(null), fileInput = ref(null), uploading = ref(false)
 watch(busy, value => window.dispatchEvent(new CustomEvent('mm-chat-status', { detail: { id: conversationId.value, status: value ? 'working' : 'idle' } })))
@@ -222,6 +232,13 @@ const { copiedMessage, copyMessage } = useChatCopyFeedback(() => {
 const retainedContext = computed(() => buildConversationContext(messages.value, context.value, undefined, selectedPage.value))
 const lastAssistantId = computed(() => [...messages.value].reverse().find((m) => m.role === 'assistant')?.id)
 const lastMessageId = computed(() => messages.value.at(-1)?.id)
+// [chat-inline] the chat's title (as the sidebar shows it), else its first message
+const savedTitle = ref('')
+function readSavedTitle() { const saved = conversationId.value ? stored().find((c) => c.id === conversationId.value) : null; savedTitle.value = saved?.customTitle || saved?.title || '' }
+watch(conversationId, readSavedTitle, { immediate: true })
+onMounted(() => window.addEventListener('mm-chats-updated', readSavedTitle))
+onBeforeUnmount(() => window.removeEventListener('mm-chats-updated', readSavedTitle))
+const chatHeading = computed(() => String(savedTitle.value || messages.value.find((m) => m.role === 'user')?.content || 'Chat').slice(0, 120))
 // [chat-inline] the agent's reply message is on screen and shows its own pending line
 const agentAnswering = computed(() => { const last = messages.value.at(-1); return last?.role === 'assistant' && last.agent?.status === 'working' })
 // saved run details (files and summary) for the next-step chips; the run card fills this when it loads
@@ -245,35 +262,69 @@ function useChip(chip) {
   if (busy.value || !chip) return
   if (chip.kind === 'compare') { compareInChat(chip.run, chip.other); return }
   selectedRun.value = chip.run
+  // [chat-inline] a chip that needs the user's words (a price, a question) fills the box; complete ones send
+  const a = chipAction(chip)
+  if (a.behavior === 'fill') { fillComposer(a); return }
   send(chip.prompt, { chip })
+}
+// [chat-inline] every chip source: complete requests send at once, the rest fill the composer (chipAction.js)
+function fillComposer(a) { draft.value = a.text; composer.value?.setValue(a.text); composer.value?.place(a.select) }
+// [chat-inline] a card's draft never wipes what the user is typing: it goes after their text, with its placeholder
+// (or the cursor) selected in its new place
+function offerDraft(a) {
+  const typed = draft.value
+  if (!typed.trim() || typed.trim() === a.text.trim() || typed.trim().startsWith('/')) { fillComposer(a); return }
+  const prefix = `${typed.trimEnd()}\n\n`
+  fillComposer({ text: prefix + a.text, select: [a.select[0] + prefix.length, a.select[1] + prefix.length] })
+}
+// the run a card's draft is about; it becomes the selected run when that draft is sent
+const draftRun = ref('')
+function useSuggestion(chip) {
+  if (busy.value || !chip) return
+  const a = chipAction(chip)
+  if (a.behavior === 'fill') fillComposer(a)
+  else send(a.text)
 }
 // actions from an in-chat run card: asking people and focus groups go to the chat agent, which shows the cost
 // on the approval card before anything runs; comparing is read from saved files
 function runCardAction({ type, run, other, title, person, prompt, panel, feature } = {}) {
   // from a workspace view card shown by the agent: open a full panel, use a skill, or open a run
-  if (type === 'open-panel') { openPanel(panel); return }
-  if (type === 'feature' && feature) { selectFeature(feature); return }
-  if (type === 'open-run' && run) { openEvidenceInChat(run, 'results'); return }
-  if (busy.value || !run) return
+  if (type === 'open-panel') { openPanel(panel); return true }
+  if (type === 'feature' && feature) { selectFeature(feature); return true }
+  if (type === 'open-run' && run) return waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, 'results'), `run:${run}:results`)
+  if (!run) return false
   const label = shortTitle(displayTitle(title || runLabel(run)), 48)
-  if (type === 'compare') { compareInChat(run, other); return }
-  selectedRun.value = run
-  // a person picked in the People tab: the draft names them; nothing is sent until the user presses send
-  if (type === 'ask' && person?.id != null) setDraft(`Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `)
-  else if (type === 'ask') setDraft(`Ask one of the simulated buyers from ${label}: `)
-  else if (type === 'focus') send(`Run a focus group with simulated buyers from ${label}. Show me the cost before anything runs.`, { chip: { kind: 'agent' } })
-  // landing analysis: testing a fix goes to the agent, which asks for approval before it spends; a new test only fills the box
-  else if (type === 'agent-prompt' && prompt) send(prompt, { chip: { kind: 'agent' } })
-  else if (type === 'draft' && prompt) setDraft(prompt)
+  if (type === 'compare') return waiting.run('The comparison', () => compareInChat(run, other), `compare:${run}:${other}`)
+  // [chat-inline] the rest only fill the message box (nothing is sent), so they work while an answer is on its way;
+  // sending a prompt waits for the answer like the other actions
+  if (type === 'agent-prompt' && prompt) return waiting.run('Your request', () => { selectedRun.value = run; send(prompt, { chip: { kind: 'agent' } }) }, `prompt:${run}:${prompt}`)
+  // a person picked in the People tab: the draft names them; nothing is sent until the user presses send.
+  // [chat-inline] the run applies when the message is sent (draftRun), never in the middle of a turn
+  let text = ''
+  if (type === 'ask' && person?.id != null) text = `Ask ${person.name || 'the simulated person'} (simulated person ${person.id}) from ${label}: `
+  else if (type === 'ask') text = `Ask one of the simulated buyers from ${label}: `
+  // a focus group needs its topic: the topic is selected; the agent shows the cost before it runs
+  else if (type === 'focus') text = `Run a focus group with simulated buyers from ${label} about <your topic or questions>. Show me the cost before anything runs.`
+  // landing analysis: a new test only fills the box (testing a fix is sent above, once the chat is idle)
+  else if (type === 'draft' && prompt) text = prompt
+  else return false
+  draftRun.value = run
+  offerDraft(chipAction({ prompt: text, behavior: 'fill' }))
+  return true
 }
-// [chatNav] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+// [chat-inline] anything rendered inside a chat message opens runs, people, focus groups and comparisons here
+// While an answer is on its way, opening a run, comparing or opening a view waits for it and then runs (idleQueue.js);
+// asking a person or a focus group only fills the box, so they work at once. Every handler says whether it acted.
+const openingEvidence = ref(false)
+const waiting = createIdleQueue({ isBusy: () => busy.value || openingEvidence.value, scope: () => conversationId.value })
+watch(() => busy.value || openingEvidence.value, (b) => { if (!b) nextTick(() => waiting.flush()) })
 provideChatNav({
-  openRun: (run, tab) => openEvidenceInChat(run, tab),
+  openRun: (run, tab) => waiting.run(`Opening ${shortTitle(runLabel(run), 40)}`, () => openEvidenceInChat(run, tab), `run:${run}:${tab}`),
   askPerson: (run, person) => runCardAction({ type: 'ask', run, person }),
   focusGroup: (run) => runCardAction({ type: 'focus', run }),
-  compare: (a, b) => compareInChat(a, b),
-  draft: (text) => setDraft(text),
-  openExperiments: () => showView({ view: 'experiments' }, 'Show all my experiments')
+  compare: (a, b) => waiting.run('The comparison', () => compareInChat(a, b), `compare:${a}:${b}`),
+  draft: (text) => { offerDraft(chipAction({ prompt: text, behavior: 'fill' })); return true },
+  openExperiments: () => waiting.run('All experiments', () => showView({ view: 'experiments' }, 'Show all my experiments'))
 })
 async function compareInChat(a, b) {
   if (!a || !b || busy.value) return
@@ -438,16 +489,19 @@ function pickFeature(feature) {
   selectFeature(feature, typed && feature.view ? slash.rest : '')
 }
 function selectFeature(feature, rest = '') {
-  setDraft(''); skillsDismissed.value = true
-  if (feature.view) showView(slashView(feature.view, rest, { runs: props.runs, run: selectedRun.value }), rest ? `${feature.command} ${rest}` : feature.command)
+  skillsDismissed.value = true
+  // [chat-inline] the / menu prepares a request: a prompt fills the box (with any placeholder selected) and is never
+  // sent from here; a view opens from saved files, once an answer in progress is done
+  if (feature.prompt && !feature.view && !feature.action) { fillComposer(chipAction({ ...feature, behavior: 'fill' })); return }
+  setDraft('')
+  if (feature.view) { const spec = slashView(feature.view, rest, { runs: props.runs, run: selectedRun.value }); waiting.run(feature.label || 'This view', () => showView(spec, rest ? `${feature.command} ${rest}` : feature.command)) }
   else if (feature.action === 'settings') settingsOpen.value = true
   else if (feature.action === 'connectors') connectionsOpen.value = true
   else if (feature.action === 'models') openModelPicker()
   else if (feature.action === 'project') createProject()
   else if (feature.action === 'analyze') openWebPreview()
   else if (feature.action === 'experiment') startExperiment()
-  else if (feature.action === 'runs') send('Show my saved runs and reports.')
-  else setDraft(feature.prompt)
+  else if (feature.action === 'runs') waiting.run('Your saved runs', () => send('Show my saved runs and reports.'))
 }
 // The full Settings or Connections panel, from a view card's link (their internals stay on their own pages).
 function openPanel(panel) {
@@ -571,13 +625,13 @@ const STORE = 'mm-conversations-v1'
 let controller = null, ticket = 0
 const starters = [
  { title: 'New experiment', text: 'Choose a test and set it up', icon: Lightbulb, action: 'experiment' },
- { title: 'Explore my audience', text: 'People, responses and 3D views', icon: UsersRound, prompt: 'Show my saved runs so I can explore the simulated audience.' },
- { title: 'Understand the results', text: 'Charts and reports in this chat', icon: ChartNoAxesCombined, prompt: 'Show my saved reports and help me choose a result to explore.' },
+ { title: 'Explore my audience', text: 'People, responses and 3D views', icon: UsersRound, prompt: 'Show my saved runs so I can explore the simulated audience.', behavior: 'send' },
+ { title: 'Understand the results', text: 'Charts and reports in this chat', icon: ChartNoAxesCombined, prompt: 'Show my saved reports and help me choose a result to explore.', behavior: 'send' },
 ]
 const greeting = (() => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening' })()
 const latestRun = computed(() => props.runs[0] || null)
 const homeStarters = computed(() => props.runs.length > 1
-  ? [...starters, { title: 'Compare experiments', text: 'Two runs side by side', icon: GitCompare, prompt: 'Compare my last two experiments' }]
+  ? [...starters, { title: 'Compare experiments', text: 'Two runs side by side', icon: GitCompare, prompt: 'Compare my last two experiments', behavior: 'send' }]
   : starters)
 // these three are answered from the saved run in this browser, without a model call
 const quickLooks = [
@@ -678,6 +732,8 @@ async function loadArtifacts() {
 }
 function openConversation() {
  if (route.query.chat && route.query.chat === conversationId.value) return
+ // [chat-inline] actions waiting for the old chat's answer never run in the chat being opened
+ waiting.cancel(); draftRun.value = ''
  ticket++; controller?.abort(); busy.value = false; error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
  selectedPage.value = null
  selectedRunReview.value = null
@@ -695,6 +751,7 @@ async function scrollBottom() { await nextTick(); if (scrollArea.value) scrollAr
 async function send(text, options = {}) {
  text = typeof text === 'string' ? text.trim() : ''
  if (!text || busy.value) return
+ if (draftRun.value) { selectedRun.value = draftRun.value; draftRun.value = '' } // [chat-inline] a card's draft is about its run
  const analyzeCommand = /^\/(?:analyze|browser|web-analysis)\s+(.+)$/s.exec(text)
  if (analyzeCommand && !options.retryId && answerMode.value !== 'note') {
   const url = webAddress(analyzeCommand[1])
@@ -716,6 +773,9 @@ async function send(text, options = {}) {
   const feature = named(text)
   if (feature) { selectFeature(feature); return }
  }
+ // [chat-inline] asking simulated people or running a focus group always goes to the chat agent (which shows the
+ // cost first), never to a saved-file shortcut that happens to match a word like "pricing" in the question
+ if (!options.chip && asksPeople(text)) options = { ...options, chip: { kind: 'agent' } }
  const retried = options.retryId ? messages.value.at(-1) : null
  if (options.retryId && (retried?.id !== options.retryId || retried.role !== 'user')) return
  const previewUrl = retried?.previewUrl || options.previewUrl
@@ -726,7 +786,9 @@ async function send(text, options = {}) {
  const pinnedReview = answerMode.value === 'team' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun
   ? selectedRunReview.value : null
  const reviewRun = retried ? retried.reviewRun : pinnedReview?.name
- const runName = evidenceRun || reviewRun || selectedRun.value || (!options.chip && localRunIntent(text) ? props.runs[0]?.name || '' : '')
+ // [chat-inline] the newest run answers a plain question only for intents that are not about one selected run
+ const looseIntent = !options.chip && localRunIntent(text)
+ const runName = evidenceRun || reviewRun || selectedRun.value || (looseIntent && !looseIntent.needsRun ? props.runs[0]?.name || '' : '')
  const teamNote = !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !retried && answerMode.value === 'note' && cloudAccount.value
  if (!connected.value && !teamNote) { error.value = signedIn.value && !canEdit.value ? 'You can read this workspace. Ask an owner to make you an editor to start conversations.' : 'Connect your local workspace before starting a conversation.'; return }
  if (text.length > 12000) { error.value = 'Keep your message under 12,000 characters. Use Add context for a document.'; return }
@@ -805,8 +867,11 @@ async function send(text, options = {}) {
    // near-exact questions and "show ..." about the selected run are answered from its saved files
    const intent = options.chip?.kind === 'agent' ? null : localRunIntent(text)
    if (intent) {
-    const content = intent.kind === 'objections' ? objectionAnswer(d.summary) : intent.kind === 'segments' ? segmentAnswer(d.summary) : runCardIntro(intent.tab, runTitle)
-    messages.value.push({ id: uid(), role: 'assistant', content, run_card: { run: runName, tab: intent.tab, ...(intent.verdict ? { verdict: intent.verdict } : {}), ...(intent.kind === 'segments' ? { focus: 'segments' } : {}) } })
+    // [chat-inline] funnel, pricing and the saved reports are answered here too, with the run card under the answer
+    const content = intent.kind === 'objections' ? objectionAnswer(d.summary) : intent.kind === 'segments' ? segmentAnswer(d.summary)
+      : intent.kind === 'funnel' ? `For **${shortTitle(displayTitle(runTitle), 60)}**: ${funnelAnswer(d.summary)}` : intent.kind === 'pricing' ? `For **${shortTitle(displayTitle(runTitle), 60)}**: ${pricingAnswer(d.summary)}`
+      : intent.kind === 'reports' ? `Every saved report of **${shortTitle(displayTitle(runTitle), 60)}**, read with no model call. Open any of them below, or download the full report.` : runCardIntro(intent.tab, runTitle)
+    messages.value.push({ id: uid(), role: 'assistant', content, run_card: { run: runName, tab: intent.tab, ...(intent.verdict ? { verdict: intent.verdict } : {}), ...(intent.kind === 'segments' ? { focus: 'segments' } : {}), ...(intent.kind === 'reports' ? { reports: true } : {}) } })
     return
    }
    if (/\b(3d|world|globe|audience|personas|map|people)\b/i.test(text) && /show|view|explore|visual|map|3d|world|globe/i.test(text)) {
@@ -901,11 +966,10 @@ async function attach(event) {
  } catch(e) { error.value = e.message }
  finally { uploading.value = false; event.target.value = '' }
 }
-let openingEvidence = false
-const evidenceViews = { results: 'Reports', reports: 'Reports', audience: 'Audience', market: 'Audience', world_map: 'Audience', feed: 'Social feed', social_feed: 'Social feed', thinking: 'Buyer responses', activity: 'Activity' }
+const evidenceViews = { results: 'Reports', reports: 'Reports', audience: 'Audience', market: 'Audience', world_map: 'Audience', feed: 'Social feed', social_feed: 'Social feed', thinking: 'Buyer responses', buyer_responses: 'Buyer responses', activity: 'Activity', people: 'People', landing: 'Landing page', brain: 'Brain response', brain_response: 'Brain response' } // [chat-inline] every tab
 async function openEvidenceInChat(name, show = 'reports') {
- if (busy.value || openingEvidence) return
- openingEvidence = true
+ if (busy.value || openingEvidence.value) return
+ openingEvidence.value = true
  try {
   const prompt = evidencePrompt(show)
   // from the home page, reopen the chat that already shows this evidence instead of starting another one
@@ -917,10 +981,10 @@ async function openEvidenceInChat(name, show = 'reports') {
    }
   }
   await send(prompt, { evidenceRun: name, evidenceView: evidenceViews[show] || evidenceViews[tabForView(show)] || 'Reports' })
- } catch (err) { error.value = err.message } finally { openingEvidence = false }
+ } catch (err) { error.value = err.message } finally { openingEvidence.value = false }
 }
 watch(() => [route.query.run, route.query.show], async ([name, show]) => {
- if (typeof name !== 'string' || !name || openingEvidence) return
+ if (typeof name !== 'string' || !name || openingEvidence.value) return
  await nextTick(); await openEvidenceInChat(name, typeof show === 'string' ? show : 'reports')
  const query = { ...route.query }; delete query.run; delete query.show
  await router.replace({path:route.path,query})
@@ -976,6 +1040,8 @@ onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecen
 <style scoped>
 .direct-live{font-size:12px;color:var(--muted);min-width:0}.direct-live summary{cursor:pointer;padding:9px 0}.direct-live ol{list-style:none;padding:0;display:grid;gap:8px;margin:8px 0 14px}.direct-live li{display:flex;align-items:flex-start;gap:8px;line-height:1.6}.direct-live li svg{flex-shrink:0;margin-top:3px}.direct-live li small{display:block;margin-top:4px;white-space:pre-wrap}.direct-announce{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 </style>
+
+<style scoped>.direct-plan{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer;font:inherit}.direct-plan-full{display:inline-flex;margin-top:6px;font-size:12px;color:var(--muted);text-decoration:underline;text-underline-offset:3px}.direct-plan-full:hover{color:var(--text)}</style>
 
 <style scoped>.direct-run-list>button{width:100%;text-align:left;background:var(--panel);color:var(--text);cursor:pointer}.direct-run-list>button span{min-width:0}.direct-run-list>button b{overflow-wrap:anywhere}</style>
 

@@ -6,9 +6,12 @@ import { api } from './api.js'
 // 'approval' goes to the chat agent (one chat-model reply), and anything that runs simulated buyers shows its cost on
 // an approval card first.
 const FREE_ACTIONS = new Set(['settings', 'models', 'connectors', 'project', 'runs'])
+// `behavior` (see chipAction.js): views and actions act at once ('send'); a prompt only fills the composer ('fill'),
+// so picking a skill prepares the request and the user sends it.
 const feature = (id, label, group, description, prompt, extra = {}) => ({
   id, command: `/${id}`, label, group, description, prompt, mode: 'model', ...extra,
-  cost: extra.cost || (extra.view || FREE_ACTIONS.has(extra.action) ? 'free' : 'approval')
+  cost: extra.cost || (extra.view || FREE_ACTIONS.has(extra.action) ? 'free' : 'approval'),
+  behavior: extra.behavior || (extra.view || extra.action || !prompt ? 'send' : 'fill')
 })
 // Every view the app has, opened inline in the chat (the same names as the chat agent's open_view). Free.
 const view = (id, label, description, viewName, aliases = [], extra = {}) =>
@@ -23,7 +26,8 @@ export const featureCatalog = reactive([
   view('landing', 'Landing page analysis', 'Where simulated visitors dropped off and the fixes to test.', 'landing', ['landing-page', 'teardown']),
   view('brain', 'Brain response', 'Predicted brain response to the ads (research model).', 'brain_response', ['brain-response', 'tribe']),
   view('compare', 'Compare runs', 'Two saved runs side by side.', 'compare', ['compare-runs']),
-  view('dashboard', 'Dashboard', 'Audience map and insights across every saved run.', 'insights', ['overview', 'insights-all']),
+  view('experiments', 'All experiments', 'Every run at once: verdicts, people, intent, objections, spend and real checks. Open or compare runs here.', 'experiments', ['overview', 'all-experiments', 'tested']),
+  view('dashboard', 'Dashboard', 'Audience map and insights across every saved run.', 'insights', ['insights-all']),
   view('dashboard-map', 'Audience map across runs', 'Where the people of all your runs live.', 'dashboard_map', ['geo', 'all-audiences']),
   view('insights', 'Insights panel', 'One dashboard panel: /insights objections, intent, audiences, trust, spend, calendar or live.', 'insights', ['panel']),
   view('projects', 'Projects', 'Your projects, each with its own chats and context.', 'projects', ['project-list']),
@@ -107,7 +111,7 @@ export function loadCustomSkills(force = false) {
       const skills = await api('/api/workspace/skills')
       const custom = skills.map(skill => {
         const slug = skill.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 35) || 'skill'
-        return { id: `custom-${skill.id}`, skillId: skill.id, command: `/custom-${slug}-${skill.id.slice(-6)}`, label: skill.name, group: skill.group, description: skill.description, prompt: skill.instructions, instructions: skill.instructions, sourceUrl: skill.source_url, mode: 'model', custom: true, aliases: ['custom', skill.name] }
+        return { id: `custom-${skill.id}`, skillId: skill.id, command: `/custom-${slug}-${skill.id.slice(-6)}`, label: skill.name, group: skill.group, description: skill.description, prompt: skill.instructions, instructions: skill.instructions, sourceUrl: skill.source_url, mode: 'model', custom: true, behavior: 'fill', aliases: ['custom', skill.name] }
       })
       featureCatalog.splice(0, featureCatalog.length, ...builtInFeatures, ...custom)
       featureGroups.splice(0, featureGroups.length, ...new Set(featureCatalog.map(item => item.group)))

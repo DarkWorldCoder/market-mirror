@@ -172,6 +172,8 @@ const props = defineProps({
   name: { type: String, required: true },
   initialTab: { type: String, default: 'results' },
   initialVerdict: { type: String, default: '' },
+  // [chat-inline] open with the list of saved reports showing ("show the reports")
+  initialReports: { type: Boolean, default: false },
   // filters from the chat for the People and Buyer responses tabs ({ country, segment, verdict, objection, query })
   filters: { type: Object, default: null },
   runs: { type: Array, default: () => [] },
@@ -181,7 +183,7 @@ const emit = defineEmits(['action', 'update:tab', 'loaded'])
 const uid = useId()
 const detail = ref(null), loading = ref(true), error = ref('')
 const tab = ref(tabForView(props.initialTab)), visited = reactive(new Set([tab.value]))
-const allReports = ref(false), compareOpen = ref(false), moreOpen = ref(false), downloading = ref(false)
+const allReports = ref(props.initialReports), compareOpen = ref(false), moreOpen = ref(false), downloading = ref(false)
 const results = reactive({ loading: false, error: '', report: null })
 const buyers = reactive({ loading: false, error: '', survey: null, feed: null, stream: null, index: [], loaded: false })
 const activity = reactive({ loading: false, loaded: false, error: '', timeline: [], agents: [], panel: null, index: null })
@@ -327,9 +329,10 @@ function onTabKey(event) {
   nextTick(() => document.getElementById(`${uid}-tab-${next}`)?.focus())
 }
 // another run: forget everything about the previous one, so a failed load never shows the old run's card or errors
-watch(() => props.name, () => {
+watch(() => props.name, (_, before) => {
   runTicket++
-  reads.clear(); allReports.value = false
+  reads.clear()
+  if (before !== undefined) allReports.value = false   // [chat-inline] a card can open with its saved reports showing
   detail.value = null; error.value = ''
   Object.assign(results, { loading: false, error: '', report: null })
   Object.assign(buyers, { loading: false, error: '', survey: null, feed: null, stream: null, index: [], loaded: false })

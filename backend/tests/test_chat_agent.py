@@ -500,3 +500,125 @@ def test_phase_detection():
     assert loop.detect_phase("test these two headlines for busy parents in India", True, []) == "test"
     assert loop.detect_phase("hello", False, []) == "setup"
     assert loop.detect_phase("hello", True, ["analytics"]) == "audience"
+
+
+def test_an_approved_call_that_fails_ends_the_turn_with_a_plain_error():
+    """The ask-a-person bug: the approved ask failed, the turn went back to the model and the browser kept waiting."""
+    ex = FakeExecutor(results={"ask_buyers": ValueError("error: not set up yet (run: mm.sh setup)")})
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", VALID_SPEND["ask_buyers"]),
+                           say("this reply must not be needed")])
+    events = []
+    first = run(ask("Ask person 2: would you pay $9?"), ex, adapter)
+    assert first["status"] == "waiting" and first["pending"]["tool"] == "ask_buyers"
+    second = run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert second["status"] == "failed"
+    assert second["message"] == "Couldn't reach the simulated buyers: error: not set up yet (run: mm.sh setup)"
+    assert second["pending"] is None
+    assert [d["status"] for e, d in events if e == "tool_result"] == ["failed"]
+    assert events[-1][0] == "done" and events[-1][1]["status"] == "failed"
+    assert len(adapter.script) == 1          # no model step after the failure
+
+
+def test_an_approved_ask_shows_the_person_answer_card():
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "The short workouts.",
+             "note": "A simulated person's answer, not a real buyer's."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}),
+                           tool("ask_buyers", {**VALID_SPEND["ask_buyers"], "run": "fitloop_v2"}),
+                           say("Ishita likes the short workouts.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    second = run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert second["status"] == "complete"
+    cards = [d for e, d in events if e == "artifact"]
+    assert cards == [{"kind": "ask", "run": "fitloop_v2", "simulation_id": SIM, "agent_id": 2, "name": "Ishita Deshmukh",
+                      "segment": "Students", "question": "Would you pay $9?", "reply": "The short workouts.", "calls": 1,
+                      "usd": 0.01, "simulated": True}]
+    assert len(ex.calls) == 1
+
+
+def test_a_finished_focus_group_shows_its_card_with_the_run_it_saved_to():
+    job = {"job_id": "j1", "status": "done", "log_tail": [], "result": {
+        "focus_group": "/home/u/mirofish_runs/fitloop_v2/focus_group.json",
+        "shift": {"n": 4, "mean_pre": 3.0, "mean_post": 3.5, "changed": 2, "conformity_flag": False},
+        "themes": ["Price", "Trust"], "usage": {}}}
+    ex = FakeExecutor(results={"ask_buyers": {"job_id": "j1", "result_path": "/x", "status": "running"}}, jobs=[job])
+    args = {"action": "focus_group", "simulation_id": SIM, "guide": ["Is $9 fair?"], "people": 4}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Run a focus group"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    card = next(d for e, d in events if e == "artifact")
+    assert card["kind"] == "focus_group" and card["run"] == "fitloop_v2"
+    assert card["shift"]["mean_post"] == 3.5 and card["themes"] == ["Price", "Trust"] and card["guide"] == ["Is $9 fair?"]
+
+
+def test_the_ask_approval_card_names_the_person_not_the_run_total():
+    """Asking one person showed the run's 3,011 people on the approval card; it names the person and one call."""
+    ex = FakeExecutor()
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", VALID_SPEND["ask_buyers"])])
+    card = run(ask("Ask person 2: would you pay $9?"), ex, adapter)["pending"]
+    assert card["kind"] == "spend" and card["tool"] == "ask_buyers"
+    assert card["people"] == 1 and card["total_calls"] == 1
+    assert card["person"] == {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "India young professionals"}
+    assert card["message"] == "Ask Ishita Deshmukh (India young professionals) one question. One model call writes their answer."
+    assert card["question"] == "Would you pay $9?"
+    # a person the run cannot name still gets a one-person card with the id
+    unknown = T.ask_card({"people": 3011}, {"agent_id": 77, "message": "Hi"}, None)
+    assert unknown["people"] == 1 and unknown["person"]["name"] == "" and unknown["message"].startswith("Ask Person 77 one question.")
+
+
+@pytest.mark.parametrize("sim,expected", [(SIM, "fitloop_v2"), ("sim_old", "fitloop_v1"), ("sim_gone", "")])
+def test_the_answer_card_belongs_to_the_run_of_the_simulation_asked(sim, expected):
+    """ask_buyers rarely names a run; the card's follow-ups must target the run the simulation made, not the run
+    selected in the chat (review of #1009)."""
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "The short workouts."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    args = {"action": "ask", "simulation_id": sim, "agent_id": 2, "message": "Would you pay $9?"}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    card = next(d for e, d in events if e == "artifact")
+    assert card["kind"] == "ask" and card["run"] == expected
+
+
+def test_person_of_skips_a_persona_with_a_bad_id(tmp_path, monkeypatch):
+    from app.api import runs as runs_api
+    from app.services.chat_agent.bridge import Executor
+    (tmp_path / "config.json").write_text(json.dumps({"persona_index": [
+        {"agent_id": "not-a-number", "name": "Broken"}, {"agent_id": None}, "junk",
+        {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}]}), encoding="utf-8")
+    monkeypatch.setattr(runs_api, "_run_dir", lambda name: tmp_path)
+    ex = Executor()
+    monkeypatch.setattr(ex, "runs_for_simulation", lambda sid: ["market3000_mixed"] if sid == "sim_x" else [])
+    assert ex.person_of("sim_x", 368) == {"agent_id": 368, "name": "Ishita Deshmukh", "segment": "India young professionals"}
+    assert ex.person_of("sim_x", 1) is None
+    assert ex.person_of("sim_other", 368) is None
+
+
+def test_the_simulation_beats_a_run_named_in_the_ask():
+    """ask ignores `run`, so a run the model named must not override the run the simulation made."""
+    reply = {"agent_id": 2, "name": "Ishita Deshmukh", "segment": "Students", "reply": "Yes."}
+    ex = FakeExecutor(results={"ask_buyers": reply})
+    args = {"action": "ask", "simulation_id": "sim_old", "agent_id": 2, "message": "Hi", "run": "fitloop_v2"}
+    adapter = FakeAdapter([tool("switch_phase", {"phase": "review"}), tool("ask_buyers", args), say("Done.")])
+    first = run(ask("Ask person 2"), ex, adapter)
+    events = []
+    run(answer(first, {"decision": "run"}), ex, adapter, events)
+    assert next(d for e, d in events if e == "artifact")["run"] == "fitloop_v1"
+
+
+def test_runs_for_simulation_looks_past_the_newest_40(tmp_path, monkeypatch):
+    from app.api import runs as runs_api
+    from app.services.chat_agent.bridge import Executor
+    for i in range(45):
+        d = tmp_path / f"run_{i:02d}"
+        d.mkdir()
+        (d / "run_manifest.json").write_text(json.dumps({"simulation_id": f"sim_{i:02d}"}), encoding="utf-8")
+        os.utime(d, (1_000_000 + i, 1_000_000 + i))
+    monkeypatch.setattr(runs_api, "runs_root", lambda: tmp_path)
+    ex = Executor()
+    assert len(ex.runs()) == 40
+    assert ex.runs_for_simulation("sim_00") == ["run_00"]      # the oldest run, outside the newest 40
+    assert ex.runs_for_simulation("sim_none") == [] and ex.runs_for_simulation(None) == []

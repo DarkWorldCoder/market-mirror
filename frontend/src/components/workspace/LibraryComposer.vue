@@ -49,7 +49,21 @@ onMounted(() => { root = createRoot(host.value); render() })
 onBeforeUnmount(() => { root?.unmount(); root = null })
 function setValue(value) { externalValue.value = String(value ?? ''); revision.value++; render() }
 function focus() { host.value?.querySelector('textarea')?.focus() }
-defineExpose({ setValue, focus })
+// focus the box and select [start, end] once the island has rendered the new text (a chip's placeholder, or the end)
+function place(range) {
+  let tries = 0
+  const apply = () => {
+    const box = host.value?.querySelector('textarea')
+    if (!box) return
+    if (box.value !== externalValue.value && tries++ < 10) { requestAnimationFrame(apply); return }
+    const end = box.value.length
+    const [start, stop] = Array.isArray(range) ? range.map((n) => Math.max(0, Math.min(end, Number(n) || 0))) : [end, end]
+    box.focus()
+    box.setSelectionRange(start, stop)
+  }
+  requestAnimationFrame(apply)
+}
+defineExpose({ setValue, focus, place })
 </script>
 
 <style>

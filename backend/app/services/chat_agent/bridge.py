@@ -185,7 +185,7 @@ class Executor:
         return self.m.job_status(job_id, tail=15)
 
     # ---- estimates ------------------------------------------------------------
-    def runs(self) -> List[Dict[str, Any]]:
+    def _run_paths(self) -> List[Path]:
         from ...api import runs
         root = runs.runs_root()
         if not root.is_dir():
@@ -193,13 +193,55 @@ class Executor:
         paths = [p for p in root.iterdir() if not p.is_symlink() and p.is_dir() and runs.NAME.fullmatch(p.name)
                  and (runs._plain_file(p / "summary.json") or runs._plain_file(p / "run_manifest.json"))]
         paths.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-        return [runs._card(p) for p in paths[:40]]
+        return paths
+
+    def runs(self) -> List[Dict[str, Any]]:
+        from ...api import runs
+        return [runs._card(p) for p in self._run_paths()[:40]]
+
+    def runs_for_simulation(self, simulation_id: Any) -> List[str]:
+        """Every saved run made by this simulation, newest first: all runs, not only the newest 40 runs() lists."""
+        if not isinstance(simulation_id, str) or not simulation_id:
+            return []
+        from ...api import runs
+        out = []
+        for p in self._run_paths():
+            try:
+                if runs._card(p).get("simulation_id") == simulation_id:
+                    out.append(p.name)
+            except (OSError, ValueError):
+                continue
+        return out
 
     def simulation_people(self, simulation_id: str) -> Optional[int]:
         for card in self.runs():
             if card.get("simulation_id") == simulation_id:
                 return self.m._planned_people({"simulation_id": simulation_id, "name": card["name"]})
         return None
+
+    def person_of(self, simulation_id: Any, agent_id: Any) -> Optional[Dict[str, Any]]:
+        """One saved persona ({agent_id, name, segment}) of the run made by this simulation, for the ask approval
+        card; None when the run or the person cannot be read."""
+        try:
+            wanted = int(agent_id)
+            names = self.runs_for_simulation(simulation_id)
+            if not names:
+                return None
+            from ...api import runs
+            with open(runs._run_dir(names[0]) / "config.json", encoding="utf-8") as f:
+                index = (json.load(f) or {}).get("persona_index") or []
+            def same(x: Any) -> bool:
+                # one persona with a bad id is skipped, not a reason to fail the whole lookup
+                try:
+                    return isinstance(x, dict) and int(x.get("agent_id", -1)) == wanted
+                except (TypeError, ValueError):
+                    return False
+            p = next((x for x in index if same(x)), None)
+            if not p:
+                return None
+            return {"agent_id": wanted, "name": str(p.get("name") or "")[:120], "segment": str(p.get("segment") or "")[:120]}
+        except (LookupError, OSError, TypeError, ValueError, StopIteration):
+            return None
 
     def spend_plan(self, name: str, args: Dict[str, Any]) -> Dict[str, Any]:
         if name == "market_test":
