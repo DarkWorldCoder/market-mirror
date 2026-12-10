@@ -550,10 +550,13 @@ def export_files(bundle: Dict[str, Any], mk: Dict[str, Any], report_md: str) -> 
         files["report.md"] = report_md
     survey = bundle.get("survey") or {}
     srows = []
-    meta = {int(r["agent_id"]): r for r in ((bundle.get("config") or {}).get("persona_index") or []) if r.get("agent_id") is not None}
+    meta = {str(r["agent_id"]): r for r in ((bundle.get("config") or {}).get("persona_index") or [])
+            if isinstance(r, dict) and r.get("agent_id") is not None}
     for r in survey.get("responses") or []:
+        if r.get("agent_id") is None:
+            continue
         a = r.get("answer") or {}
-        m = meta.get(int(r.get("agent_id", -1)), {})
+        m = meta.get(str(r["agent_id"]), {})
         srows.append({"agent_id": r.get("agent_id"), "name": r.get("name"), "segment": m.get("segment"), "country": m.get("country"),
                       "age": m.get("age"), "gender": m.get("gender"), "assigned_message": r.get("assigned_message"),
                       **{k: v for k, v in a.items() if k not in ("texts", "ssr")},

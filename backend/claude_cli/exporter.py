@@ -1320,7 +1320,7 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
     index = [r for r in (cfg.get("persona_index") or []) if isinstance(r, dict)]
     survey_by_agent = {}
     for r in (bundle.get("survey") or {}).get("responses") or []:
-        if r.get("answer"):
+        if r.get("agent_id") is not None and r.get("answer"):
             survey_by_agent[r.get("agent_id")] = r["answer"]
     leads = {aid: sc for aid, sc in ((aid, report_view.person_lead_score(a)) for aid, a in survey_by_agent.items())
              if sc is not None}
@@ -1358,7 +1358,8 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
             mk_sections.insert(at, extra)
     people_html = _safe("people", lambda: report_view.people_cards(index, dict(actions_by_agent), survey_by_agent, leads,
                                                                    states_by_agent=behavior_states(bundle))) or ""
-    files = feed_view.export_files(bundle, mk, md)
+    files = _safe("report downloads", lambda: feed_view.export_files(bundle, mk, md),
+                  {"report.md": md} if md else {})
     files["summary.json"] = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
     # a report saved before a guardrail hold must not be republished as a go (the page and the download)
     mr = _safe("guardrail rule (report)", lambda: guardrail_rule().cap_saved_report(bundle.get("market_report"),

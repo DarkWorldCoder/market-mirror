@@ -391,17 +391,17 @@ def _profiles(bundle: Dict[str, Any]) -> List[Dict[str, Any]]:
     return []
 
 
-def agent_meta(bundle: Dict[str, Any]) -> Dict[int, Dict[str, Any]]:
-    """agent_id -> {name, kind, segment, country, communities, age, gender, ...}."""
+def agent_meta(bundle: Dict[str, Any], *, id_type: type[int] | type[str] = int) -> Dict[Any, Dict[str, Any]]:
+    """Index profiles by integer IDs for live runs or by string IDs for saved reports."""
     cfg = bundle.get("config") or {}
-    meta: Dict[int, Dict[str, Any]] = {}
+    meta: Dict[Any, Dict[str, Any]] = {}
     for row in cfg.get("persona_index") or []:
         if isinstance(row, dict) and row.get("agent_id") is not None:
-            meta[int(row["agent_id"])] = dict(row)
+            meta[id_type(row["agent_id"])] = dict(row)
     for i, p in enumerate(_profiles(bundle)):
         aid = p.get("user_id", i)
         try:
-            aid = int(aid)
+            aid = id_type(aid if aid is not None else i)
         except (TypeError, ValueError):
             aid = i
         m = meta.setdefault(aid, {"agent_id": aid})
@@ -415,7 +415,7 @@ def agent_meta(bundle: Dict[str, Any]) -> Dict[int, Dict[str, Any]]:
     return meta
 
 
-def people_ids(meta: Dict[int, Dict[str, Any]]) -> List[int]:
+def people_ids(meta: Dict[Any, Dict[str, Any]]) -> List[Any]:
     personas = [a for a, m in meta.items() if m.get("kind") == "persona"]
     if personas:
         return sorted(personas)
@@ -635,28 +635,30 @@ def provider_agreement(groups: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 
 def analyze(bundle: Dict[str, Any]) -> Dict[str, Any]:
-    meta = agent_meta(bundle)
+    meta = agent_meta(bundle, id_type=str)
     people = people_ids(meta)
     actions = bundle.get("actions") if isinstance(bundle.get("actions"), list) else []
     acted = Counter()
     for a in actions:
-        if str(a.get("action_type") or "").upper() not in ("DO_NOTHING", "REFRESH", "INTERVIEW"):
-            try:
-                acted[int(a.get("agent_id"))] += 1
-            except (TypeError, ValueError):
-                pass
+        action_type = str(a.get("action_type") or "").upper()
+        if a.get("agent_id") is not None and action_type not in ("DO_NOTHING", "REFRESH", "INTERVIEW"):
+            acted[str(a["agent_id"])] += 1
     survey = bundle.get("survey") or {}
     messages = survey.get("messages") or []
     rows = []
     for r in survey.get("responses") or []:
         ans = r.get("answer")
-        if not ans:
+        if not ans or r.get("agent_id") is None:
             continue
-        aid = int(r.get("agent_id"))
+        aid = str(r["agent_id"])
         m = meta.get(aid, {})
         # surveys before #923 recorded no wording: the free-text wording and verdict order followed the agent id
-        wording = r.get("wording") if isinstance(r.get("wording"), dict) else {
-            k: v for k, v in wording_for(aid).items() if k != "convert"}
+        wording = r.get("wording")
+        if not isinstance(wording, dict):
+            try:
+                wording = {k: v for k, v in wording_for(int(aid)).items() if k != "convert"}
+            except ValueError:
+                wording = {}  # Imported string IDs do not encode a wording assignment.
         rows.append({**ans, "agent_id": aid, "name": m.get("name") or r.get("name"), "wording": wording,
                      "assigned": r.get("assigned_message"),
                      "segment": m.get("segment") or "Unassigned", "country": m.get("country") or "Unknown",
@@ -679,7 +681,7 @@ def analyze(bundle: Dict[str, Any]) -> Dict[str, Any]:
         "settle": survey.get("settle") if isinstance(survey.get("settle"), dict) else None,
     }
     # engagement by segment even without a survey
-    seg_people: Dict[str, List[int]] = defaultdict(list)
+    seg_people: Dict[str, List[str]] = defaultdict(list)
     for a in people:
         seg_people[meta[a].get("segment") or "Unassigned"].append(a)
     out["engagement_by_segment"] = sorted(

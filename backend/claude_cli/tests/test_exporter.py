@@ -5,6 +5,7 @@ Run:  python -m unittest discover -s backend/claude_cli/tests -v
 """
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -72,6 +73,31 @@ class ExportTests(unittest.TestCase):
         cls.paths = exporter.export_run_dir(FIXTURE, os.path.join(cls.tmp, "dash.html"))
         with open(cls.paths["html"], encoding="utf-8") as f:
             cls.html = f.read()
+
+    def test_survey_csv_keeps_string_ids_and_matches_numeric_ids(self):
+        with tempfile.TemporaryDirectory() as run:
+            for name, data in {
+                "config": {"persona_index": [{"agent_id": "p12", "kind": "persona", "segment": "Retail"},
+                                             {"agent_id": 0, "kind": "persona", "segment": "Local"}, {}]},
+                "survey": {"responses": [{"agent_id": "p12", "answer": {"interest": 7}},
+                                         {"agent_id": "0", "answer": {"interest": 5}},
+                                         {"answer": {"interest": 9}}, {"agent_id": None}]},
+            }.items():
+                with open(os.path.join(run, name + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+            paths = exporter.export_run_dir(run)
+            self.assertTrue(os.path.isfile(paths["html"]))
+            with open(paths["download:survey_answers.csv"], encoding="utf-8", newline="") as f:
+                self.assertEqual([(r["agent_id"], r["segment"]) for r in csv.DictReader(f)],
+                                 [("p12", "Retail"), ("0", "Local")])
+
+    def test_malformed_feed_session_keeps_dashboard_and_report_downloads(self):
+        bundle = {"feed_test": {"sessions": [{}]}, "report": {"markdown_content": "Saved report"}}
+        page, markdown, _ = exporter.render_dashboard(bundle)
+        self.assertEqual(markdown, "Saved report")
+        self.assertIn('data-dl="report.md"', page)
+        self.assertIn('data-dl="summary.json"', page)
+        self.assertNotIn('data-dl="feed_test_sessions.csv"', page)
 
     def test_outputs_exist(self):
         for p in self.paths.values():
