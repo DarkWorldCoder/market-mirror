@@ -26,6 +26,25 @@ export function allowedBasemap(choice, config) {
   return list.includes(choice) ? choice : list[0]
 }
 
+/**
+ * The switcher's satellite thumbnail: one fixed tile of the configured satellite host (so a team's own
+ * server is the only host the page contacts). Null when the config has not loaded yet, when satellite is
+ * off, or when the template cannot be turned into a plain URL (unknown placeholders, or characters that
+ * would break the CSS url()), so nothing is requested in those cases.
+ */
+export function satellitePreviewUrl(config) {
+  if (!config || !config.satellite) return null
+  const z = 2, x = 2, y = 1
+  const url = config.satellite
+    .replace(/\{z\}/g, String(z))
+    .replace(/\{x\}/g, String(x))
+    .replace(/\{-y\}/g, String(2 ** z - 1 - y))
+    .replace(/\{y\}/g, String(y))
+    .replace(/\{s\}/g, 'a')
+  if (/[{}]/.test(url) || /["\\\r\n]/.test(url)) return null
+  return url
+}
+
 let pending = null
 export function loadMapConfig(url = `${import.meta.env?.BASE_URL || '/'}geo/map-config.json`) {
   if (!pending) {
