@@ -10,6 +10,7 @@
 // workspace theme changes.
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { applyChartOption } from '../../workspace/chartOption.js'
+import { motionOption, prefersReducedMotion } from '../../workspace/charts.js'
 
 const props = defineProps({
   option: { type: Object, default: null },
@@ -31,8 +32,8 @@ async function render() {
     if (disposed || !el.value) return
     if (!chart) chart = echarts.init(el.value, null, { renderer: 'svg' })
   }
-  // the option may have changed while echarts was loading
-  applyChartOption(chart, props.option)
+  // the option may have changed while echarts was loading; reduced motion draws without animation
+  applyChartOption(chart, props.option && motionOption(props.option, prefersReducedMotion()))
 }
 
 onMounted(() => {
