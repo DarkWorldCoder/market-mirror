@@ -317,8 +317,10 @@ async function init() {
   try {
     const kind = resolvedBasemap()
     styleKey = `${kind}:${props.theme}`
+    // on touch screens a one-finger drag scrolls the page; two fingers move the map (read when the map starts, so a device that changes its primary pointer is handled)
+    const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
     m = new maplibre.Map({ container: el.value, style: styleFor(kind), center: [20, 20], zoom: 1.2, attributionControl: { compact: true },
-      cooperativeGestures: false, dragRotate: true, maxPitch: 65, renderWorldCopies: !props.globe })
+      cooperativeGestures: touch, dragRotate: true, maxPitch: 65, renderWorldCopies: !props.globe })
   } catch (err) {
     console.warn('Map could not start:', err?.message || err)
     failed.value = 'This browser cannot draw the map (WebGL is turned off). The list of people below still works.'
