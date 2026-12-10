@@ -28,6 +28,7 @@
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
           <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AutopilotPlanCard v-if="m.autopilot" :plan-id="m.autopilot.id" :runs="runs" :theme="theme" @run-action="runCardAction" @run-loaded="rememberRun" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
@@ -84,7 +85,7 @@
         <SkillPalette ref="skillPalette" :theme="theme" :open="skillsOpen" :query="draft" class="direct-skills" @select="pickFeature" @close="dismissSkills" />
         <div class="direct-composer-wrap">
         <LibraryComposer ref="composer" v-model="draft" :key="conversationId || 'new'" :busy="busy" :disabled="(!connected && answerMode !== 'note') || uploading" :models="modelOptions" :selected-model="selectedModel" :changing="modelsLoading" placeholder="Ask MarketMirror, or type / for tools…" @send="send" @stop="stop" @attach="fileInput?.click()" @connectors="connectionsTab = 'data'; connectionsOpen = true" @choose-run="runPicker?.openPicker()" @skills="openSkills" @browser="openWebPreview" @settings="settingsOpen = true" @model-change="changeModel" />
-        <div class="direct-composer-options"><ChatModePicker v-model="answerMode" v-model:agents="teamAgents" v-model:agentModels="teamModels" :can-comment="!!cloudAccount" :models="modelOptions" :theme="theme" :disabled="busy" @use-brief="addTeamBrief" /><ChatToolPicker v-model="connectorTools" :theme="theme" :disabled="busy" @configure="router.push('/workspace/connectors')" /><RunContextPicker ref="runPicker" v-model="selectedRun" :runs="runs" :disabled="busy" :theme="theme" /></div>
+        <div class="direct-composer-options"><ChatModePicker v-model="answerMode" v-model:agents="teamAgents" v-model:agentModels="teamModels" :can-comment="!!cloudAccount" :models="modelOptions" :theme="theme" :disabled="busy" @use-brief="addTeamBrief" /><AutopilotToggle v-model="autopilot" :chat-id="conversationId" :disabled="busy" /><ChatToolPicker v-model="connectorTools" :theme="theme" :disabled="busy" @configure="router.push('/workspace/connectors')" /><RunContextPicker ref="runPicker" v-model="selectedRun" :runs="runs" :disabled="busy" :theme="theme" /></div>
         </div>
         <div v-if="pastedPage && connected && !busy && !uploading && answerMode !== 'note'" class="direct-web-shortcut">
           <Globe :size="15" aria-hidden="true" />
@@ -175,6 +176,9 @@ import MarkdownText from './MarkdownText.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import AgentTurn from './agent/AgentTurn.vue' // [agent-chat]
 import { agentBody, agentChatEnabled, agentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
+import AutopilotToggle from './AutopilotToggle.vue' // [autopilot]
+import AutopilotPlanCard from './agent/AutopilotPlanCard.vue' // [autopilot]
+import { createPlan, planIntro } from '../../workspace/autopilot.js' // [autopilot]
 import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
@@ -365,6 +369,7 @@ function requestProgress(event, ownTicket) {
 }
 const teamAgents = ref(['market-analyst','critical-reviewer']), teamModels = ref({})
 const answerMode = ref('standard')
+const autopilot = ref(false) // [autopilot] per-chat toggle, off by default
 watch(answerMode, mode => { if (mode !== 'team') selectedRunReview.value = null })
 const connectorTools = ref(null), settingsTab = ref('models'), settingsProvider = ref('')
 function configureModel(provider) { connectionsOpen.value = false; settingsTab.value = 'models'; settingsProvider.value = provider || ''; settingsOpen.value = true }
@@ -763,6 +768,8 @@ async function send(text, options = {}) {
  try {
   await associateProject()
   if (ownTicket !== ticket) return
+  // [autopilot] with Autopilot on, the message is a goal: the server drafts one plan for a single approval
+  if (autopilot.value && answerMode.value === 'standard' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !reviewRun && !page) { await sendToAutopilot(ownTicket, runName); return }
   if (previewUrl) {
    liveEvents.value.push({type:'tool',tool:'browse_page',status:'working',label:'Opening the website'})
    const observation = await api('/api/workspace/browser/observe',{method:'POST',body:{url:previewUrl},signal:controller.signal})
@@ -873,6 +880,10 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  const ownTicket = ++ticket; busy.value = true; error.value = ''; controller = new AbortController(); persist()
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
+}
+async function sendToAutopilot(ownTicket, runName) { // [autopilot]
+ const plan = await createPlan({ sessionId: conversationId.value, goal: messages.value.at(-1).content, model: selectedModel.value, run: runName })
+ if (ownTicket === ticket) messages.value.push({ id: uid(), role: 'assistant', content: planIntro(plan), autopilot: { id: plan.id } })
 }
 function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
