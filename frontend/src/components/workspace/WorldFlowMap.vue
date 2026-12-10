@@ -270,7 +270,8 @@ const feedTitle = computed(() => ({ before: 'Thinking while scrolling', after: '
 
 // same rule as Buyer responses (verdictOf): an answer that is not yes, maybe or no is "Not asked", not maybe
 const verdictById = computed(() => verdictsByAgent(props.responses))
-const hasVerdicts = computed(() => Object.keys(verdictById.value).length > 0)
+// any survey answer, including unknown ones, so an unknown-only run still shows its "Not asked" state; counts use verdictById
+const hasVerdicts = computed(() => (props.responses || []).some((r) => String(r?.answer?.would_convert ?? '').trim() !== ''))
 // each person at their city when the gazetteer knows it, otherwise spread around their country's centre
 const located = computed(() => {
   const idx = gazetteer.value, found = {}, centres = {}, counts = {}, out = {}
