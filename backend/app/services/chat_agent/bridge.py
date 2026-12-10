@@ -139,7 +139,7 @@ class Executor:
             raise ValueError(f"unknown tool {name}")
         ctx = chat_ctx(answers, owner)
         token = self.m.JOB_OWNER.set(ctx.job_owner)       # read by the MCP server's job() on this thread
-        job_token = self.m.JOB_TOKEN.set(self._issue_token(owner) if owner else None)
+        job_token = self.m.JOB_TOKEN.set((lambda: self._issue_token(owner)) if owner else None)   # minted by job()
         try:
             return self.m.call(name, args, ctx)
         except self.m.NeedInput as need:
@@ -202,6 +202,12 @@ class Executor:
             return jobs.owner_token(owner) or None
         except Exception:  # noqa: BLE001 - without a token the job's backend work is simply untagged
             return None
+
+    @staticmethod
+    def revoke_tokens(owner: Dict[str, Any]) -> None:
+        """Forget every token issued for this owner (its step's work has ended)."""
+        from ... import jobs
+        jobs.revoke_owner_tokens(owner)
 
     def job_pid(self, job_id: str) -> Optional[int]:
         """The process id of a background job this process started (its worker leads its own process group)."""

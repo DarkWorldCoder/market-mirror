@@ -4,6 +4,7 @@ OASIS模拟运行器
 """
 
 import os
+import re
 import sys
 import json
 import time
@@ -12,7 +13,7 @@ import threading
 import subprocess
 import signal
 import atexit
-from typing import Dict, Any, List, Optional, Union
+from typing import Dict, Any, List, Optional, Tuple, Union
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -1736,11 +1737,85 @@ class SimulationRunner:
         return ipc_client.check_env_alive()
 
     LIVE_STATUSES = ("starting", "running", "paused", "stopping")
+    RUNNER_SCRIPT = re.compile(r"run_(?:parallel|reddit|twitter)_simulation\.py")
+    KILL_AFTER = 3                       # SIGTERMs to a run this process does not hold before SIGKILL
+    _orphan_stop_tries: Dict[str, int] = {}
+
+    @staticmethod
+    def _proc_available() -> bool:
+        return os.path.isdir("/proc/self")
+
+    @classmethod
+    def _process_info(cls, pid: int) -> Tuple[Optional[str], Optional[float]]:
+        """(command line, start time as a Unix time) of a process: ("", None) when it does not exist, (None, None)
+        when it cannot be told. /proc on Linux, else `ps`."""
+        if cls._proc_available():
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmd = f.read().decode("utf-8", "replace").replace("\0", " ")
+                with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
+                    fields = f.read().rsplit(")", 1)[1].split()
+                with open("/proc/stat", encoding="utf-8") as f:
+                    btime = next(float(line.split()[1]) for line in f if line.startswith("btime"))
+                return cmd, btime + float(fields[19]) / os.sysconf("SC_CLK_TCK")
+            except FileNotFoundError:
+                return "", None
+            except (OSError, ValueError, IndexError, StopIteration):
+                return None, None
+        try:
+            import subprocess
+            out = subprocess.run(["ps", "-o", "lstart=,command=", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=5)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None, None
+        if out.returncode != 0 or not out.stdout.strip():
+            return "", None
+        line = out.stdout.strip()
+        try:                                              # lstart is "Mon Dec  7 10:12:34 2026" (5 fields)
+            parts = line.split()
+            started = time.mktime(time.strptime(" ".join(parts[:5]), "%a %b %d %H:%M:%S %Y"))
+            return " ".join(parts[5:]), started
+        except (ValueError, OverflowError):
+            return line, None
+
+    @classmethod
+    def _is_runner(cls, pid: Any, simulation_id: str, started_at: Optional[str]) -> Optional[bool]:
+        """Whether `pid` is this simulation's OASIS runner: the runner script and the simulation id in its command
+        line, leading its own process group (the runner is started in a new session), and started after the run
+        began (a reused pid is older or a different program). False when it is not (or is gone), None when it
+        cannot be told."""
+        try:
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return None
+        if pid <= 0:
+            return None
+        cmd, proc_start = cls._process_info(pid)
+        if cmd is None:
+            return None
+        if not cmd or not cls.RUNNER_SCRIPT.search(cmd) or simulation_id not in cmd:
+            return False
+        try:
+            if os.getpgid(pid) != pid:
+                return False
+        except ProcessLookupError:
+            return False
+        except OSError:
+            return None
+        if started_at and proc_start is not None:
+            try:
+                run_start = datetime.fromisoformat(str(started_at)).timestamp()
+            except ValueError:
+                run_start = None
+            if run_start is not None and proc_start < run_start - 5:
+                return False                  # the process is older than the run: a reused pid
+        return True
 
     @classmethod
     def run_active_for(cls, simulation_id: str, tag: str) -> bool:
         """Whether the current run of this simulation was started by `tag` and may still be running. Read from
-        run_state.json and its pid, so any process can tell (a queue worker, or the server after a restart)."""
+        run_state.json and its pid (checked to be that run's runner), so any process can tell: a queue worker, or
+        the server after a restart. A runner that cannot be checked counts as running."""
         if not tag:
             return False
         try:
@@ -1749,15 +1824,17 @@ class SimulationRunner:
             return False
         if not state or state.started_by != tag or state.runner_status.value not in cls.LIVE_STATUSES:
             return False
-        if state.process_pid and cls._runner_process_dead(os.path.join(cls.RUN_STATE_DIR, simulation_id)):
+        if state.process_pid and cls._is_runner(state.process_pid, simulation_id, state.started_at) is False:
             return False
         return True
 
     @classmethod
     def stop_run_for(cls, simulation_id: str, tag: str) -> None:
         """Stop the current run of this simulation, only when `tag` started it. A run this process does not hold (a
-        restart left it running) gets SIGTERM to its process group, once its pid is confirmed to be that run."""
+        restart left it running) gets SIGTERM to its process group once its pid is confirmed to be that run's
+        runner, and SIGKILL after KILL_AFTER tries."""
         if not cls.run_active_for(simulation_id, tag):
+            cls._orphan_stop_tries.pop(simulation_id, None)
             return
         process = cls._processes.get(simulation_id)
         if process is not None and process.poll() is None:
@@ -1767,20 +1844,12 @@ class SimulationRunner:
         pid = int(state.process_pid or 0) if state else 0
         if not pid or not hasattr(os, "killpg"):
             return
+        if cls._is_runner(pid, simulation_id, state.started_at) is not True:
+            return                       # not that run's runner (or cannot tell): never signal it
+        tries = cls._orphan_stop_tries.get(simulation_id, 0) + 1
+        cls._orphan_stop_tries[simulation_id] = tries
         try:
-            with open(f"/proc/{pid}/cmdline", "rb") as f:
-                cmd = f.read().decode("utf-8", "replace")
-        except OSError:
-            try:
-                import subprocess
-                out = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5)
-                cmd = out.stdout if out.returncode == 0 else ""
-            except (OSError, subprocess.SubprocessError):
-                cmd = ""
-        if simulation_id not in cmd:
-            return                       # not that run's process (or cannot tell): never signal it
-        try:
-            os.killpg(pid, signal.SIGTERM)
+            os.killpg(pid, signal.SIGKILL if tries > cls.KILL_AFTER and hasattr(signal, "SIGKILL") else signal.SIGTERM)
         except OSError:
             pass
 

@@ -158,13 +158,17 @@ class JobStore:
 
     # ---------------------------------------------------------------- owner tokens
 
-    def save_token(self, token_hash: str, tag: str, keep_s: float = 14 * 86400) -> None:
+    def save_token(self, token_hash: str, tag: str, keep_s: float = 86400) -> None:
         """Remember which owner a job token stands for (the hash only); tokens older than `keep_s` are dropped."""
         now = time.time()
         with self._db(immediate=True) as conn:
             conn.execute("DELETE FROM job_tokens WHERE created_at < ?", (now - keep_s,))
             conn.execute("INSERT OR REPLACE INTO job_tokens (token_hash, tag, created_at) VALUES (?, ?, ?)",
                          (token_hash, tag[:600], now))
+
+    def delete_tokens(self, tag: str) -> None:
+        with self._db(immediate=True) as conn:
+            conn.execute("DELETE FROM job_tokens WHERE tag = ?", (tag,))
 
     def tag_for_token(self, token_hash: str) -> str:
         with self._db() as conn:

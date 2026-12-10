@@ -272,9 +272,17 @@ def owner_token(owner: Any) -> str:
     return token
 
 
+def revoke_owner_tokens(owner: Any) -> None:
+    """Forget the tokens of an owner whose step has ended, so they tag nothing more."""
+    tag = owner_tag(owner)
+    if tag:
+        _STORE.delete_tokens(tag)
+
+
 def _tag() -> str:
-    """The owner of the request that queues a job: only from a token this server issued (X-MM-Job-Token), so no
-    caller can name an owner it was not given. Anything else (including a raw owner) tags nothing."""
+    """The owner of the request that queues a job: only from a token this server issued (X-MM-Job-Token), and only
+    when the request counts against that owner's workspace, so no caller can name an owner it was not given.
+    Anything else (including a raw owner) tags nothing."""
     try:
         from flask import has_request_context, request
         if not has_request_context():
@@ -282,7 +290,13 @@ def _tag() -> str:
         token = request.headers.get("X-MM-Job-Token") or ""
         if not token or len(token) > 200 or not token.isascii():
             return ""
-        return _STORE.tag_for_token(_token_hash(token))
+        tag = _STORE.tag_for_token(_token_hash(token))
+        if not tag:
+            return ""
+        from ..db import repo
+        owner_ws = str(json.loads(tag).get("workspace") or "")
+        want = "local" if owner_ws == repo.LOCAL_WORKSPACE else owner_ws
+        return tag if want and _workspace() == want else ""
     except Exception:  # noqa: BLE001 - bookkeeping: never fails the request
         return ""
 

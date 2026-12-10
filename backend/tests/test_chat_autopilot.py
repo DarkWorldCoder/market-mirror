@@ -42,7 +42,7 @@ class APExecutor(FakeExecutor):
         self.cancelled = []
         self.caps_seen = []
         self.owners = []
-        self.killed, self.sims_stopped, self.sim_busy = [], [], False
+        self.killed, self.sims_stopped, self.sim_busy, self.revoked = [], [], False, []
 
     def call(self, name, args, *, answers=None, allowed_urls=None, approval=None, owner=None):
         self.owners.append((name, copy.deepcopy(owner)))
@@ -92,6 +92,9 @@ class APExecutor(FakeExecutor):
 
     def stop_simulation(self, owner):
         self.sims_stopped.append(copy.deepcopy(owner))
+
+    def revoke_tokens(self, owner):
+        self.revoked.append(copy.deepcopy(owner))
 
     def simulation_busy(self, owner):
         return self.sim_busy
@@ -1515,11 +1518,37 @@ def queue_app(tmp_path, monkeypatch):
     jobs.stop_runner(timeout=5)
 
 
-def _run_state(tmp_path, sim, started_by, pid, status="running"):
+def _run_state(tmp_path, sim, started_by, pid, status="running", started_at=None):
+    import datetime as _dt
     folder = tmp_path / "sims" / sim
     folder.mkdir(parents=True, exist_ok=True)
+    started_at = started_at or (_dt.datetime.now() - _dt.timedelta(seconds=30)).isoformat()
     (folder / "run_state.json").write_text(json.dumps({"simulation_id": sim, "runner_status": status,
-                                                       "process_pid": pid, "started_by": started_by}))
+                                                       "process_pid": pid, "started_by": started_by,
+                                                       "started_at": started_at}))
+
+
+@pytest.fixture
+def runner_proc():
+    """Start a stand-in OASIS runner (the runner script and the simulation id in its argv, its own session)."""
+    import subprocess
+    import sys as _sys
+    import time as _time
+    started = []
+
+    def spawn(sim, script="run_parallel_simulation.py", new_session=True, ignore_term=False):
+        code = ("import signal, time\n" + ("signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" if ignore_term else "")
+                + "time.sleep(60)\n")
+        argv = [_sys.executable, "-c", code, script, "--config", f"/runs/{sim}/simulation_config.json"]
+        proc = subprocess.Popen(argv, start_new_session=new_session)
+        started.append(proc)
+        _time.sleep(0.3)
+        return proc
+    yield spawn
+    for proc in started:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
 
 
 def _dead_pid():
@@ -1529,7 +1558,7 @@ def _dead_pid():
     return proc.pid
 
 
-def test_review6_1_only_live_tagged_jobs_and_runs_this_owner_started_count(queue_app, tmp_path, monkeypatch):
+def test_review6_1_only_live_tagged_jobs_and_runs_this_owner_started_count(queue_app, tmp_path, monkeypatch, runner_proc):
     from app import jobs
     from app.services.chat_agent.bridge import Executor
     from app.services.simulation_runner import SimulationRunner
@@ -1542,29 +1571,32 @@ def test_review6_1_only_live_tagged_jobs_and_runs_this_owner_started_count(queue
     stopped = []
     monkeypatch.setattr(SimulationRunner, "stop_run_for", classmethod(lambda cls, sim, t: stopped.append((sim, t))))
     ex = Executor()
+    runner = runner_proc("sim_r6aaaa")
     # a newer run on the same simulation, started by someone else: never ours
-    _run_state(tmp_path, "sim_r6aaaa", "", os.getpid())
+    _run_state(tmp_path, "sim_r6aaaa", "", runner.pid)
     assert ex.simulation_busy(owner) is False
     ex.stop_simulation(owner)
     assert stopped == []
     # the current run was started by this owner: busy, and stopped
-    _run_state(tmp_path, "sim_r6aaaa", tag, os.getpid())
+    _run_state(tmp_path, "sim_r6aaaa", tag, runner.pid)
     assert ex.simulation_busy(owner) is True
     ex.stop_simulation(owner)
     assert stopped == [("sim_r6aaaa", tag)]
 
 
-def test_review6_2_ownership_is_read_from_run_state_and_its_pid_in_any_process(queue_app, tmp_path, monkeypatch):
+def test_review6_2_ownership_is_read_from_run_state_and_its_pid_in_any_process(queue_app, tmp_path, monkeypatch,
+                                                                              runner_proc):
     from app import jobs
     from app.services import simulation_runner as sr
     owner = {"plan": "apl_" + "6" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
     tag = jobs.owner_tag(owner)
     assert "sim_r6bbbb" not in sr.SimulationRunner._processes             # this process holds no such run
-    _run_state(tmp_path, "sim_r6bbbb", tag, os.getpid())
+    runner = runner_proc("sim_r6bbbb")
+    _run_state(tmp_path, "sim_r6bbbb", tag, runner.pid)
     assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is True
     _run_state(tmp_path, "sim_r6bbbb", tag, _dead_pid())
     assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is False
-    _run_state(tmp_path, "sim_r6bbbb", tag, os.getpid(), status="completed")
+    _run_state(tmp_path, "sim_r6bbbb", tag, runner.pid, status="completed")
     assert sr.SimulationRunner.run_active_for("sim_r6bbbb", tag) is False
     # the start records who started it: from the request's token, or from the queue job re-running the start
     token = jobs.owner_token(owner)
@@ -1640,3 +1672,114 @@ def test_review6_5_one_stop_per_owner_is_in_flight_at_a_time():
     pending.pop()()                                                  # that stop finishes
     svc._stop_owned(owner)
     assert len(pending) == 1 and ex.sims_stopped == [owner]
+
+
+# ---------------------------------------------------------------------------------------------- review round 7 (PR #960)
+
+@pytest.mark.parametrize("use_proc", [True, False])
+def test_review7_1_a_runner_is_recognised_only_by_script_id_group_and_start_time(runner_proc, monkeypatch, use_proc):
+    import datetime as _dt
+    from app.services.simulation_runner import SimulationRunner as S
+    if not use_proc:
+        monkeypatch.setattr(S, "_proc_available", staticmethod(lambda: False))       # macOS and others: ps
+    before = (_dt.datetime.now() - _dt.timedelta(seconds=30)).isoformat()
+    later = (_dt.datetime.now() + _dt.timedelta(minutes=5)).isoformat()
+    runner = runner_proc("sim_r7aaaa")
+    assert S._is_runner(runner.pid, "sim_r7aaaa", before) is True
+    assert S._is_runner(runner.pid, "sim_r7zzzz", before) is False                    # another simulation
+    assert S._is_runner(runner.pid, "sim_r7aaaa", later) is False                     # older than the run: reused
+    other = runner_proc("sim_r7aaaa", script="mirofish.py live --simulation")         # same id, not the runner
+    assert S._is_runner(other.pid, "sim_r7aaaa", before) is False
+    child = runner_proc("sim_r7aaaa", new_session=False)                             # not leading its own group
+    assert S._is_runner(child.pid, "sim_r7aaaa", before) is False
+    runner.kill()
+    runner.wait()
+    assert S._is_runner(runner.pid, "sim_r7aaaa", before) is False                    # gone
+
+
+@pytest.mark.parametrize("use_proc", [True, False])
+def test_review7_3_stop_run_for_stops_the_runner_and_leaves_any_other_process_alone(queue_app, tmp_path, monkeypatch,
+                                                                                   runner_proc, use_proc):
+    from app import jobs
+    from app.services.simulation_runner import SimulationRunner as S
+    if not use_proc:
+        monkeypatch.setattr(S, "_proc_available", staticmethod(lambda: False))
+    tag = jobs.owner_tag({"plan": "apl_" + "9" * 20, "step": "s1", "workspace": WS, "attempt": "1"})
+    impostor = runner_proc("sim_r7bbbb", script="mirofish.py live --simulation")     # a reused pid, say
+    _run_state(tmp_path, "sim_r7bbbb", tag, impostor.pid)
+    S.stop_run_for("sim_r7bbbb", tag)
+    assert impostor.poll() is None                                                    # never signalled
+    runner = runner_proc("sim_r7bbbb")
+    _run_state(tmp_path, "sim_r7bbbb", tag, runner.pid)
+    S.stop_run_for("sim_r7bbbb", tag)
+    assert runner.wait(timeout=10) is not None and impostor.poll() is None
+
+
+def test_review7_1_a_runner_that_ignores_sigterm_gets_sigkill(queue_app, tmp_path, runner_proc):
+    from app import jobs
+    from app.services.simulation_runner import SimulationRunner as S
+    tag = jobs.owner_tag({"plan": "apl_" + "8" * 20, "step": "s1", "workspace": WS, "attempt": "1"})
+    runner = runner_proc("sim_r7cccc", ignore_term=True)
+    _run_state(tmp_path, "sim_r7cccc", tag, runner.pid)
+    for _ in range(S.KILL_AFTER):
+        S.stop_run_for("sim_r7cccc", tag)
+    assert runner.poll() is None                                                      # SIGTERM is ignored
+    S.stop_run_for("sim_r7cccc", tag)                                                 # then SIGKILL
+    assert runner.wait(timeout=10) is not None
+
+
+def test_review7_2_a_token_is_minted_only_for_a_started_job_checked_by_workspace_and_revoked(queue_app, tmp_path,
+                                                                                         monkeypatch):
+    from app import jobs
+    from app.services.chat_agent.bridge import Executor
+    monkeypatch.setenv("HOME", str(tmp_path))
+    ex = Executor()
+    m = ex.m
+    owner = {"plan": "apl_" + "7" * 20, "step": "s1", "workspace": WS, "attempt": "1"}
+
+    def tokens():
+        with jobs.store()._db() as conn:
+            return conn.execute("SELECT count(*) FROM job_tokens").fetchone()[0]
+
+    class Proc:
+        pid = 999997
+
+        def poll(self):
+            return 0
+    seen = {}
+
+    def popen(*a, **k):
+        seen["env"] = k.get("env") or {}
+        return Proc()
+    with monkeypatch.context() as mp:
+        mp.setattr(m, "call", lambda name, args, ctx: {"ok": True})                  # a tool that starts no job
+        ex.call("doctor", {}, owner=owner)
+    assert tokens() == 0
+    with monkeypatch.context() as mp:
+        mp.setattr(m.subprocess, "Popen", popen)
+        mp.setattr(m, "call", lambda name, args, ctx: m.job(["cli", "survey"], "survey"))
+        ex.call("doctor", {}, owner=owner)
+    assert tokens() == 1
+    token = seen["env"]["MM_JOB_TOKEN"]
+    with queue_app.test_request_context(headers={"X-MM-Job-Token": token}):
+        assert jobs._tag() == jobs.owner_tag(owner)
+    other = jobs.owner_token({**owner, "workspace": "ws_someone_else"})              # not this request's workspace
+    with queue_app.test_request_context(headers={"X-MM-Job-Token": other}):
+        assert jobs._tag() == ""
+    ex.revoke_tokens(owner)
+    with queue_app.test_request_context(headers={"X-MM-Job-Token": token}):
+        assert jobs._tag() == ""
+
+
+def test_review7_2_a_steps_tokens_are_revoked_once_its_job_has_ended():
+    steps = [{"tool": "run_test", "phase": "test",
+              "args": {"simulation_id": SIM, "spec": {"type": "ad", "variants": ["A", "B"]}}}]
+    svc, ex, sched = make(steps, ex=APExecutor(job_tools={"run_test"}))
+    pid = _running(svc, sched, steps, cap=5.0)
+    sched.drain()
+    jid = svc.get(pid)["steps"][0]["job"]["id"]
+    svc.tick()
+    assert ex.revoked == []                                                           # still running
+    ex.bg[jid].update(status="done", alive=False)
+    svc.tick()
+    assert ex.revoked == [{"plan": pid, "step": "s1", "workspace": WS, "attempt": "1"}]

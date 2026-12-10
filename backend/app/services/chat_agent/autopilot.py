@@ -1169,6 +1169,7 @@ class Autopilot:
                 current["job"] = None
                 self._record(p, step["id"], outcome)
             self.mutate(plan_id, done)
+            self._revoke(_owner(plan, step))              # its worker has ended: its token tags nothing more
             self.kick(plan_id)
             return
         if self._job_active(plan):
@@ -1351,6 +1352,8 @@ class Autopilot:
                 self._signal_stop(job, int(item.get("tries") or 0) + 1)
             found[item["cap_id"]] = {"wait": running or busy}
 
+        ended: List[Dict[str, Any]] = []
+
         def lift(p):
             keep = []
             for item in p.get("caps_to_lift") or []:
@@ -1363,6 +1366,8 @@ class Autopilot:
                         step["spent_is_estimate"] = True
                         self.event(p, f"The cap of “{step['label']}” was lifted outside Autopilot; its spend is the "
                                       "estimate.", step["id"], kind="stop")
+                    if item.get("owner"):
+                        ended.append(item["owner"])
                     continue
                 seen = found.get(item.get("cap_id"))
                 if seen is None:                       # still in its grace period (or added meanwhile)
@@ -1380,11 +1385,24 @@ class Autopilot:
                     continue
                 spent = _lift(item.get("cap_id"))
                 self._book_lifted(p, step, spent)
+                if item.get("owner"):
+                    ended.append(item["owner"])
             p["caps_to_lift"] = keep
             if not keep:
                 p.pop("cap_stuck", None)
                 p.pop("cap_liftable", None)
         self.mutate(plan_id, lift)
+        for owner in ended:                               # the worker and its backend work have ended
+            self._revoke(owner)
+
+    def _revoke(self, owner: Optional[Dict[str, Any]]) -> None:
+        """Forget the tokens issued for a step whose work has ended (outside any plan write)."""
+        if not owner:
+            return
+        try:
+            self.ex.revoke_tokens(owner)
+        except Exception:  # noqa: BLE001 - they lapse after a day anyway
+            logger.exception("autopilot: cannot revoke a step's job tokens")
 
     def _book_lifted(self, plan: Dict[str, Any], step: Optional[Dict[str, Any]], spent: Optional[float]) -> None:
         """The ledger figure of a lifted cap replaces the estimate Stop booked; without one, the estimate stays."""
@@ -1400,6 +1418,8 @@ class Autopilot:
     def lift_cap(self, plan_id: str, *, workspace: str, user: Optional[str]) -> Dict[str, Any]:
         """Lift the caps a stopped plan still holds (an editor's choice, after a confirmation in the app): what was
         spent under each is booked from the ledger, then the cap is disarmed."""
+        owners: List[Dict[str, Any]] = []
+
         def go(p):
             if p["status"] != STOPPED or not p.get("caps_to_lift"):
                 raise PlanError("This plan holds no spending cap.", 409)
@@ -1407,11 +1427,15 @@ class Autopilot:
                 spent = _lift(item.get("cap_id"))
                 step = next((s_ for s_ in p["steps"] if s_["id"] == item.get("step")), None)
                 self._book_lifted(p, step, spent)
+                if item.get("owner"):
+                    owners.append(item["owner"])
             p["caps_to_lift"] = []
             p.pop("cap_stuck", None)
             p.pop("cap_liftable", None)
             self.event(p, "You lifted the spending cap this plan still held.", kind="approval")
         self.mutate(plan_id, go, workspace)
+        for owner in owners:
+            self._revoke(owner)
         return self.get(plan_id, workspace)
 
     # ---- 4. control ----------------------------------------------------------------------------------
