@@ -43,7 +43,7 @@ def _media(cr: Dict[str, Any], tall: bool = False) -> str:
         return f'<div class="pm-media{" tall" if tall else ""}"><img src="{_e(cr["image"])}" alt="{_e(cr.get("media") or "ad image")}"></div>'
     fmt = (cr.get("format") or "image").lower()
     icon = "▶" if fmt in ("video", "reel", "reels", "story") else "▦" if fmt == "carousel" else "◼"
-    return (f'<div class="pm-media ph{" tall" if tall else ""}"><span class="pm-fmt">{icon} {_e(fmt)}</span>'
+    return (f'<div class="pm-media ph{" tall" if tall else ""}"><span class="pm-fmt">{_icon(icon)} {_e(fmt)}</span>'
             f'<span>{_e(_t(cr.get("media") or cr.get("headline") or cr.get("text"), 140))}</span></div>')
 
 
@@ -57,7 +57,7 @@ def _comments_html(comments: List[Dict[str, Any]], style: str, limit: int = 4) -
         name = _e(str(cm.get("name") or "Someone").split(" (")[0])
         if style == "reddit":
             out.append(f'<div class="pm-rc"><span class="pm-rc-h">{name} · {_e(cm.get("segment"))}</span>'
-                       f'<div>{_e(_t(cm.get("text"), 220))}</div><span class="pm-muted">⬆ Reply</span></div>')
+                       f'<div>{_e(_t(cm.get("text"), 220))}</div><span class="pm-muted">{_icon("⬆")} Reply</span></div>')
         elif style == "ig":
             out.append(f'<div class="pm-igc"><b>{name}</b> {_e(_t(cm.get("text"), 200))}</div>')
         else:
@@ -66,8 +66,24 @@ def _comments_html(comments: List[Dict[str, Any]], style: str, limit: int = 4) -
     return f'<div class="pm-comments" data-role="comments">{"".join(out)}</div>'
 
 
+COUNT_WORDS = {"react": "likes", "comment": "comments", "share": "shares", "save": "saves", "score": "points"}
+
+
+def _sr(text: str) -> str:
+    """Visually hidden text: read by screen readers, invisible on screen."""
+    return f'<span class="pm-sr">{text}</span>'
+
+
+def _icon(glyph: str) -> str:
+    """A decorative glyph or emoji: hidden from screen readers."""
+    return f'<span aria-hidden="true">{glyph}</span>'
+
+
 def _count(role: str, value: int, label: str = "") -> str:
-    return f'<span data-count="{role}" data-final="{int(value)}">{int(value)}</span>{label}'
+    num = f'<span data-count="{role}" data-final="{int(value)}">{int(value)}</span>'
+    if label:
+        return num + label
+    return num + _sr(f" {COUNT_WORDS.get(role, role)}")
 
 
 def post_mock(cr: Dict[str, Any], m: Dict[str, Any]) -> str:
@@ -82,26 +98,26 @@ def post_mock(cr: Dict[str, Any], m: Dict[str, Any]) -> str:
     if p == "instagram":
         return (f'<div class="pm pm-ig"><div class="pm-h">{_avatar(page, "ring")}<div><b>{_e(page)}</b>'
                 f'<div class="pm-muted">Sponsored</div></div><span class="pm-dots">···</span></div>'
-                f'{_media(cr)}<div class="pm-igcta"><span>{cta}</span><span>›</span></div>'
-                f'<div class="pm-igicons"><span>♡</span><span>💬</span><span>➤</span><span class="r">🔖</span></div>'
+                f'{_media(cr)}<div class="pm-igcta"><span>{cta}</span>{_icon("›")}</div>'
+                f'<div class="pm-igicons">{_icon("♡")}{_icon("💬")}{_icon("➤")}<span class="r">{_icon("🔖")}</span></div>'
                 f'<div class="pm-igl">{_count("react", n_react, " likes")}</div>'
                 f'<div class="pm-igcap"><b>{_e(page)}</b> {text}</div>'
                 f'<div class="pm-muted pm-pad">View all {_count("comment", m.get("comments", 0), " comments")}</div>'
                 f'{_comments_html(comments, "ig")}</div>')
     if p == "reddit":
         up, down = reactions.get("upvote", 0), reactions.get("downvote", 0)
-        return (f'<div class="pm pm-rd"><div class="pm-rdvote"><span>▲</span>'
-                f'<b data-count="score" data-final="{up - down}">{up - down}</b><span>▼</span></div><div class="pm-rdbody">'
+        return (f'<div class="pm pm-rd"><div class="pm-rdvote">{_icon("▲")}'
+                f'<b data-count="score" data-final="{up - down}">{up - down}</b>{_sr(" points")}{_icon("▼")}</div><div class="pm-rdbody">'
                 f'<div class="pm-muted">u/{_e(page.removeprefix("u/"))} · <span class="pm-promo">Promoted</span></div>'
                 f'<div class="pm-rdt">{head or _e(_t(cr.get("text"), 120))}</div>'
                 f'<div class="pm-rdtext">{text if head else ""}</div>{_media(cr)}'
                 f'<div class="pm-rdbtn">{cta}</div>'
-                f'<div class="pm-muted pm-pad">💬 {_count("comment", m.get("comments", 0), " comments")} · Share</div>'
+                f'<div class="pm-muted pm-pad">{_icon("💬")} {_count("comment", m.get("comments", 0), " comments")} · Share</div>'
                 f'{_comments_html(comments, "reddit")}</div></div>')
     if p == "tiktok":
         return (f'<div class="pm pm-tt"><div class="pm-ttstage">{_media(cr, tall=True)}<div class="pm-ttrail">'
-                f'<span>♥<small>{_count("react", n_react)}</small></span><span>💬<small>{_count("comment", m.get("comments", 0))}</small></span>'
-                f'<span>🔖<small>{_count("save", m.get("saves", 0))}</small></span><span>➦<small>{_count("share", m.get("shares", 0))}</small></span></div>'
+                f'<span>{_icon("♥")}<small>{_count("react", n_react)}</small></span><span>{_icon("💬")}<small>{_count("comment", m.get("comments", 0))}</small></span>'
+                f'<span>{_icon("🔖")}<small>{_count("save", m.get("saves", 0))}</small></span><span>{_icon("➦")}<small>{_count("share", m.get("shares", 0))}</small></span></div>'
                 f'<div class="pm-ttcap"><b>@{_e(page.replace(" ", "").lower())}</b><div>{_e(_t(cr.get("text"), 150))}</div>'
                 f'<div class="pm-ttsp">Sponsored</div><div class="pm-ttbtn">{cta}</div></div></div>'
                 f'{_comments_html(comments, "ig", 3)}</div>')
@@ -109,17 +125,17 @@ def post_mock(cr: Dict[str, Any], m: Dict[str, Any]) -> str:
         return (f'<div class="pm pm-x"><div class="pm-h">{_avatar(page)}<div><b>{_e(page)}</b> '
                 f'<span class="pm-muted">@{_e(page.replace(" ", "").lower())} · Ad</span></div></div>'
                 f'<div class="pm-pad">{text}</div>{_media(cr)}'
-                f'<div class="pm-xact"><span>💬 {_count("comment", m.get("comments", 0))}</span><span>🔁 {_count("share", m.get("shares", 0))}</span>'
-                f'<span>♡ {_count("react", n_react)}</span></div>{_comments_html(comments, "fb", 3)}</div>')
+                f'<div class="pm-xact"><span>{_icon("💬")} {_count("comment", m.get("comments", 0))}</span><span>{_icon("🔁")} {_count("share", m.get("shares", 0))}</span>'
+                f'<span>{_icon("♡")} {_count("react", n_react)}</span></div>{_comments_html(comments, "fb", 3)}</div>')
     # facebook + linkedin share the classic card layout
-    tag = "Promoted" if p == "linkedin" else "Sponsored · 🌐"
+    tag = "Promoted" if p == "linkedin" else f'Sponsored · {_icon("🌐")}'
     emojis = "".join(REACTION_EMOJI.get(k, "") for k in list(reactions)[:3] if k in REACTION_EMOJI)
     return (f'<div class="pm pm-fb{" pm-li" if p == "linkedin" else ""}"><div class="pm-h">{_avatar(page)}<div><b>{_e(page)}</b>'
-            f'<div class="pm-muted">{tag}</div></div><span class="pm-dots">···</span></div>'
+            f'<div class="pm-muted">{tag}</div></div><span class="pm-dots" aria-hidden="true">···</span></div>'
             f'<div class="pm-pad">{text}</div>{_media(cr)}'
             f'<div class="pm-link"><div><div class="pm-muted small">{_e((cr.get("link") or page).replace("https://", "").split("/")[0].upper())}</div>'
             f'<b>{head or _e(_t(cr.get("text"), 60))}</b></div><span class="pm-btn">{cta}</span></div>'
-            f'<div class="pm-stats"><span>{emojis} {_count("react", n_react)}</span>'
+            f'<div class="pm-stats"><span>{_icon(emojis)} {_count("react", n_react)}</span>'
             f'<span>{_count("comment", m.get("comments", 0), " comments")} · {_count("share", m.get("shares", 0), " shares")}</span></div>'
             f'<div class="pm-actions"><span>Like</span><span>Comment</span><span>Share</span></div>'
             f'{_comments_html(comments, "fb")}</div>')
@@ -640,6 +656,7 @@ FEED_CSS = """
 .pm-fmt{position:absolute;top:8px;left:8px;font-size:.7rem;background:rgba(0,0,0,.5);color:#fff;border-radius:999px;padding:2px 8px}
 .pm-link{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#f0f2f5;padding:10px 12px}
 .pm-btn{background:#e4e6eb;border-radius:6px;padding:7px 12px;font-weight:600;white-space:nowrap}
+.pm-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 .pm-stats{display:flex;justify-content:space-between;padding:8px 12px;color:#65676b;font-size:.85rem;border-bottom:1px solid #ced0d4}
 .pm-actions{display:flex;justify-content:space-around;padding:6px 0;color:#65676b;font-weight:600;font-size:.88rem;border-bottom:1px solid #ced0d4}
 .pm-comments{padding:6px 12px 10px;display:grid;gap:6px}
