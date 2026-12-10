@@ -8,6 +8,7 @@ import threading
 
 from flask import Blueprint, Response, current_app, jsonify, request, stream_with_context
 
+from .. import auth
 from .setup import _guard
 from ..services.chat_agent import loop, tools as T
 from ..services.chat_agent.bridge import Executor
@@ -134,7 +135,8 @@ def stream():
             disconnected.set()
 
     try:
-        threading.Thread(target=work, name="workspace-agent-turn", daemon=True).start()
+        # the turn keeps the caller's workspace limits (auth.run_allowed) on its own thread, like workspace_chat.py
+        threading.Thread(target=auth.run_in_scope(work), name="workspace-agent-turn", daemon=True).start()
     except Exception:
         _free_slot()
         raise

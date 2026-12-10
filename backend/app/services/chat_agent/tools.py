@@ -30,7 +30,7 @@ MCP_TOOLS = (
     "campaign_plan", "analytics_audience", "intake", "real_split", "market_test", "run_test", "study", "pitch",
     "email_test", "website_test", "creative_check", "push_context", "ad_patterns", "ideas", "job_status", "results",
     "list_runs", "compare_runs", "ask_buyers", "calibrate", "backtest", "holdout_backtest", "predict", "brain_response",
-    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "attention_map", "cli",
+    "ab_test", "experiment_sync", "mmm", "human_panel", "scorecard", "triage", "library", "norms", "bass", "geo_holdout", "calibrate_regression", "creative_metrics", "page_test", "twins", "attention_map", "advise", "cli",
 )
 
 # Everything the app shows can be shown inline in the chat with open_view. Every view is read-only and free.
@@ -172,7 +172,7 @@ APP_TOOLS: Dict[str, Dict[str, Any]] = {
                        "required": ["phase"]}},
 }
 
-ALWAYS = ("list_runs", "job_status", "ask_user", "switch_phase", "open_view")
+ALWAYS = ("list_runs", "job_status", "ask_user", "switch_phase", "open_view", "advise")   # [advisor] advise is free
 PHASE_TOOLS: Dict[str, tuple] = {
     "setup": ("doctor", "provider_setup", "understand", "quickstart", "research", "browse_page", "ads_import",
               "actuals_import", "campaign_plan", "library"),
@@ -208,6 +208,7 @@ LABELS = {
     "page_test": "Running the page test (simulated)",
     "twins": "Building one twin per real customer",
     "attention_map": "Predicting where eyes land (saliency)",
+    "advise": "Reading what worked and what to do next",   # [advisor]
     "brain_response": "Predicting brain response (research)",
     "cli": "Running a MarketMirror command", "open_view": "Opening the view", "read_run_file": "Reading a saved report",
     "browse_page": "Opening the page", "design_audience": "Designing the audience", "ask_user": "Asking for details",
@@ -300,6 +301,8 @@ def classify(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
             bump(OUTSIDE, OUTSIDE_NOTES["creative_check"])
         if saliency_outside():
             bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
+    if name == "advise" and args.get("explain"):      # [advisor] the plain-words explanation is one model call
+        bump(SPEND)
     if name == "attention_map" and saliency_outside():
         bump(OUTSIDE, OUTSIDE_NOTES["attention_map"])
     if name == "website_test":
@@ -388,7 +391,8 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
     if name == "ask_buyers":
         if a.get("action") == "ask":
             return {"answer": 1}
-        n = int(a.get("people") or 6)
+        ids = a.get("agent_ids") if isinstance(a.get("agent_ids"), list) else []
+        n = len(ids) or int(a.get("people") or 6)        # [advisor] explicit people (e.g. the no-voters) count as given
         return {"focus_group": n * (2 + len(a.get("guide") or [])) + 2}
     if name == "understand":
         return {"profile": 1}
@@ -411,6 +415,8 @@ def estimate_calls(name: str, args: Dict[str, Any], people: Optional[int]) -> Di
     if name == "ad_patterns":
         n = len(a.get("rows") or []) or int(a.get("max_ads") or 0)
         return {"labels": math.ceil(n / 5)} if n else {}
+    if name == "advise":                               # [advisor]
+        return {"explain": 1} if a.get("explain") else {}
     if name == "push_context":
         return {}
     return {}
@@ -729,3 +735,17 @@ def pseudo_people(segments: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 def compact(value: Any, limit: int = 12000) -> str:
     text = json.dumps(value, ensure_ascii=False, default=str)
     return text if len(text) <= limit else text[:limit] + f"... [truncated, {len(text)} characters in total]"
+
+
+# [run-index] free, read-only run index tools (run_results, run_query, run_search, run_graph, runs_compare), offered
+# in every phase. Their schemas and runner live in run_index_tools.py; classify() leaves them free.
+try:
+    from . import run_index_tools as _run_index_tools  # noqa: E402
+except ImportError:          # this file loaded alone by path (some CLI tests): the catalog above still works
+    _run_index_tools = None
+if _run_index_tools is not None:
+    APP_TOOLS.update(_run_index_tools.TOOLS)
+    ALWAYS = (*ALWAYS, *_run_index_tools.NAMES)
+    LABELS.update(_run_index_tools.LABELS)
+    SLOTS.update({n: [_slot("run", "Which run?", "run")] for n in ("run_results", "run_query", "run_search", "run_graph")})
+    SLOTS["runs_compare"] = [_slot("a", "First run", "run"), _slot("b", "Second run", "run")]

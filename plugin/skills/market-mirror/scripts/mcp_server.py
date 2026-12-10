@@ -880,6 +880,10 @@ TOOLS = [
                                                       "history": {"type": "array", "items": {"type": "object"}},
                                                       "guide": {"type": "array", "items": {"type": "string"}},
                                                       "people": {"type": "integer"}, "segment": {"type": "string"},
+                                                      "agent_ids": {"type": "array", "items": {"type": "integer"},
+                                                                    "minItems": 2, "maxItems": 8,
+                                                                    "description": "focus_group: exactly these saved people "
+                                                                                   "(e.g. the ones who said no)"},
                                                       "offer": {"type": "string"}, "goal": {"type": "string"},
                                                       "run": {"type": "string"}},
                      "required": ["action", "simulation_id"]}},
@@ -1116,6 +1120,21 @@ TOOLS = [
          "q": {"type": "string", "description": "search: words to find"},
          "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"}},
          "required": ["action"]}},
+    # [run-index] the run's local SQLite index and graph, read-only and free
+    {"name": "run_query", "description": (
+        "Ask one saved run's local index (offline, free, no model calls). Give exactly one of: `ask` a plain request "
+        "('who said no and why', 'objections by country', 'what did parents say about price', 'who influenced the "
+        "no-voters'); `spec` a question_spec {source: people | survey | objections | posts | comments | reactions | "
+        "feed | landing | pitch | focus_group | rounds, group_by: up to 2 fields, metric: count | share | rate | mean "
+        "| sum, field, filters, top, quotes}; `search` words to find in everything the people said; `graph` "
+        "{pattern: influencers | objection_spread | brand_replies | path | neighbourhood, ...}; or none of them for "
+        "the results summary (verdicts with 95% intervals, objections, what is missing). No raw SQL is accepted. "
+        "Report shares with their intervals; the people are simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run folder name or absolute path"},
+         "ask": {"type": "string"}, "spec": {"type": "object"}, "search": {"type": "string"},
+         "filters": {"type": "object", "description": "search filters, e.g. {\"segment\": {\"contains\": \"parent\"}}"},
+         "graph": {"type": "object"}}, "required": ["run"]}},
     {"name": "norms", "description": (
         "Category norms (offline, no model calls). action=show places a run's simulated scores (expected CTR per "
         "platform, would-buy share, purchase intent mean, landing conversion after a click) as percentiles among other "
@@ -1196,6 +1215,21 @@ TOOLS = [
          "lock": {"type": "boolean", "description": "lock the curve into the forecast ledger (default false)"},
          "score": {"type": "string", "description": "absolute path of the real sales JSON to score a locked curve"}},
          "required": ["run"]}},
+    {"name": "advise", "description": (
+        "Advice from saved files, no model call (free). For one run (`run`, default the newest): what worked "
+        "(strongest message, creative, audience, price, each with its margin), what did not (weakest ones, top "
+        "objections, where people dropped off), one best next step and why, 3-5 ranked ideas each with its cost class "
+        "(free, or spend with a rough estimate) and the tool that does it, what to check with real people "
+        "(real_check.md and the triage plan) and how far to trust it (evidence grade, answer flags, fit-check "
+        "warnings). scope=workspace: which audiences and messages keep leading or trailing across every run, "
+        "objections that keep coming back, the simulated-vs-real track record and win rates, with misses kept and "
+        "'too few to judge' under 5. Writes nothing. explain=true adds a plain-words explanation: one model call, "
+        "only after the user approves the spend. Report the numbers as directions with their margins."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run name under mirofish_runs (default: the newest run)"},
+         "scope": {"type": "string", "enum": ["auto", "run", "workspace"],
+                   "description": "run: one run; workspace: across every run (auto: the run when one is given)"},
+         "explain": {"type": "boolean", "description": "add a plain-words explanation (one model call; off by default)"}}}},
     {"name": "forecast_lock", "description": (
         "Pre-register a run's predictions before the real result exists: writes forecast_lock.json (decision, overall "
         "rate, segment / message / creative order) hashed with SHA-256 and appends the hash to the append-only forecast "
@@ -1598,6 +1632,12 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
         for k in ("segment", "offer", "goal"):
             if a.get(k):
                 args += ["--" + k, str(a[k])]
+        ids = a.get("agent_ids")
+        if ids:
+            if not isinstance(ids, list) or not 2 <= len(ids) <= 8 or \
+                    any(isinstance(i, bool) or not isinstance(i, int) for i in ids):
+                raise ValueError("agent_ids must be 2-8 whole numbers (saved people of this simulation)")
+            args += ["--agents", *[str(i) for i in ids]]
         if a.get("run"):
             run_dir = a["run"] if os.path.isabs(a["run"]) else os.path.join("mirofish_runs", a["run"])
             args += ["--run-dir", run_dir]
@@ -2165,6 +2205,30 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             if a.get(k):
                 args += ["--" + k, str(a[k])[:120]]
         return _cli_result(sh(args, timeout=300))
+    if name == "run_query":                       # [run-index]
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        given = [k for k in ("ask", "spec", "search", "graph") if a.get(k)]
+        if len(given) > 1:
+            return {"error": "give one of ask, spec, search or graph (or none for the results summary)"}
+        args = ["cli", "query", "--run-dir", run_dir]
+        if a.get("ask"):
+            args += ["--ask", str(a["ask"])[:400]]
+        elif a.get("spec"):
+            if not isinstance(a["spec"], dict):
+                return {"error": "spec must be an object"}
+            args += ["--spec", json.dumps(a["spec"])[:4000]]
+        elif a.get("search"):
+            args += ["--search", str(a["search"])[:400]]
+            if isinstance(a.get("filters"), dict):
+                args += ["--filters", json.dumps(a["filters"])[:2000]]
+        elif a.get("graph"):
+            if not isinstance(a["graph"], dict):
+                return {"error": "graph must be an object"}
+            args += ["--graph", json.dumps(a["graph"])[:2000]]
+        return _cli_result(sh(args, timeout=300))
     if name == "library":
         action = a.get("action")
         if action not in ("index", "search", "stats"):
@@ -2180,6 +2244,20 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             if not str(a.get("q") or "").strip():
                 return {"error": "search needs q: the words to find"}
             args += ["--q", str(a["q"])[:300]]
+        return _cli_result(sh(args, timeout=300))
+    if name == "advise":
+        scope = a.get("scope") or "auto"
+        if scope not in ("auto", "run", "workspace"):
+            return {"error": "scope must be auto, run or workspace"}
+        runs = os.path.realpath(_runs_root())
+        args = ["cli", "advise", "--runs", runs, "--scope", scope]
+        if a.get("run"):
+            try:
+                args += ["--run-dir", _contained_run(a["run"])]
+            except ValueError as e:
+                return {"error": str(e)}
+        if a.get("explain"):
+            args += ["--explain", "--approve-spend"]     # the chat and outside agents ask the user before this
         return _cli_result(sh(args, timeout=300))
     if name == "triage":
         try:

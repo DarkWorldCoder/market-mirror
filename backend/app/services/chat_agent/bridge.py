@@ -17,6 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from . import run_index_tools  # [run-index]
 from . import tools as T
 
 REPO = Path(__file__).resolve().parents[4]
@@ -131,6 +132,8 @@ class Executor:
                 raise ValueError("Choose a page address you gave in this chat.")
             from ..workspace_browser import observe
             return observe({"url": args["url"]})
+        if name in run_index_tools.TOOLS:            # [run-index] free reads of the run's local index
+            return run_index_tools.execute(name, args)
         if name not in T.MCP_TOOLS:
             raise ValueError(f"unknown tool {name}")
         try:
@@ -180,6 +183,18 @@ class Executor:
                 description += " In this app the user approves spend on a card; never set approve_spend."
             out[tool["name"]] = {"description": description[:1800], "parameters": tool["inputSchema"]}
         return out
+
+    def advice_chips(self, run: str) -> List[Dict[str, Any]]:
+        """[advisor] 2-3 follow-up chips for a run, from its saved files (free, no model call). Never fails a turn."""
+        try:
+            from ...api import runs
+            from .. import advisor
+            path = runs._run_dir(run)
+            # chips close every answer about a run: read the saved files only, never wait on a run index build
+            return advisor.advise(str(path.parent), path.name, scope="run", allowed=T.refusal,
+                                  with_track_record=False, use_index=False).get("chips") or []
+        except Exception:  # noqa: BLE001 - chips are a convenience
+            return []
 
     def job_status(self, job_id: str) -> Dict[str, Any]:
         return self.m.job_status(job_id, tail=15)

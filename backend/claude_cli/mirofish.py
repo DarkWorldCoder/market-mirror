@@ -2642,6 +2642,68 @@ def cmd_scorecard(c: Optional[Client], a) -> Any:
             "shows": sc["shows"], "cannot_show": sc["cannot_show"], "skipped": sc["notes"]}
 
 
+def run_index_module():
+    """[run-index] backend/app/services/run_index loaded by path as a package (stdlib only, no Flask app needed)."""
+    import importlib.util
+    name = "mm_run_index"
+    if name in sys.modules:
+        return sys.modules[name]
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "services", "run_index")
+    spec = importlib.util.spec_from_file_location(name, os.path.join(folder, "__init__.py"), submodule_search_locations=[folder])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def _run_folder(a) -> str:
+    if not a.run_dir or not os.path.isdir(a.run_dir):
+        raise CLIError("--run-dir must be a saved run folder")
+    return a.run_dir
+
+
+def cmd_index(c: Optional[Client], a) -> Any:
+    """[run-index] Build (or reuse) the run's local SQLite index and graph; no model call."""
+    ri = run_index_module()
+    try:
+        ix = ri.open_index(_run_folder(a))
+    except RuntimeError as e:                        # IndexBusy, IndexBuildFailed
+        raise CLIError(str(e))
+    meta = ix.meta()
+    log(f"index: {'built' if ix.built else 'up to date'} {ix.path}")
+    return {"index": str(ix.path), "built": ix.built, "build_ms": meta.get("build_ms"), "build_cpu_ms": meta.get("build_cpu_ms"),
+            "counts": meta.get("counts"), "problems": ix.rows("SELECT file, status, note FROM sources WHERE status IN "
+                                                             "('corrupt', 'unreadable', 'too_large')")}
+
+
+def cmd_query(c: Optional[Client], a) -> Any:
+    """[run-index] Ask the run's index: a question_spec (--spec), a plain request (--ask), a search (--search), a graph
+    walk (--graph) or the results summary (--results). Offline and free."""
+    ri = run_index_module()
+    run = _run_folder(a)
+    try:
+        if a.spec:
+            spec = json.loads(read_text_arg(a.spec) or "")
+            return ri.query(run, spec)
+        if a.ask:
+            out = ri.answer(run, a.ask)
+            if not out:
+                raise CLIError("not a request the index answers without a model; try --spec, --search or --results")
+            log(out["message"])
+            return out
+        if a.search:
+            return ri.search(run, a.search, json.loads(a.filters) if a.filters else None, limit=a.limit)
+        if a.graph:
+            spec = json.loads(read_text_arg(a.graph) or "{}")
+            allowed = {"start", "relation", "depth", "pattern", "direction", "verdict", "objection", "target", "limit"}
+            if not isinstance(spec, dict) or set(spec) - allowed:
+                raise CLIError("--graph takes an object with: " + ", ".join(sorted(allowed)))
+            return ri.graph(run, **spec)
+        return ri.results_summary(run)
+    except (ValueError, RuntimeError) as e:          # QueryError, bad JSON, IndexBusy, IndexBuildFailed
+        raise CLIError(str(e))
+
+
 def cmd_library(c: Optional[Client], a) -> Any:
     """Experiment library: index every run, real A/B test and ledger row in the runs folder; search it offline; win
     rates with n and Wilson intervals. index and stats write library.json/.md into the runs folder."""
@@ -2798,6 +2860,44 @@ def cmd_triage(c: Optional[Client], a) -> Any:
             "cannot_separate": t["cannot_separate"], "drop": t["drop"], "n_per_arm": p["n_per_arm"],
             "total": p["total"], "days": p["days"], "baseline": p["baseline"],
             "baseline_is_simulated": p["baseline_is_simulated"], "warnings": t["warnings"]}
+
+
+def _advisor_module():
+    """backend/app/services/advisor.py by path (stdlib; no Flask needed)."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "services", "advisor.py")
+    spec = importlib.util.spec_from_file_location("mm_cli_advisor", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def cmd_advise(c: Optional[Client], a) -> Any:
+    """The advice card from saved files: what worked, what did not, the best next step, other ideas, what to check
+    with real people and how far to trust it. Offline and free; --explain adds one model call through the backend."""
+    adv = _advisor_module()
+    runs = a.runs or "mirofish_runs"
+    run = None
+    if a.run_dir:
+        if not os.path.isdir(a.run_dir):
+            raise CLIError(f"advise: no run folder at {a.run_dir}")
+        runs = os.path.dirname(os.path.abspath(a.run_dir))
+        run = os.path.basename(os.path.abspath(a.run_dir))
+    try:
+        out = adv.advise(runs, run, scope=a.scope, allowed=adv._tools().refusal)   # never suggest what the chat refuses
+    except ValueError as e:
+        raise CLIError(str(e))
+    if a.explain:
+        if not a.approve_spend:
+            raise CLIError("advise --explain makes one model call; add --approve-spend to allow it")
+        cl = c or Client(a.base_url, lang=a.lang or "en")
+        res = cl.data("POST", "/api/advisor/explain", json={"run": run, "scope": a.scope, "approve_spend": True}, timeout=180)
+        out["explanation"] = res.get("explanation")
+        out["model_calls"] = res.get("model_calls", 1)
+    best = out.get("best_next") or {}
+    log(f"advise: {out['kind']}; best next step: {best.get('title') or 'none'} ({best.get('cost_label') or '-'}); "
+        f"{len(out.get('ideas') or [])} other ideas")
+    return out
 
 def cmd_questionnaire(c: Client, a) -> Any:
     out_dir = a.run_dir or os.path.join("mirofish_runs", a.simulation)
@@ -4215,6 +4315,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
     s.add_argument("--out", help="scorecard JSON path (default <runs>/scorecard.json; Markdown next to it)")
 
+    # [run-index] the run's local SQLite index and graph (backend/app/services/run_index)
+    s = sub.add_parser("index", help="build or reuse a run's local index: people, answers, objections, posts, feed, "
+                                     "reports and a graph in one SQLite file (offline, no model call)")
+    s.add_argument("--run-dir", required=True, help="saved run folder")
+    s = sub.add_parser("query", help="ask a run's index: --spec @q.json, --ask \"who said no and why\", --search "
+                                     "price, --graph '{\"pattern\": \"influencers\"}', or the results summary (offline)")
+    s.add_argument("--run-dir", required=True, help="saved run folder")
+    s.add_argument("--spec", help="question_spec JSON or @file: {source, group_by, metric, field, filters, top, quotes}")
+    s.add_argument("--ask", help="a plain request answered with no model call")
+    s.add_argument("--search", help="words to find in everything the people said")
+    s.add_argument("--filters", help="search filters as JSON, e.g. '{\"segment\": {\"contains\": \"parent\"}}'")
+    s.add_argument("--limit", type=int, default=20, help="search: most hits (default 20)")
+    s.add_argument("--graph", help="graph walk JSON or @file: {pattern, start, relation, depth, verdict, objection, target}")
+
     s = sub.add_parser("library", help="experiment library: index every run, real A/B test and ledger row; search it "
                                        "by keyword; win rates with n and 95%% intervals (offline)")
     s.add_argument("action", choices=["index", "search", "stats"])
@@ -4286,6 +4400,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--control", help="variant id of the current control (default: the first variant listed)")
     s.add_argument("--source", choices=["auto", "split", "feed", "experiment"], default="auto")
     s.add_argument("--out", help="triage JSON path (default <run-dir>/triage.json; Markdown next to it)")
+
+    s = sub.add_parser("advise", help="advice from saved files: what worked, what did not, the best next step, other "
+                                      "ideas with their cost, what to check with real people and how far to trust it "
+                                      "(offline, no model call; --explain adds one)")
+    s.add_argument("--run-dir", help="one run (default: the newest run, or every run with --scope workspace)")
+    s.add_argument("--runs", help="the runs folder (default mirofish_runs)")
+    s.add_argument("--scope", choices=["auto", "run", "workspace"], default="auto",
+                   help="run: one run; workspace: what keeps winning or losing across every run")
+    s.add_argument("--explain", action="store_true", help="also explain it in plain words (one model call, via the backend)")
+    s.add_argument("--approve-spend", action="store_true", help="allow the one model call --explain makes")
 
     s = sub.add_parser("questionnaire", help="your own questions (scale, nps, choice, multi, open) answered by the "
                                              "saved personas, with option order shuffled per person")
@@ -4804,7 +4928,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "advise": cmd_advise, "library": cmd_library, "index": cmd_index, "query": cmd_query, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4821,7 +4945,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "advise", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics", "index", "query") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

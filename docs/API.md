@@ -775,6 +775,100 @@ A result file directly inside the run folder (.json parsed; .md, .csv, .html as 
 
 Returns: file contents
 
+### `GET /api/workspace/runs/{run}/results`
+
+Results that always exist, from the run's local index (viewer, runs in the workspace's run index only; no model calls): verdicts with 95% intervals and the segment shrink, survey objections with pitch and landing counts apart, reasons, minds changed, sentiment over rounds, feed and landing funnel, one line per saved report, a decision only when 30+ answers support one, else what is missing; 503 while the index builds, 422 when its files cannot be indexed.
+
+Returns: {run, title, status, headline, decision, decision_derived, verdicts, shrink, objections, positives, negatives, minds_changed, social, feed, reports, missing, related_runs?, charts, note}
+
+### `POST /api/workspace/runs/{run}/query`
+
+A structured question_spec over the run index (viewer; no SQL accepted, every field whitelisted and every value bound).
+
+Request body:
+
+```json
+{
+  "spec": {
+    "source": "survey",
+    "group_by": [
+      "country",
+      "verdict"
+    ],
+    "metric": "share",
+    "filters": {
+      "segment": {
+        "contains": "parent"
+      }
+    },
+    "top": 10,
+    "quotes": 2
+  }
+}
+```
+
+Returns: {source, group_by, metric, total, rows: [{group, n, value, low, high}], quotes?, chart, note?}
+
+### `POST /api/workspace/runs/{run}/search`
+
+Full-text search (FTS5) over everything the run's people said (viewer); semantic re-rank only with the local embedding model already on disk.
+
+Request body:
+
+```json
+{
+  "text": "price",
+  "filters": {
+    "segment": {
+      "contains": "parent"
+    }
+  },
+  "semantic": false,
+  "limit": 20
+}
+```
+
+Returns: {query, matched, topics, method, hits: [{text, source, name, segment, country, verdict, objection}], by_source, by_segment, chart}
+
+### `POST /api/workspace/runs/{run}/graph`
+
+The run's property graph (viewer): influencers of a verdict, communities that spread an objection, replies under the brand's posts, a path, or a neighbourhood.
+
+Request body:
+
+```json
+{
+  "pattern": "influencers",
+  "verdict": "no",
+  "start": "segment:Parents",
+  "relation": "any",
+  "depth": 2,
+  "limit": 40
+}
+```
+
+Returns: pattern-specific rows, chart and note; capped: true when a walk stopped early
+
+### `POST /api/workspace/runs/{run}/answer`
+
+A plain request ('who said no and why', 'objections by country') answered from the run index with no model call (viewer), or matched: false.
+
+Request body:
+
+```json
+{
+  "text": "who said no and why"
+}
+```
+
+Returns: {matched, intent?, result?, message?}
+
+### `GET /api/workspace/runs-compare`
+
+Two runs side by side from their indexes (viewer; both runs must be in the workspace): verdicts with intervals, whether the gap is outside the noise, objections, best ad.
+
+Returns: {a, b, gap, chart, objection_chart, note}
+
 ## Accounts, workspaces and team data (setup token locally; session cookie, CSRF token and X-MM-Workspace in team mode)
 
 ### `GET /api/auth/session`
@@ -1674,6 +1768,28 @@ Request body:
 ```
 
 Returns: {n_per_arm, total, days, mde_abs, mde_rel, at_n, mde_by_duration, markdown}
+
+### `GET /api/advisor`
+
+Advice from a run's saved files, no model call (viewer): what worked and what didn't with margins (audience and split-test rates shrunk toward the average), one best next step, 3-5 ideas with cost class, a rough cost from the approval card's own estimate and action fill or send, the real-people check and how far to trust it; scope=workspace counts clear leads across runs (close calls left out, pooled briefs said), the track record and win rates (local mode only); no runs: the first test. Query: run, scope=auto|run|workspace.
+
+Returns: {kind: run_advice|workspace_advice|empty, worked, didnt, best_next, ideas, chips, real_check, confidence, ...}
+
+### `POST /api/advisor/explain`
+
+Editor: the advice in plain words, one model call; 409 with the estimate unless approve_spend is true; at most MM_ADVISOR_EXPLAIN_LIMIT (6) per MM_ADVISOR_EXPLAIN_WINDOW_S (600 s) per workspace, one at a time, else 429 with retry_after.
+
+Request body:
+
+```json
+{
+  "run": "fitloop_launch",
+  "scope": "run",
+  "approve_spend": true
+}
+```
+
+Returns: {explanation, model_calls, estimate, run, kind}
 
 ### `POST /api/simulation/predict`
 
