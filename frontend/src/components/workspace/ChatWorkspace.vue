@@ -28,6 +28,7 @@
           <CompareRuns v-if="m.compare" embedded :runs="runs" :theme="theme" :a="m.compare.a" :b="m.compare.b" @pick="(p) => updateCompare(m, p)" />
           <!-- [agent-chat] chat agent cards: tools, approvals, forms, audience table (components/workspace/agent) -->
           <AgentTurn v-if="m.agent" :turn="m.agent" :runs="runs" :theme="theme" :busy="busy" :run="selectedRun" @run-action="runCardAction" @run-loaded="rememberRun" @resume="(r) => resumeAgent(m, r)" @action="agentAction" @open-run="(run) => openEvidenceInChat(run, 'reports')" />
+          <AutopilotPlanCard v-if="m.autopilot" :plan-id="m.autopilot.id" :runs="runs" :theme="theme" @run-action="runCardAction" @run-loaded="rememberRun" @follow-ups="(f) => { m.context_state = { ...(m.context_state || {}), options: f, options_src: 'run' }; persist() }" />
           <ReportBrowser v-if="m.reportBrowser" :name="m.reportBrowser.run" :files="m.reportBrowser.files" :initial-view="m.reportBrowser.view" :theme="theme" :review-disabled="busy || !connected" @review="startResultsReview" />
           <details v-if="m.agent_activity?.length" class="direct-team"><summary><UsersRound :size="16" />Team review</summary><div class="direct-team-grid"><article v-for="agent in m.agent_activity" :key="agent.id"><header><b>{{ agent.role }}</b><Check v-if="agent.status === 'completed'" :size="14" /><CircleAlert v-else :size="14" /></header><p>{{ agent.summary }}</p></article></div></details>
           <details v-if="m.trace?.length" class="direct-trace"><summary><CheckCheck />{{ m.trace.length }} activity steps</summary><p v-for="(step,i) in m.trace" :key="i"><Check v-if="step.status === 'completed'" /><CircleAlert v-else />{{ step.label || step.tool }}<span>{{ step.status }}</span></p></details>
@@ -84,7 +85,7 @@
         <SkillPalette ref="skillPalette" :theme="theme" :open="skillsOpen" :query="draft" class="direct-skills" @select="pickFeature" @close="dismissSkills" />
         <div class="direct-composer-wrap">
         <LibraryComposer ref="composer" v-model="draft" :key="conversationId || 'new'" :busy="busy" :disabled="(!connected && answerMode !== 'note') || uploading" :models="modelOptions" :selected-model="selectedModel" :changing="modelsLoading" placeholder="Ask MarketMirror, or type / for tools…" @send="send" @stop="stop" @attach="fileInput?.click()" @connectors="connectionsTab = 'data'; connectionsOpen = true" @choose-run="runPicker?.openPicker()" @skills="openSkills" @browser="openWebPreview" @settings="settingsOpen = true" @model-change="changeModel" />
-        <div class="direct-composer-options"><ChatModePicker v-model="answerMode" v-model:agents="teamAgents" v-model:agentModels="teamModels" :can-comment="!!cloudAccount" :models="modelOptions" :theme="theme" :disabled="busy" @use-brief="addTeamBrief" /><ChatToolPicker v-model="connectorTools" :theme="theme" :disabled="busy" @configure="router.push('/workspace/connectors')" /><RunContextPicker ref="runPicker" v-model="selectedRun" :runs="runs" :disabled="busy" :theme="theme" /></div>
+        <div class="direct-composer-options"><ChatModePicker v-model="answerMode" v-model:agents="teamAgents" v-model:agentModels="teamModels" :can-comment="!!cloudAccount" :models="modelOptions" :theme="theme" :disabled="busy" @use-brief="addTeamBrief" /><AutopilotToggle v-model="autopilot" :chat-id="conversationId" :disabled="busy" /><ChatToolPicker v-model="connectorTools" v-model:agent-tools="agentTools" :theme="theme" :disabled="busy" @configure="router.push('/workspace/connectors')" /><RunContextPicker ref="runPicker" v-model="selectedRun" v-model:scope="runScope" :runs="runs" :disabled="busy" :theme="theme" /></div>
         </div>
         <div v-if="pastedPage && connected && !busy && !uploading && answerMode !== 'note'" class="direct-web-shortcut">
           <Globe :size="15" aria-hidden="true" />
@@ -175,6 +176,10 @@ import MarkdownText from './MarkdownText.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import AgentTurn from './agent/AgentTurn.vue' // [agent-chat]
 import { agentBody, agentChatEnabled, agentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
+import AutopilotToggle from './AutopilotToggle.vue' // [autopilot]
+import AutopilotPlanCard from './agent/AutopilotPlanCard.vue' // [autopilot]
+import { createPlan, planIntro } from '../../workspace/autopilot.js' // [autopilot]
+import { modeFor, scopeFor, withPlan } from '../../workspace/routing.js' // [routing]
 import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
@@ -364,7 +369,9 @@ function requestProgress(event, ownTicket) {
  if (scrollArea.value && scrollArea.value.scrollHeight - scrollArea.value.scrollTop - scrollArea.value.clientHeight < 100) scrollBottom()
 }
 const teamAgents = ref(['market-analyst','critical-reviewer']), teamModels = ref({})
-const answerMode = ref('standard')
+const answerMode = ref('auto') // [routing] Auto: Solo unless a request needs several analysts
+const agentTools = ref({ pin: [], block: [] }), runScope = ref('auto') // [routing] Tools and scope overrides, Auto by default
+const autopilot = ref(false) // [autopilot] per-chat toggle, off by default
 watch(answerMode, mode => { if (mode !== 'team') selectedRunReview.value = null })
 const connectorTools = ref(null), settingsTab = ref('models'), settingsProvider = ref('')
 function configureModel(provider) { connectionsOpen.value = false; settingsTab.value = 'models'; settingsProvider.value = provider || ''; settingsOpen.value = true }
@@ -667,7 +674,7 @@ function persist() {
  try {
   const previous = stored().find(c => c.id === conversationId.value)
   const chats = stored().filter(c => c.id !== conversationId.value)
-  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value, run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
+  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, routing: 1, agentTools: agentTools.value, runScope: runScope.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value, run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
   localStorage.setItem(STORE, JSON.stringify(chats))
   window.dispatchEvent(new Event('mm-chats-updated'))
  } catch { error.value = 'This browser could not save chat history. You can keep chatting in this session.' }
@@ -685,7 +692,8 @@ function openConversation() {
  browserActivityOpen.value = false
  const chat = stored().find(c => c.id === route.query.chat)
  teamAgents.value = Array.isArray(chat?.teamAgents) ? chat.teamAgents : ['market-analyst','critical-reviewer']; teamModels.value = chat?.teamModels && typeof chat.teamModels === 'object' ? chat.teamModels : {}
- answerMode.value = ['team', ...(cloudAccount.value ? ['note'] : [])].includes(chat?.answerMode) ? chat.answerMode : 'standard'
+ answerMode.value = ['team', ...(chat?.routing ? ['standard', 'auto'] : []), ...(cloudAccount.value ? ['note'] : [])].includes(chat?.answerMode) ? chat.answerMode : 'auto' // [routing]
+ agentTools.value = chat?.agentTools && typeof chat.agentTools === 'object' ? chat.agentTools : { pin: [], block: [] }; runScope.value = chat?.runScope === 'workspace' ? 'workspace' : 'auto'
  connectorTools.value = Array.isArray(chat?.connectorTools) ? chat.connectorTools : null
  conversationId.value = chat?.id || ''; markLoaded(chat?.messages); messages.value = Array.isArray(chat?.messages) ? chat.messages : []; selectedRun.value = chat?.run || ''; selectedModel.value = resolveModel(chat?.model || selectedModel.value)
  loadArtifacts(); scrollBottom()
@@ -695,8 +703,9 @@ async function scrollBottom() { await nextTick(); if (scrollArea.value) scrollAr
 async function send(text, options = {}) {
  text = typeof text === 'string' ? text.trim() : ''
  if (!text || busy.value) return
+ const modeNow = modeFor(answerMode.value, text) // [routing] Auto decides Solo or Team per message
  const analyzeCommand = /^\/(?:analyze|browser|web-analysis)\s+(.+)$/s.exec(text)
- if (analyzeCommand && !options.retryId && answerMode.value !== 'note') {
+ if (analyzeCommand && !options.retryId && modeNow !== 'note') {
   const url = webAddress(analyzeCommand[1])
   if (!url) {
    webPreviewUrl.value = analyzeCommand[1]
@@ -723,11 +732,13 @@ async function send(text, options = {}) {
  const evidenceRun = retried?.evidenceRun || options.evidenceRun
  // an explicit agent action (a card button or chip) goes to the agent flow whatever the answer mode, never a note or team answer
  const explicitAgent = options.chip?.kind === 'agent'
- const pinnedReview = answerMode.value === 'team' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun
+ const pinnedReview = modeNow === 'team' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun
   ? selectedRunReview.value : null
  const reviewRun = retried ? retried.reviewRun : pinnedReview?.name
- const runName = evidenceRun || reviewRun || selectedRun.value || (!options.chip && localRunIntent(text) ? props.runs[0]?.name || '' : '')
- const teamNote = !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !retried && answerMode.value === 'note' && cloudAccount.value
+ // [routing] with the agent on, the server resolves the run from the chat's context; the browser no longer guesses
+ const agentRoutes = agentChatEnabled() && modeNow === 'standard' && !evidenceRun
+ const runName = evidenceRun || reviewRun || selectedRun.value || (!agentRoutes && !options.chip && localRunIntent(text) ? props.runs[0]?.name || '' : '')
+ const teamNote = !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !retried && modeNow === 'note' && cloudAccount.value
  if (!connected.value && !teamNote) { error.value = signedIn.value && !canEdit.value ? 'You can read this workspace. Ask an owner to make you an editor to start conversations.' : 'Connect your local workspace before starting a conversation.'; return }
  if (text.length > 12000) { error.value = 'Keep your message under 12,000 characters. Use Add context for a document.'; return }
  if (route.query.project && activeProject.value?.id !== route.query.project) { await loadProject(); if (!activeProject.value) return }
@@ -763,6 +774,8 @@ async function send(text, options = {}) {
  try {
   await associateProject()
   if (ownTicket !== ticket) return
+  // [autopilot] with Autopilot on, the message is a goal: the server drafts one plan for a single approval
+  if (autopilot.value && modeNow === 'standard' && !explicitAgent && !previewUrl && !inspectUrl && !evidenceRun && !reviewRun && !page) { await sendToAutopilot(ownTicket, runName); return }
   if (previewUrl) {
    liveEvents.value.push({type:'tool',tool:'browse_page',status:'working',label:'Opening the website'})
    const observation = await api('/api/workspace/browser/observe',{method:'POST',body:{url:previewUrl},signal:controller.signal})
@@ -771,7 +784,7 @@ async function send(text, options = {}) {
    return
   }
   // Comparing two saved runs is read from their files, without a provider call.
-  if (!page && !inspectUrl && !reviewRun && !evidenceRun && isCompareRequest(text, props.runs)) {
+  if (!agentRoutes && !page && !inspectUrl && !reviewRun && !evidenceRun && isCompareRequest(text, props.runs)) {
    if (props.runs.length < 2) {
     messages.value.push({ id: uid(), role: 'assistant', content: props.runs.length ? 'There is only one saved experiment so far. Run a second one, then ask me to compare them.' : 'There are no saved experiments to compare yet. Tell me about your product and the decision you want to test.' })
     return
@@ -781,16 +794,16 @@ async function send(text, options = {}) {
    return
   }
   // Common free requests ("show the people in Kenya", "what's my spend") open the view from saved files, no model call.
-  if (!page && !inspectUrl && !reviewRun && !evidenceRun && options.chip?.kind !== 'agent') {
+  if (!agentRoutes && !page && !inspectUrl && !reviewRun && !evidenceRun && options.chip?.kind !== 'agent') {
    const view = localViewIntent(text, { runs: props.runs, run: selectedRun.value })
    if (view) { messages.value.push(viewMessage(view)); return }
   }
   // Opening saved evidence is deterministic and does not need a provider call.
-  if (!page && !runName && /show (my )?(saved )?(runs|reports)|show my saved runs/i.test(text)) {
+  if (!agentRoutes && !page && !runName && /show (my )?(saved )?(runs|reports)|show my saved runs/i.test(text)) {
    messages.value.push({ id: uid(), role: 'assistant', content: props.runs.length ? 'Choose a saved experiment to explore its reports, persona profiles and recorded activity. You can also select a run below and ask for a specific chart here.' : 'There are no saved experiments yet. Tell me about your product and the decision you want to test.', runIntent: /audience|people|persona|world|globe/i.test(text) ? 'audience' : 'reports', runs: props.runs.map(r => ({ name:r.name,title:r.title,people:r.people,decision:r.decision })) }); return
   }
   // chips and card actions that need the chat agent (they spend, after approval) skip the saved-file shortcuts
-  if (!page && !inspectUrl && !reviewRun && runName && options.chip?.kind !== 'agent') {
+  if ((!agentRoutes || evidenceRun) && !page && !inspectUrl && !reviewRun && runName && options.chip?.kind !== 'agent') {
    const d = await api(`/api/runs/${encodeURIComponent(runName)}`, { signal: controller.signal })
    if (ownTicket !== ticket) return
    artifactFiles.value[runName] = d.files || []
@@ -826,7 +839,7 @@ async function send(text, options = {}) {
    }
   }
   // [agent-chat] standard chat goes to the chat agent: the MCP server's tools with the same spend approval
-  if (agentChatEnabled() && (answerMode.value === 'standard' || explicitAgent) && !reviewRun && !inspectUrl && !page) { await sendToAgent({ ownTicket, runName }); return }
+  if (agentChatEnabled() && (modeNow === 'standard' || explicitAgent) && !reviewRun && !inspectUrl && !page) { await sendToAgent({ ownTicket, runName }); return }
   const history = []
   let remaining = 44000
   for (const m of [...messages.value].reverse()) {
@@ -837,7 +850,7 @@ async function send(text, options = {}) {
   }
   const fileContext = buildConversationContext(messages.value, context.value, undefined, page)
   const sourceName = page ? `Selected saved page: ${page.url}`.slice(0, 200) : fileContext.name
-  const mode = reviewRun || (answerMode.value === 'team' && !explicitAgent) ? 'team' : 'standard'
+  const mode = reviewRun || (modeNow === 'team' && !explicitAgent) ? 'team' : 'standard'
   const payload = {
    messages: history,
    mode,
@@ -863,9 +876,10 @@ async function send(text, options = {}) {
 async function sendToAgent({ ownTicket, runName, resume = null }) {
  messages.value.push(agentReply(uid())); const live = messages.value.at(-1)
  const files = !resume && context.value?.files?.length ? context.value.files.map(f => ({ name: f.name, text: f.text })) : []
- const body = agentBody({ sessionId: conversationId.value, messages: messages.value, model: selectedModel.value, run: runName, project: activeProject.value?.id, files, resume })
+ const body = agentBody({ sessionId: conversationId.value, messages: messages.value, model: selectedModel.value, run: runName, project: activeProject.value?.id, files, resume, tools: agentTools.value, scope: scopeFor(runName, runScope.value) })
  const done = await runAgentTurn({ message: live, body, signal: controller.signal, onChange: () => { if (ownTicket === ticket) scrollBottom() } })
  if (done && !resume) context.value = null
+ await followRoute(done, live, ownTicket, runName)
 }
 async function resumeAgent(m, { pendingId, answer, label }) {
  if (busy.value || !conversationId.value) return
@@ -873,6 +887,23 @@ async function resumeAgent(m, { pendingId, answer, label }) {
  const ownTicket = ++ticket; busy.value = true; error.value = ''; controller = new AbortController(); persist()
  try { await sendToAgent({ ownTicket, runName: selectedRun.value, resume: { id: pendingId, answer } }) }
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
+}
+// [routing] the agent handed a goal to Autopilot (after gathering details), or "continue" reopens the last plan
+async function followRoute(done, live, ownTicket, runName) {
+ const routed = done?.route
+ if (!routed || ownTicket !== ticket) return
+ if (routed.kind === 'autopilot' && routed.goal) {
+  const plan = await createPlan({ sessionId: conversationId.value, goal: routed.goal, model: selectedModel.value, run: runName, budget: routed.budget_usd })
+  if (ownTicket !== ticket) return
+  live.context_state = withPlan(live.context_state, plan)
+  messages.value.push({ id: uid(), role: 'assistant', content: planIntro(plan), autopilot: { id: plan.id }, context_state: live.context_state })
+ } else if (routed.kind === 'plan' && routed.plan_id) {
+  messages.value.push({ id: uid(), role: 'assistant', content: 'Here is the plan again.', autopilot: { id: routed.plan_id }, context_state: live.context_state })
+ }
+}
+async function sendToAutopilot(ownTicket, runName) { // [autopilot]
+ const plan = await createPlan({ sessionId: conversationId.value, goal: messages.value.at(-1).content, model: selectedModel.value, run: runName })
+ if (ownTicket === ticket) messages.value.push({ id: uid(), role: 'assistant', content: planIntro(plan), autopilot: { id: plan.id } })
 }
 function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end

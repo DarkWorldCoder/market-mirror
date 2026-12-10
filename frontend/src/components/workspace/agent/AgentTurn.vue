@@ -14,6 +14,7 @@
       </template>
     </template>
     <PendingAnswer v-if="turn.status === 'working' && !toolShowsProgress(turn)" class="agent-turn-pending" :status="pendingStatus({ turn, run })" />
+    <UsedLine v-if="turn.status !== 'working' && turn.used?.length" :used="turn.used" /><!-- [routing] -->
     <div v-if="turn.error" class="agent-card agent-turn-error" role="alert">
       <p><CircleAlert :size="15" aria-hidden="true" />{{ turn.error.message }}</p>
       <div v-if="turn.error.actions?.length" class="agent-actions">
@@ -33,6 +34,7 @@ import AgentViewCard from './AgentViewCard.vue'
 import PendingAnswer from '../chat/PendingAnswer.vue'
 import { pendingStatus, toolShowsProgress } from '../../../workspace/pendingStatus.js'
 const props = defineProps({ turn: { type: Object, required: true }, runs: { type: Array, default: () => [] }, theme: { type: String, default: 'light' }, busy: Boolean, run: { type: String, default: '' } })
+import UsedLine from './UsedLine.vue' // [routing]
 const emit = defineEmits(['resume', 'action', 'open-run', 'run-action', 'run-loaded'])
 // a card can be answered only while it is the turn's open approval; older ones show what was chosen (or that they lapsed)
 function answeredLabel(c) {
