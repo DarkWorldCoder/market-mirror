@@ -9,6 +9,9 @@ export const DEFAULT_MAP_CONFIG = {
   glyphs: 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 }
 
+// Used when the config cannot be read or is invalid: fail closed, so no outside host is contacted.
+export const OFFLINE_MAP_CONFIG = { mode: 'off', streets: null, dark: null, satellite: null, glyphs: null }
+
 /** Which map types this server allows, in the order the switcher shows them. */
 export function availableBasemaps(config) {
   const c = config || DEFAULT_MAP_CONFIG
@@ -29,7 +32,7 @@ export function allowedBasemap(choice, config) {
 let pending = null
 export function loadMapConfig(url = `${import.meta.env?.BASE_URL || '/'}geo/map-config.json`) {
   if (!pending) {
-    pending = fetch(url).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d.mode ? d : DEFAULT_MAP_CONFIG)).catch(() => DEFAULT_MAP_CONFIG)
+    pending = fetch(url).then((r) => (r.ok ? r.json() : null)).then((d) => (d && d.mode ? d : OFFLINE_MAP_CONFIG)).catch(() => OFFLINE_MAP_CONFIG)
   }
   return pending
 }
