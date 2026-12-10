@@ -31,14 +31,8 @@ export function sampleCount(pct, n) {
   return { count, n: size, text: `${count} of ${size}`, pct: `${Math.round(p * 10) / 10}%` }
 }
 
-/** Saved decision -> the dw-decision tone class used across the workspace (go / iterate / stop). */
-export function decisionTone(d) {
-  const v = String(d || '')
-  return /^(go|launch|proceed)$/i.test(v) ? 'go' : /no.?go|stop|reject/i.test(v) ? 'stop' : 'iterate'
-}
-
-/** "no_go" -> "No go"; empty stays empty. */
-export const decisionText = (d) => String(d || '').replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())
+// decisionTone and decisionText live in compareRuns.js (one implementation for every screen); re-exported here for callers.
+export { decisionText, decisionTone } from './compareRuns.js'
 
 /** A survey verdict (yes / maybe / no) -> its palette colour; anything else gets the neutral data colour. */
 export function verdictColor(verdict, p) {

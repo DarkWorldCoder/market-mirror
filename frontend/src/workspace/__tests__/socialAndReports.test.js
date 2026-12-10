@@ -3,6 +3,13 @@ import assert from 'node:assert/strict'
 import { feedAds, platformStyle, socialPosts } from '../socialPosts.js'
 import { presentReport, technicalKey } from '../reportPresentation.js'
 
+test('raw posts take segment and country from the persona index', () => {
+  const persons = [{ agent_id: 3, name: 'Ana', segment: 'Parents', country: 'Canada' }]
+  const [post] = socialPosts([], { reddit: [{ post_id: 1, user_id: 3, content: 'hi' }] }, persons)
+  assert.equal(post.who, 'Ana')
+  assert.equal(post.segment, 'Parents')
+  assert.equal(post.country, 'Canada')
+})
 test('platform labels are layout names, not branding', () => {
   assert.equal(platformStyle('twitter'), 'Twitter-style')
   assert.equal(platformStyle('reddit'), 'Reddit-style')
