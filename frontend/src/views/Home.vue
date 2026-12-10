@@ -875,6 +875,7 @@ const symbols = {
   statement: '❝',
   job: '⚑',
   appeal: '♡',
+  naming: '✎',
   regional: '文'
 }
 // Shown before the local backend answers; /api/workflows/meta replaces it (same ids, names and questions).
@@ -890,7 +891,8 @@ const recipes = ref(
     ['committee', 'B2B buying committee', 'What might the team question?'],
     ['statement', 'Announcement or crisis statement', 'Which wording keeps more trust?'],
     ['job', 'Job posting', 'Would the right people apply?'],
-    ['appeal', 'Fundraising appeal', 'Which appeal moves people to give?']
+    ['appeal', 'Fundraising appeal', 'Which appeal moves people to give?'],
+    ['naming', 'Product or brand name', 'Which name do people remember and understand?']
   ].map(([id, name, question]) => ({ id, name, question, hint: '' }))
 )
 const groupOf = {
@@ -904,7 +906,8 @@ const groupOf = {
   committee: 'Offers, products and sales',
   statement: 'Announcements, hiring and fundraising',
   job: 'Announcements, hiring and fundraising',
-  appeal: 'Announcements, hiring and fundraising'
+  appeal: 'Announcements, hiring and fundraising',
+  naming: 'Offers, products and sales'
 }
 const recipeGroups = computed(() => {
   const groups = []

@@ -68,6 +68,9 @@ class FakeModel:
         elif "appeal for donations" in prompt:
             payload = {"p_give": 0.3 if "fifteen-minute workout at home" in prompt else 0.1,
                        "feeling": "Touched", "moved_by": "One family's story", "doubt": "Where the money goes"}
+        elif "from the name alone" in prompt:
+            payload = {"guess": "A home workout app" if 'called "Fitloop"' in prompt else "A bank",
+                       "easy_to_say_and_spell": "yes", "reminds_of": "Fitness"}
         elif "List 8 emails" in prompt:
             payload = {"emails": [{"from": "A fictional sender", "subject": f"Inbox message {i}"} for i in range(8)]}
         else:
@@ -277,7 +280,7 @@ def test_missing_provider_allows_drafts_but_no_approval(client, monkeypatch):
     assert not fake.calls
 
 
-@pytest.mark.parametrize("recipe", ["ads", "landing", "saas", "ecommerce", "email", "committee", "regional", "concept", "statement", "job", "appeal"])
+@pytest.mark.parametrize("recipe", ["ads", "landing", "saas", "ecommerce", "email", "committee", "regional", "concept", "statement", "job", "appeal", "naming"])
 def test_recipe_runs_existing_engines_without_live_models(client, recipe):
     c, _, _ = client
     record = new(c, {**INPUTS, "recipe": recipe, "facts": "Actual billing terms in this fictional test: 5 USD per month."})
@@ -289,7 +292,7 @@ def test_recipe_runs_existing_engines_without_live_models(client, recipe):
     assert result["complete"] and all(v["mean"] is not None for v in result["variants"])
 
 
-@pytest.mark.parametrize("recipe", ["landing", "email", "committee", "concept", "statement", "job", "appeal"])
+@pytest.mark.parametrize("recipe", ["landing", "email", "committee", "concept", "statement", "job", "appeal", "naming"])
 def test_recipe_does_not_turn_invalid_answers_into_votes(client, recipe):
     c, fake, _ = client
     record = approve(c, new(c, {**INPUTS, "recipe": recipe}), "prepare")
@@ -345,3 +348,34 @@ def test_job_and_appeal_results_say_what_they_measure(client):
     assert r["metric_label"] == "Mean simulated chance of giving" and "to give" in r["verdict"]
     assert r["variants"][1]["mean"] == 0.3 and r["variants"][0]["moved_by"] == ["One family's story"]
     assert "Where the money goes" in r["variants"][0]["objections"]
+
+
+def test_naming_result_says_what_it_measures(client):
+    c, _, _ = client
+    inputs = {**INPUTS, "recipe": "naming", "variants": [{"text": "Fitloop"}, {"text": "Sweatbank"}]}
+    record = approve(c, approve(c, new(c, inputs), "prepare"), "test")
+    assert record["stages"]["test"]["status"] == "completed"
+    r = w.result(record)
+    assert r["metric_label"] == "Share who guessed the category right"
+    right, wrong = r["variants"]
+    assert right["mean"] == 1.0 and wrong["mean"] == 0.0
+    assert wrong["wrong_guesses"] == [{"guess": "a bank", "people": 4}]
+    assert right["easy_to_say"] == {"yes": 4}
+    assert r["verdict"] == "Fitloop was guessed correctly by more simulated people"
+
+
+def test_naming_generic_word_does_not_count_as_guessed_right():
+    from app.services import idea_tests
+    home = "a home fitness app"
+    assert idea_tests.read_naming({"guess": "a home bank"}, home)["guessed_right"] is False
+    assert idea_tests.read_naming({"guess": "a home fitness studio"}, home)["guessed_right"] is True
+
+
+def test_naming_rejects_multiline_or_long_input():
+    for variants, product in [([{"text": "Fit\nloop"}, {"text": "Sweatbank"}], INPUTS["product"]),
+                              ([{"text": "x" * 61}, {"text": "Sweatbank"}], INPUTS["product"]),
+                              ([{"text": "Fitloop"}, {"text": "Sweatbank"}], "Two lines.\nHere.")]:
+        with pytest.raises(ValueError, match="one line"):
+            w.validate_ready(w.normalize({**INPUTS, "recipe": "naming", "variants": variants, "product": product}))
+    with pytest.raises(ValueError, match="Add product"):
+        w.validate_ready(w.normalize({**INPUTS, "recipe": "naming", "product": "   "}))
