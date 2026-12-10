@@ -656,12 +656,13 @@ def test_shrink_covers_every_group_with_the_runs_own_factor(full):
     assert sh["overall_yes"] == round(100 * 8 / 40, 1)                         # anchored on every answer
     for g in sh["groups"].values():
         assert g["yes_shrunk"] == pytest.approx(sh["overall_yes"] + 0.25 * (g["yes"] - sh["overall_yes"]), abs=0.11)
-        assert g["shrunk_low"] <= g["yes_shrunk"] <= g["shrunk_high"]
+        assert set(g) == {"n", "yes", "yes_shrunk"}             # a point estimate, no made-up interval
     msg = RI.answer(full, "verdict by segment")["message"]
     assert "as simulated" in msg and "shrunk by 0.25" in msg
     res = RI.results_summary(full)
     assert res["shrink"]["segment"]["factor"] == 0.25
-    assert all(r["yes_shrunk_low"] is not None for r in res["verdicts"]["by_segment"])
+    assert all(r["yes_shrunk"] is not None and "yes_shrunk_low" not in r for r in res["verdicts"]["by_segment"])
+    assert "rough point estimate" in msg and "shrunk by 0.25 (" in msg
 
 
 def test_prune_removes_legacy_indexes_with_no_sidecar(tmp_path):
@@ -694,3 +695,35 @@ def test_listing_runs_prunes_deleted_runs(tmp_path, monkeypatch):
     store._LAST_PRUNE.clear()
     assert client.get("/api/runs", headers={"X-Setup-Token": "tok"}).status_code == 200
     assert not ix.path.exists()
+
+
+# ---- third review ----------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("factor", [0, 0.0, None, "abc", 1.5, -0.2])
+def test_a_zero_or_invalid_factor_means_the_prior_as_in_marketing(full, factor):
+    data = json.loads((full / "survey.json").read_text())
+    data["shrink"] = {"segment_factor": factor}
+    touch(full / "survey.json", json.dumps(data))
+    sh = RI.query(full, {"source": "survey", "group_by": ["segment", "verdict"], "metric": "share"})["shrink"]
+    assert sh["factor"] == 0.4                                                          # never 0: groups keep their gap
+    for g in sh["groups"].values():
+        assert g["yes_shrunk"] == pytest.approx(sh["overall_yes"] + 0.4 * (g["yes"] - sh["overall_yes"]), abs=0.11)
+
+
+def test_sidecar_is_written_before_the_index_is_published(tmp_path, monkeypatch):
+    from app.services.run_index import store
+    run = write_full(tmp_path / "elsewhere" / "outside_runs_root", n=5)          # not under any runs folder
+    seen = []
+    real_replace = store.os.replace
+
+    def replace(src, dst):
+        if str(dst).endswith(store.SUFFIX):
+            sidecar = store.Path(str(dst) + ".json")
+            seen.append(sidecar.is_file())
+            # another process prunes in this window: the index must not look orphaned
+            assert store.prune(runs_root=tmp_path / "runs_root_without_it") == []
+        return real_replace(src, dst)
+    monkeypatch.setattr(store.os, "replace", replace)
+    (tmp_path / "runs_root_without_it").mkdir()
+    ix = RI.open_index(run)
+    assert seen == [True] and ix.path.exists()

@@ -272,10 +272,12 @@ class _Build:
                         os.close(os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
                         build_index(self.run_dir, tmp, self.fp)
                         os.chmod(tmp, 0o600)
-                        os.replace(tmp, self.path)
+                        # the sidecar first: another process's prune() must never see a fresh index without the run
+                        # folder it belongs to (an index with no sidecar outside the runs folder looks orphaned)
                         _write_private(self.path.with_name(self.path.name + ".json"),
                                        json.dumps({"run_dir": str(self.run_dir), "fingerprint": self.fp,
                                                    "schema_version": SCHEMA_VERSION}))
+                        os.replace(tmp, self.path)
                         self.build_ms = round((time.perf_counter() - started) * 1000, 1)
                 _clear_failed(self.path)
             finally:

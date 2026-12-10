@@ -264,8 +264,8 @@ def _compose(intent: Dict[str, Any], result: Dict[str, Any], title: str = "") ->
                     for v in ("yes", "maybe", "no"))
                 s_ = shrunk_groups.get(g) or {}
                 if s_.get("yes_shrunk") is not None:
-                    line += (f"; yes about {s_['yes_shrunk']:g}%{_range(s_.get('shrunk_low'), s_.get('shrunk_high'))} "
-                             f"once simulated gaps are shrunk by {sh.get('factor', 0.4):g}")
+                    line += (f"; yes roughly {s_['yes_shrunk']:g}% once simulated gaps are shrunk by "
+                             f"{sh.get('factor', 0.4):g} (a rough point estimate, no interval of its own)")
                 out.append(line)
             if sh.get("note"):
                 out.append(sh["note"])

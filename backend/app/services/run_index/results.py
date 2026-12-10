@@ -60,7 +60,7 @@ def _verdicts(ix: RunIndex, by: Optional[str] = None, top: int = 8) -> Dict[str,
     sh = r.get("shrink")
     for e in out:
         g = ((sh or {}).get("groups") or {}).get(e["key"]) or {}
-        e["yes_shrunk"], e["yes_shrunk_low"], e["yes_shrunk_high"] = g.get("yes_shrunk"), g.get("shrunk_low"), g.get("shrunk_high")
+        e["yes_shrunk"] = g.get("yes_shrunk")           # a rough point estimate; the raw interval is in e["yes"]
     return {"by": by, "rows": out, "chart": r["chart"],
             "shrink": {k: v for k, v in sh.items() if k != "groups"} if sh else None}
 

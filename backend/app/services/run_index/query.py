@@ -257,15 +257,18 @@ DEFAULT_BASIS = "prior: simulated segment gaps run 2-4x larger than real ones (C
 def shrink_settings(meta: Dict[str, Any]) -> Tuple[float, str]:
     cfg = ((meta.get("survey") or {}).get("shrink") or {}) if isinstance(meta, dict) else {}
     factor = cfg.get("segment_factor")
-    factor = float(factor) if isinstance(factor, (int, float)) and 0 <= factor <= 1 else SEGMENT_SHRINK
+    # as marketing.py reads it: a missing or zero factor means the 0.4 prior (a factor of 0 would flatten every group)
+    factor = float(factor) if isinstance(factor, (int, float)) and 0 < factor <= 1 else SEGMENT_SHRINK
     return factor, str(cfg.get("segment_basis") or DEFAULT_BASIS)
 
 
 def group_shrink(c, by: str, wsql: str, params: List[Any], meta: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """claude_cli/marketing.segment_shrink on the yes shares of EVERY group of `by` (not only the ones shown), pulled
     toward the yes share of all the answers under the same filters, with the run's own factor and basis from
-    survey.json. Each group gets yes_shrunk and an interval for it: the Wilson interval mapped through the same
-    shrink (the overall share held fixed). `by` is a whitelisted column (normalize())."""
+    survey.json. Each group gets yes_shrunk as a rough point estimate only, with no interval of its own: scaling the
+    Wilson bounds by the factor would leave out the noise in the overall share and in the factor itself (about
+    0.25-0.5) and read far too narrow. The raw "as simulated" interval and the close-call note carry the uncertainty,
+    as in marketing.segment_shrink. `by` is a whitelisted column (normalize())."""
     factor, basis = shrink_settings(meta)
     rows = c.execute(f"SELECT {by} AS k, COUNT(*) AS n, SUM(CASE WHEN verdict = 'yes' THEN 1 ELSE 0 END) AS yes "
                      f"FROM survey{wsql} GROUP BY {by}", params).fetchall()
@@ -276,11 +279,8 @@ def group_shrink(c, by: str, wsql: str, params: List[Any], meta: Dict[str, Any])
     groups: Dict[str, Dict[str, Any]] = {}
     for r in rows:
         p = 100.0 * (r["yes"] or 0) / r["n"]
-        lo, hi = tu.wilson(r["yes"] or 0, r["n"])
         groups[str(r["k"]) if r["k"] not in (None, "") else "unknown"] = {
-            "n": r["n"], "yes": round(p, 1), "yes_shrunk": round(overall + factor * (p - overall), 1),
-            "shrunk_low": round(overall + factor * (lo - overall), 1) if lo is not None else None,
-            "shrunk_high": round(overall + factor * (hi - overall), 1) if hi is not None else None}
+            "n": r["n"], "yes": round(p, 1), "yes_shrunk": round(overall + factor * (p - overall), 1)}
     top = sorted(groups.items(), key=lambda kv: -kv[1]["yes"])
     (lead, a), (second, b) = top[0], top[1]
     raw_gap = round(a["yes"] - b["yes"], 1)
