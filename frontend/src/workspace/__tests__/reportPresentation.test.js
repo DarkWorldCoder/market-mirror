@@ -43,3 +43,24 @@ test('segment bars use the stated chance only when every segment has it, never a
  assert.equal(full.title, 'Chance of buying they stated, by audience')
  assert.deepEqual(full.rows.map((r) => r.value), [13.3, 4])
 })
+test('persona activity counts only personas as people when the run index is given', () => {
+ const stats = [
+  { agent_id: 1, agent_name: 'Ana', total_actions: 3 },
+  { agent_id: 2, agent_name: 'Ben', total_actions: 2 },
+  { agent_id: 3, agent_name: 'Fitloop', total_actions: 9 },
+  { agent_id: 4, agent_name: 'r/budgetfitness', total_actions: 5 }
+ ]
+ const index = [
+  { agent_id: 1, kind: 'persona' }, { agent_id: 2, kind: 'persona' },
+  { agent_id: 3, kind: 'graph' }, { agent_id: 4, kind: 'community' }
+ ]
+ const r = presentReport('agent_stats.json', stats, index)
+ assert.equal(r.cards[0].value, '2')
+ assert.equal(r.cards[0].label, 'Simulated people')
+ const tags = r.sections[0].rows.map((x) => x.note)
+ assert.ok(tags.some((n) => /Brand account/.test(n)) && tags.some((n) => /Community account/.test(n)))
+ // an agent the index does not list is not a persona, so it is an account
+ const extra = presentReport('agent_stats.json', [...stats, { agent_id: 9, agent_name: 'Unlisted', total_actions: 1 }], index)
+ assert.equal(extra.cards[0].value, '2')
+ assert.equal(extra.cards[1].value, '3')
+})
