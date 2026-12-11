@@ -47,7 +47,7 @@ import { Compass, Ellipsis, Locate, Maximize2, Minimize2, Minus, Plus, WifiOff }
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
-import { DEFAULT_MAP_CONFIG, allowedBasemap, isTileFailure, loadMapConfig } from '../../workspace/mapConfig'
+import { DEFAULT_MAP_CONFIG, allowedBasemap, isTileFailure, loadMapConfig, tileErrorSource } from '../../workspace/mapConfig'
 import { canGoFullscreen } from '../../workspace/fullscreen'
 import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
@@ -344,7 +344,7 @@ async function init() {
   m.on('sourcedata', (e) => { if (e.sourceId === 'mm-people' && e.isSourceLoaded) queueDonuts() })
   m.on('error', (e) => {
     // a street style that cannot load (offline, blocked, or the tile host is down) falls back to the offline map
-    const src = String(e?.sourceId || e?.error?.url || e?.error?.message || '')
+    const src = tileErrorSource(e, m.getStyle())
     // our own people, arcs and heat layers are not tiles; their errors must not switch the map to offline
     if (/^mm-/.test(e?.sourceId || '') || /layers\.mm-/.test(e?.error?.message || '')) { console.warn('Map layer error:', e?.error?.message || e); return }
     if (!fellBack.value && resolvedBasemap() !== 'simple' && fromTileHost(src)) {

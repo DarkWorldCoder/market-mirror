@@ -37,6 +37,22 @@ test('a tile or style URL on a street host does switch the map to offline', () =
   assert.equal(mapConfig.isTileFailure('https://tiles.example.test/planet/5/1/2.pbf', { streets: 'https://tiles.example.test/style.json' }, base), true)
 })
 
+test('a basemap source ID does not mask a failed satellite tile URL', () => {
+  const url = 'https://gibs.earthdata.nasa.gov/wmts/BlueMarble/7/64/32.jpeg'
+  const event = { sourceId: 'bm', error: { url } }
+  const src = mapConfig.tileErrorSource(event, { sources: { bm: { tiles: ['https://fallback.test/{z}/{x}/{y}'] } } })
+  assert.equal(src, url)
+  assert.equal(mapConfig.isTileFailure(src, DEFAULT_MAP_CONFIG, base), true)
+})
+
+test('basemap tile metadata identifies failures when MapLibre omits the request URL', () => {
+  const event = { sourceId: 'bm', error: { message: 'Failed to load tile' } }
+  const style = { sources: { bm: { tiles: [DEFAULT_MAP_CONFIG.satellite] } } }
+  const src = mapConfig.tileErrorSource(event, style)
+  assert.equal(src, DEFAULT_MAP_CONFIG.satellite)
+  assert.equal(mapConfig.isTileFailure(src, DEFAULT_MAP_CONFIG, base), true)
+})
+
 test('a URL on the configured street host switches the map to offline, even without a tile-looking path', () => {
   const config = { streets: 'https://maps.example.test/v1/{z}/{x}/{y}' }
   assert.equal(mapConfig.isTileFailure('https://maps.example.test/v1/3/4/5', config, base), true)

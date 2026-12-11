@@ -26,6 +26,14 @@ export function allowedBasemap(choice, config) {
   return list.includes(choice) ? choice : list[0]
 }
 
+/** Prefer the failed request URL; some MapLibre errors identify only the source. */
+export function tileErrorSource(event, style) {
+  if (event?.error?.url) return String(event.error.url)
+  const tiles = style?.sources?.[event?.sourceId]?.tiles
+  if (Array.isArray(tiles) && tiles[0]) return String(tiles[0])
+  return String(event?.sourceId || event?.error?.message || '')
+}
+
 /**
  * Whether a map error came from a street or satellite tile or style host, so the map should fall back to the
  * offline map. Only tile and style URLs count: a message that merely contains the word "style" does not.
@@ -33,11 +41,12 @@ export function allowedBasemap(choice, config) {
 export function isTileFailure(src, config, base) {
   if (!src) return false
   let pathname = src
-  try { pathname = new URL(src, base).pathname } catch { pathname = src.split(/[?#]/, 1)[0] }
+  try { pathname = new URL(src, base).pathname.replace(/%7B/gi, '{').replace(/%7D/gi, '}') } catch { pathname = src.split(/[?#]/, 1)[0] }
   // Sprite and other standalone image assets can share the configured style host. Raster tiles
   // remain eligible when their URL ends in a zoom/x/y coordinate path.
   const rasterImage = /\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(pathname)
   const rasterTile = /(?:^|\/)\d+\/\d+\/\d+(?:\.[^.]+)?$/i.test(pathname)
+    || /(?:^|\/)\{z\}\/\{[xy]\}\/\{[xy]\}(?:\.[^.]+)?$/i.test(pathname)
   if (rasterImage && !rasterTile) return false
   if (/openfreemap|gibs|openmaptiles|\/styles?\/|style\.json|\/tiles?\/\d+\/\d+\/\d+|\.(pbf|mvt)(\?|$)/i.test(src)) return true
   const c = config || DEFAULT_MAP_CONFIG
