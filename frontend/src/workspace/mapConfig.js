@@ -34,6 +34,16 @@ export function tileErrorSource(event, style) {
   return String(event?.sourceId || event?.error?.message || '')
 }
 
+/** Whether a JSON parse error belongs to the active remote style response. */
+export function isStyleResponseParseFailure(event, pendingStyleUrl) {
+  return Boolean(
+    pendingStyleUrl
+    && !event?.sourceId
+    && !event?.error?.url
+    && event?.error?.name === 'SyntaxError'
+  )
+}
+
 /**
  * Whether a map error came from a street or satellite tile or style host, so the map should fall back to the
  * offline map. Only tile and style URLs count: a message that merely contains the word "style" does not.

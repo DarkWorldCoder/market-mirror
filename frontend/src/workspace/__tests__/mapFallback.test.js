@@ -12,6 +12,8 @@ test('RealWorldMap no longer switches to offline on any error that mentions styl
   assert.doesNotMatch(vue, /openfreemap\|gibs\|openmaptiles\|style/i,
     'RealWorldMap.vue still switches the map to offline on any error that mentions "style"')
   assert.match(vue, /isTileFailure\(src, cfg, location\.href\)/)
+  assert.match(vue, /isStyleResponseParseFailure\(e, pendingStyleUrl\)/)
+  assert.match(vue, /style\.load', \(\) => \{ pendingStyleUrl = '';/)
   assert.doesNotMatch(vue, /!m\.isStyleLoaded\(\)/, 'style loading alone must not trigger offline fallback')
   assert.match(vue, /defineExpose\(\{[^}]*retryTiles/, 'the parent must be able to retry after an explicit basemap selection')
   assert.match(overview, /if \(unchanged\) mapRef\.value\?\.retryTiles\(\)/,
@@ -21,6 +23,21 @@ test('RealWorldMap no longer switches to offline on any error that mentions styl
 test('an error that only mentions a style does not switch the map to offline', () => {
   assert.equal(mapConfig.isTileFailure('Style is not done loading', DEFAULT_MAP_CONFIG, base), false)
   assert.equal(mapConfig.isTileFailure('invalid style spec', DEFAULT_MAP_CONFIG, base), false)
+})
+
+test('a JSON parse error during an active remote style request triggers fallback', () => {
+  const event = { error: new SyntaxError('Unexpected token in JSON at position 0') }
+  assert.equal(mapConfig.isStyleResponseParseFailure(event, DEFAULT_MAP_CONFIG.streets, undefined), true)
+})
+
+test('a style-related message without an active style response does not trigger fallback', () => {
+  const event = { error: new Error('Style is not done loading') }
+  assert.equal(mapConfig.isStyleResponseParseFailure(event, DEFAULT_MAP_CONFIG.streets), false)
+  assert.equal(mapConfig.isStyleResponseParseFailure(event, ''), false)
+  const parseErrorWithSource = { sourceId: 'bm', error: new SyntaxError('Invalid JSON') }
+  const parseErrorWithUrl = { error: Object.assign(new SyntaxError('Invalid JSON'), { url: DEFAULT_MAP_CONFIG.streets }) }
+  assert.equal(mapConfig.isStyleResponseParseFailure(parseErrorWithSource, DEFAULT_MAP_CONFIG.streets), false)
+  assert.equal(mapConfig.isStyleResponseParseFailure(parseErrorWithUrl, DEFAULT_MAP_CONFIG.streets), false)
 })
 
 test('sprite, icon and image URLs that are not tiles do not switch the map to offline', () => {
