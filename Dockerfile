@@ -4,7 +4,7 @@
 # non-loopback host without MM_API_AUTH_TOKEN, an explicit CORS_ORIGINS and a real SECRET_KEY.
 # See .env.production.example. It runs as the unprivileged user `mm` (uid APP_UID, default 10001);
 # bind-mounted folders must be writable by that uid (see docker-compose.yml).
-FROM python:3.12-slim
+FROM python:3.13-slim
 
 ARG APP_UID=10001
 ARG APP_GID=10001
