@@ -32,6 +32,13 @@ export function allowedBasemap(choice, config) {
  */
 export function isTileFailure(src, config, base) {
   if (!src) return false
+  let pathname = src
+  try { pathname = new URL(src, base).pathname } catch { pathname = src.split(/[?#]/, 1)[0] }
+  // Sprite and other standalone image assets can share the configured style host. Raster tiles
+  // remain eligible when their URL ends in a zoom/x/y coordinate path.
+  const rasterImage = /\.(?:png|jpe?g|webp|gif|avif|svg)$/i.test(pathname)
+  const rasterTile = /(?:^|\/)\d+\/\d+\/\d+(?:\.[^.]+)?$/i.test(pathname)
+  if (rasterImage && !rasterTile) return false
   if (/openfreemap|gibs|openmaptiles|\/styles?\/|style\.json|\/tiles?\/\d+\/\d+\/\d+|\.(pbf|mvt)(\?|$)/i.test(src)) return true
   const c = config || DEFAULT_MAP_CONFIG
   return [c.streets, c.dark, c.satellite].some((u) => {

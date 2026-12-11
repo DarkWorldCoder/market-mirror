@@ -8,9 +8,14 @@ const base = 'https://app.example.test/workspace'
 
 test('RealWorldMap no longer switches to offline on any error that mentions style', () => {
   const vue = readFileSync(new URL('../../components/workspace/RealWorldMap.vue', import.meta.url), 'utf8')
+  const overview = readFileSync(new URL('../../components/workspace/overview/AudienceWorldMap.vue', import.meta.url), 'utf8')
   assert.doesNotMatch(vue, /openfreemap\|gibs\|openmaptiles\|style/i,
     'RealWorldMap.vue still switches the map to offline on any error that mentions "style"')
   assert.match(vue, /isTileFailure\(src, cfg, location\.href\)/)
+  assert.doesNotMatch(vue, /!m\.isStyleLoaded\(\)/, 'style loading alone must not trigger offline fallback')
+  assert.match(vue, /defineExpose\(\{[^}]*retryTiles/, 'the parent must be able to retry after an explicit basemap selection')
+  assert.match(overview, /if \(unchanged\) mapRef\.value\?\.retryTiles\(\)/,
+    'reselecting the current basemap after fallback must retry it')
 })
 
 test('an error that only mentions a style does not switch the map to offline', () => {
@@ -21,6 +26,9 @@ test('an error that only mentions a style does not switch the map to offline', (
 test('sprite, icon and image URLs that are not tiles do not switch the map to offline', () => {
   assert.equal(mapConfig.isTileFailure('https://cdn.example.test/sprites/icon.png', DEFAULT_MAP_CONFIG, base), false)
   assert.equal(mapConfig.isTileFailure('https://cdn.example.test/img/photo.jpg', DEFAULT_MAP_CONFIG, base), false)
+  assert.equal(mapConfig.isTileFailure('https://maps.example.test/sprites/sprite@2x.png', { streets: 'https://maps.example.test/style.json' }, base), false)
+  assert.equal(mapConfig.isTileFailure('https://maps.example.test/images/marker.svg', { streets: 'https://maps.example.test/style.json' }, base), false)
+  assert.equal(mapConfig.isTileFailure('https://maps.example.test/tiles/3/4/5.jpeg', { streets: 'https://maps.example.test/style.json' }, base), true)
 })
 
 test('a tile or style URL on a street host does switch the map to offline', () => {

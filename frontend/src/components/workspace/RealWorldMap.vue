@@ -347,7 +347,7 @@ async function init() {
     const src = String(e?.sourceId || e?.error?.url || e?.error?.message || '')
     // our own people, arcs and heat layers are not tiles; their errors must not switch the map to offline
     if (/^mm-/.test(e?.sourceId || '') || /layers\.mm-/.test(e?.error?.message || '')) { console.warn('Map layer error:', e?.error?.message || e); return }
-    if (!fellBack.value && resolvedBasemap() !== 'simple' && (!m.isStyleLoaded() || fromTileHost(src))) {
+    if (!fellBack.value && resolvedBasemap() !== 'simple' && fromTileHost(src)) {
       console.warn('Street map did not load; showing the offline map.', src || e?.error?.message || '')
       fellBack.value = true
       emit('basemap-fallback')
@@ -401,7 +401,7 @@ const onFull = () => { isFull.value = document.fullscreenElement === root.value;
 /** Fly to a place; used by the place list and the person picker. */
 function flyTo(lon, lat, zoom = 6) { m?.flyTo({ center: [lon, lat], zoom, duration: reduced ? 0 : 1400, essential: true }) }
 function fitAll() { fitted = false; fit(true) }
-defineExpose({ flyTo, fit: fitAll })
+defineExpose({ flyTo, fit: fitAll, retryTiles })
 
 watch(() => [props.points, props.arcs, props.pulses], setData)
 watch(() => props.basemap, () => { if (fellBack.value) retryTiles(); else applyStyle() })
