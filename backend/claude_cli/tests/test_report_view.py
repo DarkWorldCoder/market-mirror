@@ -30,3 +30,14 @@ class ReportHeadingTests(unittest.TestCase):
             [rid for rid, _ in toc],
             ["rp-next-steps", "rp-next-steps-2", "rp-next-steps-3", "rp-next-steps-4"],
         )
+
+    def test_later_heading_keeps_its_unsuffixed_id(self):
+        markdown = "## Next steps\n\nFirst.\n\n## Next steps\n\nSecond.\n\n## Next steps 2\n\nThird."
+
+        _, _, html = report_section({"markdown": markdown}, {}, markdown_to_html)
+
+        ids = re.findall(r'<h2 id="(rp-[^"]+)">', html)
+        hrefs = re.findall(r'<a href="#(rp-[^"]+)">', html)
+        self.assertEqual(ids, ["rp-next-steps", "rp-next-steps-3", "rp-next-steps-2"])
+        self.assertEqual(hrefs, ids)
+        self.assertIn('<h2 id="rp-next-steps-2">Next steps 2</h2>\n<p>Third.</p>', html)
