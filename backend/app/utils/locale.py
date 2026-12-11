@@ -27,19 +27,32 @@ def set_locale(locale: str):
     _thread_local.locale = locale
 
 
+def _is_zero_quality(param: str) -> bool:
+    """Return True for a ``q=0`` (or ``q=0.0``, ``q=0.000``) parameter."""
+    name, _, value = param.partition('=')
+    if name.strip().lower() != 'q':
+        return False
+    try:
+        return float(value.strip()) == 0
+    except ValueError:
+        return False
+
+
 def _parse_accept_language(header: str) -> str:
     """Resolve an Accept-Language header to an available locale.
 
-    Takes tags in order and ignores quality values. Each tag is fully
-    processed before the next one: the full tag is tried first, then the
-    base subtag (``en-US`` -> ``en``), so an earlier regional tag keeps
-    priority over a different full tag that appears later. Falls back to
-    DEFAULT_LOCALE when no tag matches or no header was sent.
+    Takes tags in order and otherwise ignores quality values, except that a
+    tag with ``q=0`` is skipped: it marks that language as not acceptable.
+    Each tag is fully processed before the next one: the full tag is tried
+    first, then the base subtag (``en-US`` -> ``en``), so an earlier regional
+    tag keeps priority over a different full tag that appears later. Falls
+    back to DEFAULT_LOCALE when no tag matches or no header was sent.
     """
     tags = []
     for part in header.split(','):
-        tag = part.split(';')[0].strip().lower()
-        if tag:
+        tag, *params = part.split(';')
+        tag = tag.strip().lower()
+        if tag and not any(_is_zero_quality(param) for param in params):
             tags.append(tag)
     for tag in tags:
         if tag in _translations:
