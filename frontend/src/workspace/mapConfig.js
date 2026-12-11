@@ -26,6 +26,19 @@ export function allowedBasemap(choice, config) {
   return list.includes(choice) ? choice : list[0]
 }
 
+/**
+ * Whether a map error came from a street or satellite tile or style host, so the map should fall back to the
+ * offline map. Only tile and style URLs count: a message that merely contains the word "style" does not.
+ */
+export function isTileFailure(src, config, base) {
+  if (!src) return false
+  if (/openfreemap|gibs|openmaptiles|\/styles?\/|style\.json|\/tiles?\/\d+\/\d+\/\d+|\.(pbf|mvt)(\?|$)/i.test(src)) return true
+  const c = config || DEFAULT_MAP_CONFIG
+  return [c.streets, c.dark, c.satellite].some((u) => {
+    try { return u && src.includes(new URL(u.replace(/[{}]/g, ''), base).host) } catch { return false }
+  })
+}
+
 let pending = null
 export function loadMapConfig(url = `${import.meta.env?.BASE_URL || '/'}geo/map-config.json`) {
   if (!pending) {

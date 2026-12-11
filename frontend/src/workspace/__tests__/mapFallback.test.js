@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import * as mapConfig from '../mapConfig.js'
+
+const { DEFAULT_MAP_CONFIG } = mapConfig
+const base = 'https://app.example.test/workspace'
+
+test('RealWorldMap no longer switches to offline on any error that mentions style', () => {
+  const vue = readFileSync(new URL('../../components/workspace/RealWorldMap.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(vue, /openfreemap\|gibs\|openmaptiles\|style/i,
+    'RealWorldMap.vue still switches the map to offline on any error that mentions "style"')
+  assert.match(vue, /isTileFailure\(src, cfg, location\.href\)/)
+})
+
+test('an error that only mentions a style does not switch the map to offline', () => {
+  assert.equal(mapConfig.isTileFailure('Style is not done loading', DEFAULT_MAP_CONFIG, base), false)
+  assert.equal(mapConfig.isTileFailure('invalid style spec', DEFAULT_MAP_CONFIG, base), false)
+})
+
+test('sprite, icon and image URLs that are not tiles do not switch the map to offline', () => {
+  assert.equal(mapConfig.isTileFailure('https://cdn.example.test/sprites/icon.png', DEFAULT_MAP_CONFIG, base), false)
+  assert.equal(mapConfig.isTileFailure('https://cdn.example.test/img/photo.jpg', DEFAULT_MAP_CONFIG, base), false)
+})
+
+test('a tile or style URL on a street host does switch the map to offline', () => {
+  assert.equal(mapConfig.isTileFailure('https://tiles.openfreemap.org/styles/liberty', DEFAULT_MAP_CONFIG, base), true)
+  assert.equal(mapConfig.isTileFailure('https://cdn.example.test/tiles/5/1/2', DEFAULT_MAP_CONFIG, base), true)
+  assert.equal(mapConfig.isTileFailure('https://tiles.example.test/planet/5/1/2.pbf', { streets: 'https://tiles.example.test/style.json' }, base), true)
+})
+
+test('a URL on the configured street host switches the map to offline, even without a tile-looking path', () => {
+  const config = { streets: 'https://maps.example.test/v1/{z}/{x}/{y}' }
+  assert.equal(mapConfig.isTileFailure('https://maps.example.test/v1/3/4/5', config, base), true)
+  assert.equal(mapConfig.isTileFailure('https://other.example.test/v1/3/4/5', config, base), false)
+})

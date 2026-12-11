@@ -47,7 +47,7 @@ import { Compass, Ellipsis, Locate, Maximize2, Minimize2, Minus, Plus, WifiOff }
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
-import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { DEFAULT_MAP_CONFIG, allowedBasemap, isTileFailure, loadMapConfig } from '../../workspace/mapConfig'
 import { canGoFullscreen } from '../../workspace/fullscreen'
 import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
@@ -104,11 +104,7 @@ function satelliteStyle() {
   })
 }
 function fromTileHost(src) {
-  if (!src) return false
-  if (/openfreemap|gibs|openmaptiles|style/i.test(src)) return true
-  return [cfg.streets, cfg.dark, cfg.satellite].some((u) => {
-    try { return u && src.includes(new URL(u.replace(/[{}]/g, ''), location.href).host) } catch { return false }
-  })
+  return isTileFailure(src, cfg, location.href)
 }
 function resolvedBasemap() {
   if (fellBack.value) return 'simple'
