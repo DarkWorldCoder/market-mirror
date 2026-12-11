@@ -40,6 +40,13 @@ def test_prices_and_cache_discount(monkeypatch):
     assert spend_cap.cost_usd("claude-haiku-4-5", 1_000_000, 1_000_000) == pytest.approx(6.0)
 
 
+def test_claude_3_5_haiku_ids_get_its_price():
+    for model in ("claude-3-5-haiku-20241022", "claude-3-5-haiku-latest", "anthropic/claude-3.5-haiku",
+                  "anthropic.claude-3-5-haiku-20241022-v1:0"):
+        assert spend_cap.price_for(model)[0] == (0.8, 4.0), model
+    assert spend_cap.price_for("claude-haiku-4-5")[0] == (1.0, 5.0)
+
+
 def test_no_cap_means_no_ledger_and_no_stop(ledger):
     client = FakeClient()
     for _ in range(3):

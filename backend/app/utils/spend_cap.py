@@ -34,7 +34,8 @@ except ImportError:          # Windows: the thread lock still guards one process
 
 # USD per million tokens (input, output), most specific pattern first; list prices, used as estimates
 PRICES: Tuple[Tuple[str, Tuple[float, float]], ...] = (
-    ("haiku-3-5", (0.8, 4.0)), ("haiku", (1.0, 5.0)),
+    # Claude 3.5 Haiku's IDs put the version first: claude-3-5-haiku-20241022, anthropic/claude-3.5-haiku
+    ("3-5-haiku", (0.8, 4.0)), ("3.5-haiku", (0.8, 4.0)), ("haiku-3-5", (0.8, 4.0)), ("haiku", (1.0, 5.0)),
     ("sonnet", (3.0, 15.0)),
     ("opus-4-1", (15.0, 75.0)), ("opus-4-0", (15.0, 75.0)), ("opus-4-2025", (15.0, 75.0)), ("opus", (5.0, 25.0)),
     ("gpt-5-nano", (0.05, 0.4)), ("gpt-5-mini", (0.25, 2.0)), ("gpt-5", (1.25, 10.0)),
