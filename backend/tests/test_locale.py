@@ -64,3 +64,12 @@ def test_thread_locale_outside_request_is_validated():
         assert t('common.confirm') == 'Confirm'
     finally:
         set_locale('en')
+
+
+def test_t_does_not_refill_placeholders_inside_values(app):
+    # A user-supplied value that looks like a slot stays as typed.
+    with app.test_request_context():
+        assert t('api.unknownScript', name='{allowed}', allowed='a, b') == (
+            'Unknown script: {allowed}. Available: a, b'
+        )
+        assert t('step5.selectedCount', selected=2) == 'Selected 2 / {total}'

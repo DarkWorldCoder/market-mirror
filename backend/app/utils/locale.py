@@ -1,11 +1,14 @@
 import json
 import os
+import re
 import threading
 from flask import request, has_request_context
 
 _thread_local = threading.local()
 
 DEFAULT_LOCALE = 'en'
+
+_PLACEHOLDER = re.compile(r'\{([^{}]+)\}')
 
 _locales_dir = os.path.join(os.path.dirname(__file__), '..', '..', '..', 'locales')
 
@@ -94,8 +97,13 @@ def t(key: str, **kwargs) -> str:
         return key
 
     if kwargs:
-        for k, v in kwargs.items():
-            value = value.replace(f'{{{k}}}', str(v))
+        # Replace every slot in one pass, so a substituted value that itself
+        # contains "{name}" (a user-supplied script or file name, say) is not
+        # filled in again by a later keyword.
+        value = _PLACEHOLDER.sub(
+            lambda m: str(kwargs[m.group(1)]) if m.group(1) in kwargs else m.group(0),
+            value,
+        )
 
     return value
 
