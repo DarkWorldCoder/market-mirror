@@ -929,14 +929,22 @@ def _try(label: str, fn: Callable[[], Any]) -> Any:
 
 
 def collect(c: Client, out_dir: str, project_id: Optional[str] = None, simulation_id: Optional[str] = None,
-            report_id: Optional[str] = None) -> Dict[str, str]:
+            report_id: Optional[str] = None, *, require_data: bool = False) -> Dict[str, str]:
     """Fetch everything the dashboard needs and save it into out_dir."""
     saved: Dict[str, str] = {}
+    pending = {}
 
     def put(name, data):
-        if data is not None:
-            save_json(out_dir, name, data)
-            saved[name] = os.path.join(out_dir, f"{name}.json")
+        if data is None:
+            return
+        # Missing simulations can still return idle status and empty lists.
+        # Hold those defaults until the export has a real result to save.
+        idle = name == "run_status" and isinstance(data, dict) and data.get("runner_status") == "idle"
+        if require_data and not saved and (not data or idle):
+            pending[name] = data
+            return
+        save_json(out_dir, name, data)
+        saved[name] = os.path.join(out_dir, f"{name}.json")
 
     sim = None
     if simulation_id:
@@ -1014,6 +1022,9 @@ def collect(c: Client, out_dir: str, project_id: Optional[str] = None, simulatio
             put("behavior_state", state)
     if report_id:
         put("report", _try("report", lambda: c.data("GET", f"/api/report/{report_id}")))
+    if saved:
+        for name, data in pending.items():
+            put(name, data)
     return saved
 
 
@@ -1457,13 +1468,23 @@ def default_run_dir(prefix: str = "") -> str:
 
 
 def cmd_export(c: Optional[Client], a) -> Any:
-    if a.run_dir and not (a.project or a.simulation or a.report):
+    if not (a.project or a.simulation or a.report):
+        if not a.run_dir:
+            raise CLIError("export needs --run-dir, --project, --simulation or --report")
         run_dir = a.run_dir
+        if not os.path.isdir(run_dir):
+            raise CLIError(f"Run directory not found: {run_dir}")
+        if not any(os.path.isfile(os.path.join(run_dir, f"{name}.json")) for name in exporter.RUN_FILES):
+            raise CLIError(f"No saved run files in {run_dir}")
     else:
         if c is None:
             raise CLIError("export needs --run-dir, or --project/--simulation/--report with a reachable backend")
-        run_dir = a.run_dir or default_run_dir(a.simulation or a.project or a.report or "export")
-        saved = collect(c, run_dir, a.project, a.simulation, a.report)
+        run_dir = a.run_dir or default_run_dir(a.simulation or a.project or a.report)
+        saved = collect(c, run_dir, a.project, a.simulation, a.report, require_data=True)
+        if not saved:
+            requested = (("project", a.project), ("simulation", a.simulation), ("report", a.report))
+            ids = ", ".join(f"{key}={value}" for key, value in requested if value)
+            raise CLIError(f"No data collected for {ids}")
         log(f"export: collected {len(saved)} files into {run_dir}")
     out = a.out or os.path.join(run_dir, "dashboard.html")
     return do_export(run_dir, out, a.title)
@@ -4893,7 +4914,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = build_parser().parse_args(argv)
     CLI_ENV_FILE = os.path.expanduser(a.env_file) if getattr(a, "env_file", None) else None
     try:
-        offline_export = a.cmd == "export" and a.run_dir and not (a.project or a.simulation or a.report)
+        offline_export = a.cmd == "export" and not (a.project or a.simulation or a.report)
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import

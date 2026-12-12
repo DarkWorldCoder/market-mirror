@@ -149,6 +149,8 @@ $C export --simulation sim_x --out mirofish_runs/x/dashboard.html   # fetches ev
 $C export --run-dir mirofish_runs/x                                  # offline re-render from saved JSON
 ```
 
+Offline export requires an existing folder with at least one recognized run JSON file. When fetching from the API, supply a project, simulation or report ID. If the lookup returns no data, the command exits with status 1 before writing the dashboard.
+
 The output is one HTML file with inline CSS, inline SVG/ECharts and no external requests. Order: **Decision** -> **Report** (plain language; the download buttons sit in its header: this page, print/PDF, report MD, action plan JSON, survey answers CSV, feed sessions CSV, lead scores CSV, pitch JSON, test ideas, all numbers JSON) -> Results -> Playbook -> Sales rehearsal -> Ad patterns -> Test ideas -> Feed test -> **Social feed** (every post by platform, round, segment and country, with likes, quotes and comments; brand posts strip with reply sentiment) -> Funnel -> Audiences -> Objections -> Messages -> Pricing -> Voices -> Analysts -> Backtest, then the people cards (interview summary, phone, groups, lead score), activity, the market map (knowledge graph) and run details. It adapts to light and dark mode and to phone width. **Publish `dashboard.html` with the Artifact tool**, or send it as a file, so the user can view it. `report.md` and `summary.json` (key numbers) are written next to it. Use `summary.json` for your own written summary.
 
 ### Live view (watch a run while it happens)

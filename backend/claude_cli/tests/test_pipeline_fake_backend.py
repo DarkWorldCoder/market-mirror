@@ -73,6 +73,12 @@ def make_handler(state: Fake):
                 return self._send(fixture("graph"))
             if p == "/api/simulation/sim_demo123":
                 return self._send(fixture("simulation"))
+            if p == "/api/simulation/idle/run-status":
+                return self._send({"simulation_id": "idle", "runner_status": "idle", "current_round": 0})
+            if p == "/api/simulation/idle/actions":
+                return self._send({"actions": []})
+            if p == "/api/simulation/new":
+                return self._send({"simulation_id": "new"})
             if p == "/api/simulation/sim_demo123/config":
                 return self._send(fixture("config"))
             if p == "/api/simulation/sim_demo123/profiles":
@@ -146,6 +152,40 @@ def make_handler(state: Fake):
 
 
 class PipelineTest(unittest.TestCase):
+    def test_export_requires_input_and_collected_data(self):
+        try:
+            import requests  # noqa: F401
+        except ImportError:
+            self.skipTest("requests not installed")
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Fake()))
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        cmd = [sys.executable, CLI, "--base-url", f"http://127.0.0.1:{srv.server_port}", "export"]
+        with tempfile.TemporaryDirectory() as root:
+            for args in ([], ["--project", "missing"], ["--report", "missing"],
+                         ["--simulation", "missing"], ["--simulation", "idle"]):
+                with self.subTest(args=args):
+                    proc = subprocess.run(cmd + args, cwd=root, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(args[-1] if args else "--run-dir", json.loads(proc.stdout)["error"])
+                    self.assertEqual(os.listdir(root), [])
+            with open(os.path.join(root, "actions.json"), "w") as f:
+                f.write('[{"agent_id": 0}]')
+            proc = subprocess.run(cmd + ["--simulation", "idle", "--run-dir", root], cwd=root,
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            self.assertEqual(os.listdir(root), ["actions.json"])
+            with open(os.path.join(root, "actions.json")) as f:
+                self.assertEqual(json.load(f), [{"agent_id": 0}])
+            for args in (["--simulation", "new"], ["--simulation", "missing", "--report", "report_demo123"]):
+                with self.subTest(args=args):
+                    dest = os.path.join(root, args[-1])
+                    proc = subprocess.run(cmd + args + ["--run-dir", dest], cwd=root, capture_output=True,
+                                          text=True, timeout=30)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertTrue(os.path.isfile(os.path.join(dest, "dashboard.html")))
+
     def test_run_end_to_end(self):
         try:
             import requests  # noqa: F401
