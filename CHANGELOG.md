@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Offline dashboard exports keep alphanumeric persona IDs in survey CSVs. A malformed feed session still leaves the dashboard, report and summary available.
+
 ## 0.5.0
 
 - Local workspace: one chat where you start tests, open saved runs and talk to the simulated buyers.

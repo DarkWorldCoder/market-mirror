@@ -548,12 +548,26 @@ def export_files(bundle: Dict[str, Any], mk: Dict[str, Any], report_md: str) -> 
     files: Dict[str, str] = {}
     if report_md:
         files["report.md"] = report_md
+    files.update(ui.safe_section("survey CSVs", lambda: _survey_files(bundle, mk), {}))
+    files.update(ui.safe_section("feed CSVs", lambda: _feed_files(bundle), {}))
+    if bundle.get("analyst_panel"):
+        panel = ui.safe_section("analyst panel JSON", lambda: json.dumps(bundle["analyst_panel"], ensure_ascii=False, indent=2))
+        if panel:
+            files["analyst_panel.json"] = panel
+    return files
+
+
+def _survey_files(bundle: Dict[str, Any], mk: Dict[str, Any]) -> Dict[str, str]:
+    files: Dict[str, str] = {}
     survey = bundle.get("survey") or {}
     srows = []
-    meta = {int(r["agent_id"]): r for r in ((bundle.get("config") or {}).get("persona_index") or []) if r.get("agent_id") is not None}
+    meta = {str(r["agent_id"]): r for r in ((bundle.get("config") or {}).get("persona_index") or [])
+            if isinstance(r, dict) and r.get("agent_id") is not None}
     for r in survey.get("responses") or []:
+        if r.get("agent_id") is None:
+            continue
         a = r.get("answer") or {}
-        m = meta.get(int(r.get("agent_id", -1)), {})
+        m = meta.get(str(r["agent_id"]), {})
         srows.append({"agent_id": r.get("agent_id"), "name": r.get("name"), "segment": m.get("segment"), "country": m.get("country"),
                       "age": m.get("age"), "gender": m.get("gender"), "assigned_message": r.get("assigned_message"),
                       **{k: v for k, v in a.items() if k not in ("texts", "ssr")},
@@ -574,6 +588,11 @@ def export_files(bundle: Dict[str, Any], mk: Dict[str, Any], report_md: str) -> 
                                                 "interest", "trust", "nps", "top_objection", "top_message"]
                                      + ([f"{sc}_{x}" for sc in ("purchase", "interest", "trust", "recommend") for x in ("mean", "sd")]
                                         if any(r.get("ssr") for r in mk["by_segment"]) else []))
+    return files
+
+
+def _feed_files(bundle: Dict[str, Any]) -> Dict[str, str]:
+    files: Dict[str, str] = {}
     ft = bundle.get("feed_test") or {}
     if ft.get("sessions"):
         rows = [{"agent_id": s["agent_id"], "name": s["name"], "segment": s["segment"], "country": s["country"],
@@ -586,8 +605,6 @@ def export_files(bundle: Dict[str, Any], mk: Dict[str, Any], report_md: str) -> 
         crows = [{"creative_id": cid, **{k: v for k, v in m.items() if not isinstance(v, (list, dict))},
                   **{f"proj_{k}": v for k, v in (m.get("projection") or {}).items()}} for cid, m in per.items()]
         files["feed_test_creatives.csv"] = _csv(crows, list(dict.fromkeys(k for r in crows for k in r)))
-    if bundle.get("analyst_panel"):
-        files["analyst_panel.json"] = json.dumps(bundle["analyst_panel"], ensure_ascii=False, indent=2)
     return files
 
 
