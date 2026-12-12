@@ -1232,18 +1232,7 @@ def build_insights(bundle: Dict[str, Any], mk: Dict[str, Any], decision: Optiona
     return ins
 
 
-def _safe(label: str, fn, default: Any = None) -> Any:
-    """Run one optional section builder. A malformed result file (a key holding text, None or the wrong shape) must
-    cost that section only, never the whole dashboard: log it to stderr and leave the section out."""
-    try:
-        return fn()
-    except Exception as e:  # noqa: BLE001 - never lose the dashboard to one section
-        import sys
-        import traceback
-        tb = traceback.extract_tb(e.__traceback__)[-1]
-        print(f"dashboard: skipped the {label} section ({type(e).__name__}: {e} at "
-              f"{os.path.basename(tb.filename)}:{tb.lineno})", file=sys.stderr)
-        return default
+_safe = ui.safe_section
 
 
 def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tuple[str, str, Dict[str, Any]]:
@@ -1317,18 +1306,25 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
         at = next((i + 1 for i, sec in enumerate(mk_sections) if sec[0] == "feedtest"), len(mk_sections))
         mk_sections.insert(at, bs)
     # people: cards with interview summaries, lead scores and survey verdicts
-    index = [r for r in (cfg.get("persona_index") or []) if isinstance(r, dict)]
+    # Join saved files on the same string keys as the survey CSV. Keep the original bundle intact.
+    index = [{**r, "agent_id": str(r["agent_id"])} if r.get("agent_id") is not None else r
+             for r in (cfg.get("persona_index") or []) if isinstance(r, dict)]
+    activity: Counter = Counter()
+    for aid, count in actions_by_agent.items():
+        total = ui.num(count)
+        if aid is not None and total is not None:
+            activity[str(aid)] += int(total)
     survey_by_agent = {}
     for r in (bundle.get("survey") or {}).get("responses") or []:
         if r.get("agent_id") is not None and r.get("answer"):
-            survey_by_agent[r.get("agent_id")] = r["answer"]
+            survey_by_agent[str(r["agent_id"])] = r["answer"]
     leads = {aid: sc for aid, sc in ((aid, report_view.person_lead_score(a)) for aid, a in survey_by_agent.items())
              if sc is not None}
     pitch = bundle.get("pitch") if isinstance(bundle.get("pitch"), dict) else {}
     for r in pitch.get("people") or []:                     # a pitch answer is the stronger lead signal
         score = ui.num(r.get("lead_score")) if isinstance(r, dict) else None
-        if score is not None:
-            aid = r.get("agent_id")
+        if score is not None and r.get("agent_id") is not None:
+            aid = str(r["agent_id"])
             leads[aid] = int(round((leads[aid] + score) / 2)) if aid in leads else int(round(score))
     for label, build in (("search and AI answers", lambda: gtm_view.search_geo_section(bundle, insights.get("search-geo"))),
                          ("landing and sales lab", lambda: gtm_view.cro_lab_section(bundle, insights.get("cro-lab"))),
@@ -1356,10 +1352,9 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
         if extra:
             at = next((i + 1 for i, sec in enumerate(mk_sections) if sec[0] == "playbook"), len(mk_sections))
             mk_sections.insert(at, extra)
-    people_html = _safe("people", lambda: report_view.people_cards(index, dict(actions_by_agent), survey_by_agent, leads,
+    people_html = _safe("people", lambda: report_view.people_cards(index, activity, survey_by_agent, leads,
                                                                    states_by_agent=behavior_states(bundle))) or ""
-    files = _safe("report downloads", lambda: feed_view.export_files(bundle, mk, md),
-                  {"report.md": md} if md else {})
+    files = feed_view.export_files(bundle, mk, md)
     files["summary.json"] = json.dumps(summary, ensure_ascii=False, indent=2, default=str)
     # a report saved before a guardrail hold must not be republished as a go (the page and the download)
     mr = _safe("guardrail rule (report)", lambda: guardrail_rule().cap_saved_report(bundle.get("market_report"),
