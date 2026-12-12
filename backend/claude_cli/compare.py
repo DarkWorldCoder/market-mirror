@@ -12,14 +12,15 @@ from __future__ import annotations
 
 import html
 import json
-import math
 import os
 from typing import Any, Dict, List, Optional, Tuple
 
 try:  # stdlib only
     import study as _study  # type: ignore
+    from wilson_interval import wilson_interval
 except ImportError:  # pragma: no cover
     from . import study as _study  # type: ignore
+    from .wilson_interval import wilson_interval
 
 
 def _load(run_dir: str, name: str) -> Any:
@@ -33,11 +34,8 @@ def _load(run_dir: str, name: str) -> Any:
 def _wilson(pct: Optional[float], n: int, z: float = 1.96) -> Dict[str, Any]:
     if pct is None or not n:
         return {"pct": pct, "lo": None, "hi": None, "n": n}
-    p = pct / 100.0
-    d = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / d
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return {"pct": round(pct, 1), "lo": round(100 * max(0.0, c - h), 1), "hi": round(100 * min(1.0, c + h), 1), "n": n}
+    interval = wilson_interval(pct / 100.0, n, z)
+    return {"pct": round(pct, 1), "lo": round(100 * interval.low, 1), "hi": round(100 * interval.high, 1), "n": n}
 
 
 def _best(rows: List[Dict[str, Any]], key: str, min_n: int = 20) -> Optional[str]:

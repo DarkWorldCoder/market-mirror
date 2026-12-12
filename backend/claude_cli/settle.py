@@ -14,9 +14,13 @@ results are the usual 95% ones. Stdlib only.
 
 from __future__ import annotations
 
-import math
 import random
 from typing import Any, Callable, Dict, Iterable, List, Optional
+
+try:
+    from wilson_interval import wilson_half_width
+except ImportError:  # imported as a package
+    from .wilson_interval import wilson_half_width
 
 Z_STOP = 2.5
 
@@ -25,9 +29,7 @@ def half_width(k: float, n: int, z: float = Z_STOP) -> float:
     """Half the width of the Wilson range for k of n, in percentage points (100 when n is 0)."""
     if n <= 0:
         return 100.0
-    p = k / n
-    d = 1 + z * z / n
-    return 100 * z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
+    return wilson_half_width(k / n, n, z, scale=100)
 
 
 def interleaved_order(people: List[Any], cell_of: Callable[[Any], str], seed: int = 11) -> List[Any]:

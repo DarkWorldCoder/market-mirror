@@ -52,6 +52,7 @@ from .gtm_suite import (
     sample_people,
     verdict_from_ci,
     wilson,
+    wilson_bounds as _wilson_bounds,
     write_once,
 )
 
@@ -311,14 +312,6 @@ def _concern(x: Any) -> str:
     """'none' stays 'none'; known concern types as they are; anything else answered is 'other'; empty is ''."""
     s = str(x or "").strip().lower().replace(" ", "_")
     return "none" if s == "none" else _ctype(s)
-
-
-def _wilson_bounds(k: int, n: int, z: float = 1.96) -> Tuple[float, float, float]:
-    p = k / n
-    d = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / d
-    h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return p, max(0.0, c - h), min(1.0, c + h)
 
 
 def share_difference(k1: int, n1: int, k2: int, n2: int) -> Optional[Dict[str, Any]]:
