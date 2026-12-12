@@ -248,6 +248,31 @@ class ExportTests(unittest.TestCase):
 
 
 class CLITests(unittest.TestCase):
+    def test_offline_export_requires_a_run_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = os.path.join(root, "run")
+            out = os.path.join(root, "dashboard.html")
+            cmd = [sys.executable, os.path.join(CLI_DIR, "mirofish.py"), "export", "--run-dir", run, "--out", out]
+            for case in ("missing", "empty", "unrelated"):
+                with self.subTest(case=case):
+                    if case == "empty":
+                        os.mkdir(run)
+                    if case == "unrelated":
+                        os.mkdir(os.path.join(run, "report.json"))
+                        with open(os.path.join(run, "summary.json"), "w") as f:
+                            f.write("{}")
+                    proc = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIn(run, json.loads(proc.stdout)["error"])
+                    self.assertFalse(os.path.exists(out))
+                    self.assertEqual(os.path.exists(run), case != "missing")
+            os.rmdir(os.path.join(run, "report.json"))
+            with open(os.path.join(run, "actions.json"), "w") as f:
+                f.write("[]")
+            proc = subprocess.run(cmd, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertTrue(os.path.isfile(out))
+
     def test_offline_export_via_cli(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "x.html")
