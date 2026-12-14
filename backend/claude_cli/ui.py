@@ -356,8 +356,8 @@ document.querySelectorAll('[data-filter-root]').forEach(function(root){
   root.querySelectorAll('[data-panel]').forEach(function(p){if(p.getAttribute('data-panel-for')===attr||!p.hasAttribute('data-panel-for'))p.hidden=p.getAttribute('data-panel')!==b.getAttribute('data-value');});
   applyFilters(root);});
  applyFilters(root);});
-/* workspace view switcher tabs + global section/buyer search */
-var wsTabs=Array.prototype.slice.call(document.querySelectorAll('[data-ws-tab]'));
+/* workspace view buttons + global section/buyer search */
+var wsButtons=Array.prototype.slice.call(document.querySelectorAll('[data-ws-tab]'));
 var wsSearch=document.querySelector('[data-ws-search]');
 var mainSecs=Array.prototype.slice.call(document.querySelectorAll('.main section[id]'));
 function applyWorkspace(){
@@ -373,9 +373,12 @@ function applyWorkspace(){
  var div=document.querySelector('.main h2.divider');
  if(div)div.hidden=mainSecs.every(function(s){return s.hidden;});
 }
-wsTabs.forEach(function(btn){btn.addEventListener('click',function(){
- wsTabs.forEach(function(x){x.setAttribute('aria-pressed',x===btn?'true':'false');});
+function selectWorkspaceView(id){
+ wsButtons.forEach(function(btn){btn.setAttribute('aria-pressed',btn.getAttribute('data-ws-tab')===id?'true':'false');});
  applyWorkspace();
+}
+wsButtons.forEach(function(btn){btn.addEventListener('click',function(){
+ selectWorkspaceView(btn.getAttribute('data-ws-tab'));
 });});
 if(wsSearch){wsSearch.addEventListener('input',function(){
  var q=wsSearch.value.trim();
@@ -385,7 +388,7 @@ if(wsSearch){wsSearch.addEventListener('input',function(){
 });}
 if(nav){nav.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href^="#"]');if(!a)return;
  var sec=document.getElementById(a.getAttribute('href').slice(1));
- if(sec&&sec.hidden){wsTabs.forEach(function(x){x.setAttribute('aria-pressed',x.getAttribute('data-ws-tab')==='all'?'true':'false');});if(wsSearch)wsSearch.value='';applyWorkspace();}
+ if(sec&&sec.hidden){if(wsSearch)wsSearch.value='';selectWorkspaceView('all');}
 });}
 /* print: open the "Show the numbers" details */
 var opened=[];function beforePrint(){opened=[];document.querySelectorAll('details.tv:not([open])').forEach(function(d){d.open=true;opened.push(d);});}

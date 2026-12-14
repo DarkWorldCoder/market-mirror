@@ -158,7 +158,7 @@ WORKSPACE_VIEWS: List[Tuple[str, str, Sequence[str]]] = [   # the sidebar groups
 
 
 def workspace_bar(nav: List[Tuple[str, str]], providers: Sequence[str] = ()) -> str:
-    """View tabs, the providers that answered, and a search over sections and buyers; sticks to the top."""
+    """View buttons, the providers that answered, and a search over sections and buyers; sticks to the top."""
     present = {a for a, _ in nav}
     tabs = []
     for vid, label, anchors in WORKSPACE_VIEWS:
@@ -176,8 +176,8 @@ def workspace_bar(nav: List[Tuple[str, str]], providers: Sequence[str] = ()) -> 
     )
     prov_wrap = f'<div class="ws-provs" aria-label="Model ensemble">{prov_badges}</div>' if prov_badges else ""
     return (
-        '<div class="ws-bar" role="toolbar" aria-label="Workspace views">'
-        f'<div class="ws-tabs" role="tablist">{"".join(tabs)}</div>'
+        '<div class="ws-bar">'
+        f'<div class="ws-tabs" role="group" aria-label="Workspace views">{"".join(tabs)}</div>'
         '<div class="ws-tools">'
         f'{prov_wrap}'
         '<label class="ws-search-wrap">'
