@@ -231,6 +231,37 @@ def verify(ledger: str) -> Dict[str, Any]:
     return {"ok": True, "lines": len(raw), "first_broken_line": None, "reason": ""}
 
 
+def verify_locks(ledger: str, runs_dir: Optional[str] = None) -> Dict[str, Any]:
+    """Re-hash every lock in the ledger against its run folder's forecast_lock.json. A lock whose run folder
+    or lock file is gone is `missing`; a file whose body no longer hashes to its own sha256, or whose sha256
+    differs from the ledger row, is `changed`. Run folders sit next to the ledger unless `runs_dir` is given."""
+    base = runs_dir or os.path.dirname(os.path.abspath(ledger))
+    results = []
+    for e in read_ledger(ledger):
+        if e.get("kind") != "lock":
+            continue
+        run = e.get("run") or ""
+        path = os.path.join(base, run, "forecast_lock.json")
+        row = {"id": e.get("id"), "run": run, "sha256": e.get("sha256")}
+        if not run or not os.path.isfile(path):
+            results.append({**row, "status": "missing", "reason": "no forecast_lock.json in the run folder"})
+            continue
+        try:
+            with open(path, encoding="utf-8") as f:
+                locked = json.load(f)
+        except (OSError, ValueError):
+            results.append({**row, "status": "changed", "reason": "forecast_lock.json is not readable JSON"})
+            continue
+        digest = locked.pop("sha256", None) if isinstance(locked, dict) else None
+        if not isinstance(locked, dict) or sha(locked) != digest or digest != e.get("sha256"):
+            results.append({**row, "status": "changed", "reason": "hash does not match the ledger"})
+        else:
+            results.append({**row, "status": "ok", "reason": ""})
+    changed = [r for r in results if r["status"] == "changed"]
+    return {"ok": not changed, "checked": len(results), "changed": len(changed),
+            "missing": sum(1 for r in results if r["status"] == "missing"), "entries": results}
+
+
 DEFAULT_TOLERANCE_POINTS = 5.0
 
 
