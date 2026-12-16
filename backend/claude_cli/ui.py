@@ -207,6 +207,28 @@ def section_head(title: Any, intro: Any = None, insight: Any = None, aside: Any 
 
 
 _NUMERIC = re.compile(r"^\s*[+\-−–]?\s*(\d|\.\d)")
+# Intl.supportedValuesOf("currency"). A generic three-letter prefix would
+# turn product labels such as "SKU 100" into amounts.
+_CURRENCY_CODES = frozenset("""
+AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN
+BZD CAD CDF CHF CLP CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL
+GHS GIP GMD GNF GTQ GYD HKD HNL HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF
+KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR
+MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR RON RSD RUB RWF SAR SBD SCR SDG
+SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD TZS UAH UGX USD
+UYU UZS VES VND VUV WST XAF XCD XCG XDR XOF XPF XSU YER ZAR ZMW ZWG ZWL
+""".split())
+
+
+def _amount(v: Any) -> Optional[float]:
+    if not isinstance(v, str):
+        return None
+    text = v.strip()
+    if text and text[0] in "$€£¥₹₱₩₽₫฿₪₺₴₦":
+        return num(text[1:])
+    if len(text) > 4 and text[3].isspace() and text[:3] in _CURRENCY_CODES:
+        return num(text[4:])
+    return None
 
 
 def _is_num(v: Any) -> bool:
@@ -216,7 +238,7 @@ def _is_num(v: Any) -> bool:
         return True
     if v in (None, "", "–", "-"):
         return True
-    return isinstance(v, str) and bool(_NUMERIC.match(v))
+    return isinstance(v, str) and (bool(_NUMERIC.match(v)) or _amount(v) is not None)
 
 
 def table(head: Sequence[Any], rows: Sequence[Sequence[Any]], sortable: bool = True, summary: Optional[str] = None,
@@ -235,9 +257,16 @@ def table(head: Sequence[Any], rows: Sequence[Sequence[Any]], sortable: bool = T
         if sortable:
             attrs += f' data-sort="{"num" if i in num_cols else "text"}" aria-sort="none" scope="col"'
         ths.append(f"<th{attrs}>{esc(h)}</th>")
+
+    def cell(i: int, value: Any) -> str:
+        attrs = " class=num" if i in num_cols else ""
+        if sortable and (amount := _amount(value)) is not None:
+            attrs += f' data-value="{amount}"'
+        return f"<td{attrs}>{esc(value)}</td>"
+
     body = []
     for r in rows:
-        cells = "".join(f'<td{" class=num" if i in num_cols else ""}>{esc(c)}</td>' for i, c in enumerate(r))
+        cells = "".join(cell(i, c) for i, c in enumerate(r))
         body.append(f"<tr>{cells}</tr>")
     tcls = " ".join(c for c in (("sortable" if sortable else ""), cls) if c)
     out = (f'<div class="tbl{" tall" if tall else ""}"><table{" class=" + chr(34) + tcls + chr(34) if tcls else ""}>'
@@ -300,7 +329,9 @@ if(nav){var links=[],secs=[];nav.querySelectorAll('a[href^="#"]').forEach(functi
  if(secs.length){addEventListener('scroll',onScroll,{passive:true});addEventListener('resize',onScroll);spy();}}
 /* delegated sortable tables */
 function cellText(td){return td?td.textContent.trim():'';}
-function cellNum(td){var t=cellText(td).replace(/[,\s]/g,'').replace('−','-').replace('–','-');var m=t.match(/^[-+]?\d*\.?\d+/);return m?parseFloat(m[0]):NaN;}
+function cellNum(td){
+ if(td&&td.hasAttribute('data-value'))return Number(td.getAttribute('data-value'));
+ var t=cellText(td).replace(/[,\s]/g,'').replace('−','-').replace('–','-');var m=t.match(/^[-+]?\d*\.?\d+/);return m?parseFloat(m[0]):NaN;}
 function sortTable(th){var table=th.closest('table'),tbody=table&&table.tBodies[0];if(!tbody)return;var idx=th.cellIndex;
  var rows=Array.prototype.slice.call(tbody.rows);
  var numeric=th.classList.contains('num')||th.getAttribute('data-sort')==='num'||rows.every(function(r){return !isNaN(cellNum(r.cells[idx]))||cellText(r.cells[idx])==='–';});
