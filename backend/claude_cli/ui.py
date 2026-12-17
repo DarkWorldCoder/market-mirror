@@ -260,7 +260,7 @@ def table(head: Sequence[Any], rows: Sequence[Sequence[Any]], sortable: bool = T
 
     def cell(i: int, value: Any) -> str:
         attrs = " class=num" if i in num_cols else ""
-        if sortable and (amount := _amount(value)) is not None:
+        if sortable and i in num_cols and (amount := _amount(value)) is not None:
             attrs += f' data-value="{amount}"'
         return f"<td{attrs}>{esc(value)}</td>"
 

@@ -54,6 +54,14 @@ class HelperTests(unittest.TestCase):
         self.assertLess(h.index("</h2>"), h.index("callout insight"))
         self.assertNotIn("callout", ui.section_head("Plain"))
 
+    def test_harvested_text_is_not_a_currency_amount(self):
+        import gtm_view
+
+        entries = [{"text": label} for label in ("TOP 2", "TOP 10", "ALL 3")]
+        _, _, html = gtm_view.thoughts_section({"thought_harvest": {"entries": entries}})
+        self.assertIn('data-sort="text" aria-sort="none" scope="col">Text</th>', html)
+        self.assertNotIn('data-value=', html)
+
     def test_currency_amounts_are_numeric_but_product_codes_are_text(self):
         rows = [["A", feed_view._money(950, "USD"), "$9.99", "SKU 100"],
                 ["B", feed_view._money(1200, "USD"), "$12.50", "SKU 20"]]
