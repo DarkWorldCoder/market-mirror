@@ -11,9 +11,9 @@
       <p v-if="s.type === 'summary'" class="rr-summary">{{ s.text }}</p>
       <ul v-else-if="s.type === 'list'" class="rr-list"><li v-for="(item, j) in s.items" :key="j">{{ item }}</li></ul>
       <ol v-else-if="s.type === 'bars'" :id="sectionId(i)" class="rr-bars">
-        <li v-for="(r, j) in shownRows(s, i)" :key="j">
+        <li v-for="(r, j) in shownRows(s, i)" :key="j" :class="{ 'rr-bar-missing': !hasValue(r.value) }">
           <span class="rr-bar-label" :title="r.label">{{ r.label }}</span>
-          <span class="rr-bar" aria-hidden="true"><i :style="{ width: `${barWidth(s, r)}%` }"></i></span>
+          <span v-if="hasValue(r.value)" class="rr-bar" aria-hidden="true"><i :style="{ width: `${barWidth(s, r)}%` }"></i></span>
           <span class="rr-bar-value">{{ formatValue(r.value, s.unit) }}<small v-if="r.note">{{ r.note }}</small></span>
         </li>
         <li v-if="s.rows.length > 8" class="rr-more-row"><button type="button" :aria-expanded="Boolean(expanded[i])" :aria-controls="sectionId(i)" @click="toggle(i)">{{ expanded[i] ? 'Show fewer' : `Show all ${s.rows.length}` }}</button></li>
@@ -47,11 +47,13 @@ watch(() => props.report, () => { for (const key of Object.keys(expanded)) delet
 const toggle = (i) => (expanded[i] = !expanded[i])
 const shownRows = (s, i) => (expanded[i] ? s.rows : s.rows.slice(0, 8))
 const shownCards = (s, i) => (expanded[i] ? s.items : s.items.slice(0, 6))
+const hasValue = (v) => typeof v === 'number' && Number.isFinite(v)
 const barWidth = (s, r) => {
-  const max = s.unit === '%' ? Math.max(100, ...s.rows.map((x) => x.value || 0)) : Math.max(1, ...s.rows.map((x) => x.value || 0))
-  return Math.max(1.5, ((r.value || 0) / max) * 100)
+  const values = s.rows.map((x) => (hasValue(x.value) ? x.value : 0))
+  const max = s.unit === '%' ? Math.max(100, ...values) : Math.max(1, ...values)
+  return Math.max(1.5, (r.value / max) * 100)
 }
-const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(v || 0)}${unit || ''}`
+const formatValue = (v, unit) => (hasValue(v) ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(v)}${unit || ''}` : 'Not recorded')
 </script>
 
 <style scoped>
@@ -74,6 +76,7 @@ const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFr
 .rr-bar { height: 8px; border-radius: 999px; background: var(--panel-2); overflow: hidden; }
 .rr-bar i { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 .rr-bar-value { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; white-space: nowrap; }
+.rr-bar-missing .rr-bar-value { grid-column: 3; font-weight: 400; color: var(--muted); }
 .rr-bar-value small { display: block; font-weight: 400; font-size: var(--text-caption); color: var(--muted); }
 .rr-more-row { display: block !important; }
 .rr-more-row button, .rr-more { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 6px 0; min-height: 32px; font-size: 12.5px; }
@@ -91,5 +94,5 @@ const formatValue = (v, unit) => `${new Intl.NumberFormat(undefined, { maximumFr
 .rr-item-cards ul { margin: 6px 0 0; padding-left: 16px; font-size: 12.5px; color: var(--muted); }
 .rr-item-cards li { overflow-wrap: anywhere; }
 .rr-more { grid-column: 1 / -1; justify-self: start; }
-@media (max-width: 600px) { .rr-bars li { grid-template-columns: 1fr auto; } .rr-bar { grid-column: 1 / -1; grid-row: 2; } }
+@media (max-width: 600px) { .rr-bars li { grid-template-columns: 1fr auto; } .rr-bar { grid-column: 1 / -1; grid-row: 2; } .rr-bar-missing .rr-bar-value { grid-column: 2; } }
 </style>
