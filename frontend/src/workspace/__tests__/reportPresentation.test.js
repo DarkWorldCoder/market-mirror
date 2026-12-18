@@ -43,3 +43,54 @@ test('segment bars use the stated chance only when every segment has it, never a
  assert.equal(full.title, 'Chance of buying they stated, by audience')
  assert.deepEqual(full.rows.map((r) => r.value), [13.3, 4])
 })
+
+test('missing bar values stay null and sort last, while real zeros remain 0 (#656)', () => {
+ const summary = presentReport('summary.json', {
+  marketing: {
+   by_segment: [
+    { key: 'Missing', convert_yes: null },
+    { key: 'Zero', convert_yes: 0 },
+    { key: 'Active', convert_yes: 25 }
+   ],
+   objections: [
+    { label: 'No share recorded' },
+    { label: 'Zero share', share: 0 },
+    { label: 'Price', share: 42 }
+   ]
+  }
+ })
+ const segRows = summary.sections.find((s) => s.title === 'Would buy, by audience').rows
+ assert.deepEqual(segRows.map((r) => [r.label, r.value]), [['Active', 25], ['Zero', 0], ['Missing', null]])
+ const objRows = summary.sections.find((s) => s.title === 'Why people said no').rows
+ assert.deepEqual(objRows.map((r) => [r.label, r.value]), [['Zero share', 0], ['Price', 42], ['No share recorded', null]])
+
+ const analysts = presentReport('analyst_panel.json', {
+  analysts: [{ id: 'A', lens: 'Marketer', result: { headline: 'Ok' } }],
+  consensus: { themes: [{ theme: 'Unscored' }, { theme: 'None', share: 0 }, { theme: 'Trust', share: 60 }] }
+ })
+ assert.deepEqual(
+  analysts.sections.find((s) => s.title === 'Themes they raised').rows.map((r) => [r.label, r.value]),
+  [['None', 0], ['Trust', 60], ['Unscored', null]]
+ )
+
+ const market = presentReport('market_report.json', {
+  sections: { objections: [{ objection: 'Missing' }, { objection: 'Zero', share_pct: 0 }, { objection: 'Cost', share_pct: 35 }] }
+ })
+ assert.deepEqual(
+  market.sections.find((s) => s.title === 'Top objections').rows.map((r) => [r.label, r.value]),
+  [['Zero', 0], ['Cost', 35], ['Missing', null]]
+ )
+
+ const pitch = presentReport('pitch.json', {
+  objections: [{ type: 'missing' }, { type: 'zero', share: 0 }, { type: 'price', share: 50 }],
+  by_segment: [{ segment: 'Unknown' }, { segment: 'Zero', yes: 0 }, { segment: 'Founders', yes: 30 }]
+ })
+ assert.deepEqual(
+  pitch.sections.find((s) => s.title === 'Objections raised').rows.map((r) => [r.label, r.value]),
+  [['Zero', 0], ['Price', 50], ['Missing', null]]
+ )
+ assert.deepEqual(
+  pitch.sections.find((s) => s.title === 'Said yes, by audience').rows.map((r) => [r.label, r.value]),
+  [['Zero', 0], ['Founders', 30], ['Unknown', null]]
+ )
+})
