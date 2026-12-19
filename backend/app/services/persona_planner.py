@@ -523,9 +523,11 @@ def _llm_json(
                 return parsed, prov, mod
             return parsed
         except Exception as e:  # noqa: BLE001 - retried, then surfaced
+            if getattr(e, "no_retry", False):
+                raise
             last = e
             logger.warning(f"persona LLM call failed (attempt {attempt + 1}): {str(e)[:120]}")
-    raise RuntimeError(f"persona generation failed: {last}")
+    raise RuntimeError(f"persona generation failed: {last}") from last
 
 
 def parse_json_block(text: str) -> Any:
@@ -1153,6 +1155,8 @@ def _ask_rows(caller: Any, lane: int, build_prompt: Callable[[List[Any], int], s
             rows = _rows_from(answer[0], key)
             done = {k for k, r in _match_rows(rows, pending).items() if apply(pending[k], r, answer[1], answer[2])}
         except Exception as e:  # noqa: BLE001 - asked again below, then reported missing
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"{what}: {len(pending)} people, attempt {attempt + 1}: {str(e)[:160]}")
             continue
         if done:
@@ -1470,6 +1474,8 @@ def _write_full(client, model: str, spec: PersonaSpec, requirement: str, context
                     a, b = interview_batch(caller, w_lane, group, context, voices, product_qs, spec.probes)
                     iv, fu = iv + a, fu + b
         except Exception as e:  # noqa: BLE001 - counted; the people written so far are kept
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"persona batch {j} ({seg.label}) stopped: {str(e)[:200]}")
             with lock:
                 count["errors"] += 1
