@@ -114,7 +114,7 @@ def test_outer_fallbacks_propagate_cap(monkeypatch, service):
         else:
             profiles = OasisProfileGenerator.__new__(OasisProfileGenerator)
             profiles.generate_profile_from_entity = call
-            profiles.generate_profiles_from_entities([Mock()], parallel_count=1)
+            profiles.generate_profiles_from_entities([Mock() for _ in range(8)], parallel_count=1)
     assert exc.value is cap
     call.assert_called_once()
 

@@ -948,7 +948,7 @@ class OasisProfileGenerator:
             Agent Profile列表
         """
         import concurrent.futures
-        from threading import Lock
+        from threading import Event, Lock
         
         # 设置graph_id用于Zep检索
         if graph_id:
@@ -993,8 +993,13 @@ class OasisProfileGenerator:
         # Capture locale before spawning thread pool workers
         current_locale = get_locale()
 
-        def generate_single_profile(idx: int, entity: EntityNode) -> tuple:
+        stopped = Event()
+
+        def generate_single_profile(idx: int, entity: EntityNode) -> Optional[tuple]:
             """生成单个profile的工作函数"""
+            # A worker can dequeue another entity before the collector sees the stop.
+            if stopped.is_set():
+                return None
             set_locale(current_locale)
             entity_type = entity.get_entity_type() or "Entity"
             
@@ -1012,6 +1017,7 @@ class OasisProfileGenerator:
                 
             except Exception as e:
                 if getattr(e, "no_retry", False):
+                    stopped.set()
                     raise
                 logger.error(f"生成实体 {entity.name} 的人设失败: {str(e)}")
                 # 创建一个基础profile
@@ -1045,7 +1051,10 @@ class OasisProfileGenerator:
                 entity_type = entity.get_entity_type() or "Entity"
                 
                 try:
-                    result_idx, profile, error = future.result()
+                    result = future.result()
+                    if result is None:
+                        continue
+                    result_idx, profile, error = result
                     profiles[result_idx] = profile
                     
                     with lock:
@@ -1069,6 +1078,9 @@ class OasisProfileGenerator:
                         
                 except Exception as e:
                     if getattr(e, "no_retry", False):
+                        stopped.set()
+                        for pending in future_to_entity:
+                            pending.cancel()
                         raise
                     logger.error(f"处理实体 {entity.name} 时发生异常: {str(e)}")
                     with lock:
