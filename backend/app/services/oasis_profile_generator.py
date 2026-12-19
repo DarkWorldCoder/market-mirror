@@ -642,6 +642,8 @@ class OasisProfileGenerator:
                     last_error = je
                     
             except Exception as e:
+                if getattr(e, "no_retry", False):
+                    raise
                 logger.warning(f"LLM调用失败 (attempt {attempt+1}): {str(e)[:80]}")
                 last_error = e
                 import time
@@ -1009,6 +1011,8 @@ class OasisProfileGenerator:
                 return idx, profile, None
                 
             except Exception as e:
+                if getattr(e, "no_retry", False):
+                    raise
                 logger.error(f"生成实体 {entity.name} 的人设失败: {str(e)}")
                 # 创建一个基础profile
                 fallback_profile = OasisAgentProfile(
@@ -1064,6 +1068,8 @@ class OasisProfileGenerator:
                         logger.info(f"[{current}/{total}] 成功生成人设: {entity.name} ({entity_type})")
                         
                 except Exception as e:
+                    if getattr(e, "no_retry", False):
+                        raise
                     logger.error(f"处理实体 {entity.name} 时发生异常: {str(e)}")
                     with lock:
                         completed_count[0] += 1

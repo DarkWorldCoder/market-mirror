@@ -512,9 +512,11 @@ def _llm_json(
                 return parsed, str(prov), str(mod)
             return parsed
         except Exception as e:  # noqa: BLE001 - retried then raised
+            if getattr(e, "no_retry", False):
+                raise
             last = e
             logger.warning(f"feed test LLM call failed (attempt {attempt + 1}): {str(e)[:120]}")
-    raise RuntimeError(f"feed test LLM call failed: {last}")
+    raise RuntimeError(f"feed test LLM call failed: {last}") from last
 
 
 def organic_pool(client, model: str, platform: str, country: str, context: str, n: int = 10,
@@ -537,6 +539,8 @@ def organic_pool(client, model: str, platform: str, country: str, context: str, 
         if len(posts) >= 4:
             return posts
     except Exception as e:  # noqa: BLE001 - fall back to generic posts
+        if getattr(e, "no_retry", False):
+            raise
         logger.warning(f"organic posts for {platform}/{country} failed, using fallback: {e}")
     return list(FALLBACK_ORGANIC)
 
@@ -803,6 +807,8 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
             rows = data.get("items") if isinstance(data, dict) else data
             acts = {str(r.get("id")): normalize_action(r, platform) for r in rows or [] if isinstance(r, dict)}
         except Exception as e:  # noqa: BLE001 - a failed persona is recorded, not fatal
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"feed test: {person['name']} on {platform} failed: {e}")
             return job, None, "", ""
         return job, acts, prov, mod
@@ -892,6 +898,8 @@ def run_feed_test(client, model: str, creatives: List[Dict[str, Any]], people: L
         try:
             summ["generic_baseline"] = generic_reader_baseline(client, model, creatives, context, summ.get("ranked"))
         except Exception as e:  # noqa: BLE001
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"generic_reader_baseline failed: {e}")
     end_usage = meter.snapshot()
     usage = {k: end_usage[k] - start_usage[k] for k in end_usage}
@@ -945,6 +953,8 @@ def run_landing(client, model: str, sessions: List[Dict[str, Any]], by_id: Dict[
                           temperature=0.7, max_tokens=600, agent_id=person["agent_id"])
             d = d if isinstance(d, dict) else {}
         except Exception as e:  # noqa: BLE001
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"landing step failed for {person['name']}: {e}")
             d = {}
         return s, d
@@ -1507,6 +1517,8 @@ def run_multi_seed(client, model: str, creatives: List[Dict[str, Any]], people: 
             combined["summary"]["generic_baseline"] = generic_reader_baseline(
                 meter, model, combined["creatives"], kw.get("context", ""), combined["summary"].get("ranked"))
         except Exception as e:  # noqa: BLE001 - the comparator is optional
+            if getattr(e, "no_retry", False):
+                raise
             logger.warning(f"generic_reader_baseline failed: {e}")
         extra = meter.snapshot()
         for k, v in extra.items():
