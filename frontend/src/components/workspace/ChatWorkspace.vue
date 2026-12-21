@@ -174,7 +174,7 @@ import LibraryComposer from './LibraryComposer.vue'
 import MarkdownText from './MarkdownText.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import AgentTurn from './agent/AgentTurn.vue' // [agent-chat]
-import { agentBody, agentChatEnabled, agentReply, interruptAgentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
+import { agentBody, agentChatEnabled, agentReply, interruptAgentReply, markAnswered, messageForSave, recoverAgentReply, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
 import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
@@ -667,7 +667,7 @@ function persist() {
  try {
   const previous = stored().find(c => c.id === conversationId.value)
   const chats = stored().filter(c => c.id !== conversationId.value)
-  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value, run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
+  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value.map(messageForSave), run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
   localStorage.setItem(STORE, JSON.stringify(chats))
   window.dispatchEvent(new Event('mm-chats-updated'))
  } catch { error.value = 'This browser could not save chat history. You can keep chatting in this session.' }
@@ -679,9 +679,8 @@ async function loadArtifacts() {
 function restoreMessages(list) {
  const saved = Array.isArray(list) ? list : []
  markLoaded(saved)
- // Recover the view only: opening a shared chat must not overwrite another browser's live turn.
- saved.forEach(interruptAgentReply)
  messages.value = saved
+ messages.value.forEach(recoverAgentReply)
 }
 function abortConversation({ stopping = false } = {}) {
  ticket++
@@ -840,7 +839,10 @@ async function send(text, options = {}) {
    }
   }
   // [agent-chat] standard chat goes to the chat agent: the MCP server's tools with the same spend approval
-  if (agentChatEnabled() && (answerMode.value === 'standard' || explicitAgent) && !reviewRun && !inspectUrl && !page) { await sendToAgent({ ownTicket, runName }); return }
+  if (agentChatEnabled() && (answerMode.value === 'standard' || explicitAgent) && !reviewRun && !inspectUrl && !page) {
+   await sendToAgent({ ownTicket, runName, userMessage, retry: !!retried })
+   return
+  }
   const history = []
   let remaining = 44000
   for (const m of [...messages.value].reverse()) {
@@ -874,13 +876,12 @@ async function send(text, options = {}) {
  finally { if (ownTicket === ticket) { busy.value = false; persist(); scrollBottom() } }
 }
 // [agent-chat] begin: one agent turn into a new assistant message; approvals resume the paused turn on the server
-async function sendToAgent({ ownTicket, runName, resume = null }) {
+async function sendToAgent({ ownTicket, runName, userMessage, retry = false, resume = null }) {
  messages.value.push(agentReply(uid())); const live = messages.value.at(-1)
  persist()
- const files = !resume && context.value?.files?.length ? context.value.files.map(f => ({ name: f.name, text: f.text })) : []
- const body = agentBody({ sessionId: conversationId.value, messages: messages.value, model: selectedModel.value, run: runName, project: activeProject.value?.id, files, resume })
+ const body = agentBody({ sessionId: conversationId.value, messages: messages.value, model: selectedModel.value, run: runName, project: activeProject.value?.id, userMessage, resume })
  const done = await runAgentTurn({ message: live, body, signal: controller.signal, onChange: () => { if (ownTicket === ticket) scrollBottom() } })
- if (ownTicket === ticket && done && !resume) context.value = null
+ if (ownTicket === ticket && done && !resume && !retry) context.value = null
 }
 async function resumeAgent(m, { pendingId, answer, label }) {
  if (busy.value || !conversationId.value) return

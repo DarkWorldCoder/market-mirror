@@ -1,6 +1,27 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentReply, interruptAgentReply, runAgentTurn } from '../../components/workspace/agent/agentTurn.js'
+import { agentBody, agentReply, interruptAgentReply, messageForSave, recoverAgentReply, runAgentTurn } from '../../components/workspace/agent/agentTurn.js'
+
+test('saving a recovered view preserves the shared stream, but local stops stay interrupted', () => {
+  const reply = agentReply('reply')
+  reply.agent.cards.push({ type: 'tool', status: 'running' })
+  const original = structuredClone(reply)
+  recoverAgentReply(reply)
+  assert.equal(reply.agent.status, 'error')
+  assert.equal(reply.agent.cards[0].status, 'interrupted')
+  assert.deepEqual(messageForSave(reply), original)
+  const local = agentReply('reply')
+  interruptAgentReply(local)
+  assert.equal(messageForSave(local).agent.status, 'error')
+})
+
+test('retry sends the saved question files, not attachments from a different turn or an approval', () => {
+  const userMessage = { role: 'user', content: 'Summarize', attachedFiles: [{ name: 'memo.txt', text: 'memo' }] }
+  const messages = [userMessage, agentReply('reply')]
+  assert.deepEqual(agentBody({ messages, userMessage }).files, userMessage.attachedFiles)
+  assert.equal(agentBody({ messages, userMessage: { role: 'user' } }).files, undefined)
+  assert.equal(agentBody({ messages, userMessage, resume: { id: 'approval' } }).files, undefined)
+})
 
 test('a saved working reply becomes retryable without losing tool results or claiming cancellation', () => {
   const reply = agentReply('reply')
@@ -49,6 +70,7 @@ test('a late done frame cannot replace the interruption saved on a chat switch',
     }
   } })
   assert.equal(message.agent.phase, 'setup')
+  assert.equal(message.agent.status, 'error')
   assert.equal(result, null)
   assert.equal(message.content, '')
   assert.match(message.agent.error.message, /interrupted/)

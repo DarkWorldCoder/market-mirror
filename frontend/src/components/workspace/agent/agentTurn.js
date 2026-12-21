@@ -21,14 +21,30 @@ export function interruptAgentReply(message) {
   return true
 }
 
-export function agentBody({ sessionId, messages, model, run, project, files, resume }) {
+// Keep the original turn for metadata saves in a browser that doesn't own the stream.
+const recoveredTurns = new WeakMap()
+export function recoverAgentReply(message) {
+  if (message?.role !== 'assistant' || message.agent?.status !== 'working') return
+  const original = message.agent
+  recoveredTurns.set(message, original)
+  message.agent = { ...original, cards: original.cards?.map(card => ({ ...card })) }
+  interruptAgentReply(message)
+}
+
+export function messageForSave(message) {
+  const original = recoveredTurns.get(message)
+  return original ? { ...message, agent: original } : message
+}
+
+export function agentBody({ sessionId, messages, model, run, project, userMessage, resume }) {
+  const files = !resume && userMessage?.attachedFiles
   return {
     session_id: sessionId,
     messages: agentHistory(messages),
     ...(model ? { model } : {}),
     ...(run ? { run } : {}),
     ...(project ? { project } : {}),
-    ...(files?.length ? { files } : {}),
+    ...(files?.length ? { files: files.map(({ name, text }) => ({ name, text })) } : {}),
     ...(resume ? { resume } : {})
   }
 }
