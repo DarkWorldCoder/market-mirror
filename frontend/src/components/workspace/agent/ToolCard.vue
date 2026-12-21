@@ -41,6 +41,7 @@ const statusText = computed(() => {
   if (c.status === 'running') return c.elapsed_s != null ? `running · ${c.elapsed_s} s` : 'running'
   if (c.status === 'declined') return 'declined, nothing ran'
   if (c.status === 'failed') return 'failed'
+  if (c.status === 'interrupted') return 'updates interrupted'
   return durationText(c.duration_ms) || 'done'
 })
 // Only status changes are announced: the text changes once per transition, while the log
@@ -50,6 +51,7 @@ const statusAnnouncement = computed(() => {
   if (s === 'running') return 'Running'
   if (s === 'declined') return 'Declined, nothing ran'
   if (s === 'failed') return 'Failed'
+  if (s === 'interrupted') return 'Updates interrupted'
   if (s === 'completed') return 'Finished'
   return ''
 })
