@@ -174,7 +174,7 @@ import LibraryComposer from './LibraryComposer.vue'
 import MarkdownText from './MarkdownText.vue'
 import ChatArtifact from './ChatArtifact.vue'
 import AgentTurn from './agent/AgentTurn.vue' // [agent-chat]
-import { agentBody, agentChatEnabled, agentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
+import { agentBody, agentChatEnabled, agentReply, interruptAgentReply, markAnswered, runAgentTurn } from './agent/agentTurn.js' // [agent-chat]
 import UploadedContext from './UploadedContext.vue'
 import ReportBrowser from './ReportBrowser.vue'
 import { resultsReview } from '../../workspace/teamReview'
@@ -550,7 +550,7 @@ async function loadModels() {
 function changeModel(id) { const model = modelOptions.value.find(m => m.id === id); if (busy.value || !model) return; if (model.available === false) { connectionsTab.value = 'models'; connectionsOpen.value = true; return } selectedModel.value = id; persist() }
 onMounted(() => { loadRecent(); window.addEventListener('mm-chats-updated', loadRecent); loadModels(); loadProject(); handleRouteAction(); if (route.query.connectors === '1') connectionsOpen.value = true; window.addEventListener('mm-create-project', createProject); window.addEventListener('mm-open-settings', openSettings); window.addEventListener('mm-move-chat', moveChatEvent) })
 function openSettings() { settingsOpen.value = true }
-function refreshSharedChat() { if (busy.value || !conversationId.value) return; const chat = stored().find(row => row.id === conversationId.value); if (chat) { markLoaded(chat.messages); messages.value = chat.messages || []; loadArtifacts() } }
+function refreshSharedChat() { if (busy.value || !conversationId.value) return; const chat = stored().find(row => row.id === conversationId.value); if (chat) { restoreMessages(chat.messages); loadArtifacts() } }
 window.addEventListener('mm-chats-loaded', refreshSharedChat)
 watch(() => route.query.connectors, value => { if (value === '1') connectionsOpen.value = true })
 // The Connections page sends "add a file" here: open the file picker once, then drop the flag from the address.
@@ -676,9 +676,23 @@ async function loadArtifacts() {
  const names = [...new Set(messages.value.flatMap(m => m.artifacts || []).map(a => a.run))]
  await Promise.all(names.map(async name => { if (artifactFiles.value[name]) return; try { const d = await api(`/api/runs/${encodeURIComponent(name)}`); artifactFiles.value[name] = d.files || [] } catch { artifactFiles.value[name] = [] } }))
 }
+function restoreMessages(list) {
+ const saved = Array.isArray(list) ? list : []
+ markLoaded(saved)
+ // Recover the view only: opening a shared chat must not overwrite another browser's live turn.
+ saved.forEach(interruptAgentReply)
+ messages.value = saved
+}
+function abortConversation({ stopping = false } = {}) {
+ ticket++
+ const interrupted = busy.value && interruptAgentReply(messages.value.at(-1))
+ if (interrupted || stopping) persist()
+ controller?.abort()
+ busy.value = false
+}
 function openConversation() {
  if (route.query.chat && route.query.chat === conversationId.value) return
- ticket++; controller?.abort(); busy.value = false; error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
+ abortConversation(); error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
  selectedPage.value = null
  selectedRunReview.value = null
  webPreviewOpen.value = false
@@ -687,7 +701,7 @@ function openConversation() {
  teamAgents.value = Array.isArray(chat?.teamAgents) ? chat.teamAgents : ['market-analyst','critical-reviewer']; teamModels.value = chat?.teamModels && typeof chat.teamModels === 'object' ? chat.teamModels : {}
  answerMode.value = ['team', ...(cloudAccount.value ? ['note'] : [])].includes(chat?.answerMode) ? chat.answerMode : 'standard'
  connectorTools.value = Array.isArray(chat?.connectorTools) ? chat.connectorTools : null
- conversationId.value = chat?.id || ''; markLoaded(chat?.messages); messages.value = Array.isArray(chat?.messages) ? chat.messages : []; selectedRun.value = chat?.run || ''; selectedModel.value = resolveModel(chat?.model || selectedModel.value)
+ conversationId.value = chat?.id || ''; restoreMessages(chat?.messages); selectedRun.value = chat?.run || ''; selectedModel.value = resolveModel(chat?.model || selectedModel.value)
  loadArtifacts(); scrollBottom()
 }
 watch(() => [route.query.chat, route.query.new], openConversation, { immediate: true })
@@ -862,10 +876,11 @@ async function send(text, options = {}) {
 // [agent-chat] begin: one agent turn into a new assistant message; approvals resume the paused turn on the server
 async function sendToAgent({ ownTicket, runName, resume = null }) {
  messages.value.push(agentReply(uid())); const live = messages.value.at(-1)
+ persist()
  const files = !resume && context.value?.files?.length ? context.value.files.map(f => ({ name: f.name, text: f.text })) : []
  const body = agentBody({ sessionId: conversationId.value, messages: messages.value, model: selectedModel.value, run: runName, project: activeProject.value?.id, files, resume })
  const done = await runAgentTurn({ message: live, body, signal: controller.signal, onChange: () => { if (ownTicket === ticket) scrollBottom() } })
- if (done && !resume) context.value = null
+ if (ownTicket === ticket && done && !resume) context.value = null
 }
 async function resumeAgent(m, { pendingId, answer, label }) {
  if (busy.value || !conversationId.value) return
@@ -876,7 +891,12 @@ async function resumeAgent(m, { pendingId, answer, label }) {
 }
 function agentAction(id) { if (id === 'use_claude_code_login') { connectionsTab.value = 'models'; connectionsOpen.value = true } else { settingsTab.value = settingsTabForAction(id); settingsOpen.value = true } }
 // [agent-chat] end
-function stop() { const latest = messages.value.at(-1); if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' } if (busy.value && latest?.role === 'assistant') latest.stopped = true;ticket++; controller?.abort(); busy.value = false; persist() }
+function stop() {
+ const latest = messages.value.at(-1)
+ if (busy.value && latest?.role === 'user') { latest.failed = true; latest.error = 'Stopped waiting for this response.' }
+ if (busy.value && latest?.role === 'assistant') latest.stopped = true
+ abortConversation({ stopping: true })
+}
 async function attach(event) {
  const files = [...(event.target.files || [])]; if (!files.length) return
  if (files.some(file => file.size > 5 * 1024 * 1024)) { error.value = 'Choose documents smaller than 5 MB each.'; event.target.value = ''; return }
@@ -925,7 +945,7 @@ watch(() => [route.query.run, route.query.show], async ([name, show]) => {
  const query = { ...route.query }; delete query.run; delete query.show
  await router.replace({path:route.path,query})
 }, { immediate: true })
-onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecent); window.dispatchEvent(new CustomEvent('mm-chat-status', {detail:{id:conversationId.value,status:'idle'}})); ticket++; controller?.abort(); window.removeEventListener('mm-chats-loaded', refreshSharedChat); window.removeEventListener('mm-create-project', createProject); window.removeEventListener('mm-open-settings', openSettings); window.removeEventListener('mm-move-chat', moveChatEvent) })
+onBeforeUnmount(() => { window.removeEventListener('mm-chats-updated', loadRecent); window.dispatchEvent(new CustomEvent('mm-chat-status', {detail:{id:conversationId.value,status:'idle'}})); abortConversation(); window.removeEventListener('mm-chats-loaded', refreshSharedChat); window.removeEventListener('mm-create-project', createProject); window.removeEventListener('mm-open-settings', openSettings); window.removeEventListener('mm-move-chat', moveChatEvent) })
 </script>
 <style scoped>
 .direct-chat .direct-project-toolbar{position:relative;z-index:3;padding:10px 0 9px!important;border-bottom:1px solid var(--line);background:transparent}
