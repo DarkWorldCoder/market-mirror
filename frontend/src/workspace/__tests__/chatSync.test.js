@@ -7,7 +7,7 @@ const store = new Map()
 globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) }
 globalThis.window = { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }
 
-const { browserId, cachePlan, changedChats, mergeIntoCache, pushChats, startChatSync, stopChatSync, STORE } = await import('../chatSync.js')
+const { browserId, cachePlan, changedChats, mergeIntoCache, pushChats, retryChatSync, startChatSync, stopChatSync, STORE } = await import('../chatSync.js')
 const { invitationFromHash } = await import('../account.js')
 
 const chat = (id, updated, messages = [{ id: `${id}-1`, role: 'user', content: 'hi' }], extra = {}) => ({ id, updated, title: id, messages, ...extra })
@@ -65,6 +65,57 @@ test('a second rename in the same millisecond survives the first save in flight'
   assert.deepEqual(server.writes.map(w => w.base_revision), [1, 2])
   assert.equal(server.current.customTitle, 'Second')
   assert.equal(JSON.parse(store.get(STORE))[0].title, 'Second')
+})
+
+for (const [path, sync, revisions] of [['revision conflict', pushChats, [1, 2]], ['pull before save', retryChatSync, [2]]]) {
+  test(`a later teammate message cannot undo a rename on ${path}`, async t => {
+    const server = await syncedChat(t)
+    rename('Renamed')
+    server.current = { ...server.current, revision: 2, updated: Date.now() + 1000,
+      messages: [...server.current.messages, { id: 'team', role: 'user', content: 'new', author: 'Sam' }] }
+    await sync()
+    await pushChats()
+    assert.deepEqual(server.writes.map(w => w.base_revision), revisions)
+    assert.equal(server.current.title, 'Renamed')
+    assert.equal(server.current.customTitle, 'Renamed')
+    assert.deepEqual(server.current.messages.map(m => m.id), ['a-1', 'team'])
+    assert.equal(server.current.messages[1].author, 'Sam')
+  })
+}
+
+test('renaming again during a retry keeps the messages returned by that retry', async t => {
+  const server = await syncedChat(t)
+  rename('First')
+  server.current = { ...server.current, revision: 2, updated: Date.now() + 1000,
+    messages: [...server.current.messages, { id: 'team', role: 'user', content: 'new' }] }
+  const saving = pushChats()
+  rename('Second')
+  await pushChats()
+  await saving
+  assert.deepEqual(server.writes.map(w => w.base_revision), [1, 2, 3])
+  assert.equal(server.current.customTitle, 'Second')
+  assert.deepEqual(server.current.messages.map(m => m.id), ['a-1', 'team'])
+})
+
+test('a competing newer rename still wins', async t => {
+  const server = await syncedChat(t)
+  rename('Mine')
+  server.current = { ...server.current, revision: 2, updated: Date.now() + 1000, title: 'Team', customTitle: 'Team' }
+  await retryChatSync()
+  assert.equal(JSON.parse(store.get(STORE))[0].title, 'Team')
+  assert.equal(server.writes.length, 0)
+})
+
+test('a later local message does not revert a teammate rename', async t => {
+  const server = await syncedChat(t)
+  server.current = { ...server.current, revision: 2, updated: 200, title: 'Team', customTitle: 'Team' }
+  const [local] = JSON.parse(store.get(STORE))
+  local.updated = 300
+  local.messages.push({ id: 'mine', role: 'user', content: 'new' })
+  store.set(STORE, JSON.stringify([local]))
+  await pushChats()
+  assert.equal(server.current.customTitle, 'Team')
+  assert.equal(server.current.messages.at(-1).id, 'mine')
 })
 
 test('the browser cache is uploaded only into the workspace it belongs to', () => {
