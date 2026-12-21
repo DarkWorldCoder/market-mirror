@@ -1,15 +1,71 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 // chatSync and account read browser globals lazily; give them minimal stand-ins.
 const store = new Map()
 globalThis.localStorage = { getItem: k => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: k => store.delete(k) }
 globalThis.window = { dispatchEvent() {}, addEventListener() {}, removeEventListener() {} }
 
-const { browserId, cachePlan, changedChats, mergeIntoCache, startChatSync, stopChatSync, STORE } = await import('../chatSync.js')
+const { browserId, cachePlan, changedChats, mergeIntoCache, pushChats, startChatSync, stopChatSync, STORE } = await import('../chatSync.js')
 const { invitationFromHash } = await import('../account.js')
 
 const chat = (id, updated, messages = [{ id: `${id}-1`, role: 'user', content: 'hi' }], extra = {}) => ({ id, updated, title: id, messages, ...extra })
+
+// Exercise the sidebar's actual storage mutation, not an already-dirty test fixture.
+function rename(title) {
+  const source = readFileSync(new URL('../../views/Workspace.vue', import.meta.url), 'utf8')
+  const handlers = source.match(/function updateStoredChat\([\s\S]*?function saveRename\([\s\S]*?\n\}/)[0]
+  const error = { value: '' }
+  new Function('renameId', 'renameTitle', 'editingChat', 'renameError', `${handlers}\nsaveRename()`)(
+    { value: 'a' }, { value: title }, { value: 'a' }, error)
+  assert.equal(error.value, '')
+}
+
+async function syncedChat(t) {
+  stopChatSync()
+  store.clear()
+  t.after(() => { stopChatSync(); store.clear() })
+  const server = { current: chat('a', 100, undefined, { revision: 1 }), writes: [] }
+  const reply = (data, status = 200) => Response.json({ success: status === 200, data }, { status })
+  const fetcher = async (path, { method, body }) => {
+    if (method === 'GET') return reply({ chats: [server.current], imported_sources: ['browser-chats:' + browserId()] })
+    assert.equal(method, 'PUT')
+    const value = JSON.parse(body)
+    server.writes.push(value)
+    if (value.base_revision !== server.current.revision) return reply({ current: server.current }, 409)
+    server.current = { ...value.chat, revision: value.base_revision + 1 }
+    return reply(server.current)
+  }
+  server.start = () => startChatSync({ key: 'local', fetcher, canWrite: true, poll: false })
+  await server.start()
+  return server
+}
+
+test('a rename alone uploads once and survives a fresh sync', async t => {
+  const server = await syncedChat(t)
+  rename(' New title ')
+  await pushChats()
+  assert.equal(server.current.customTitle, 'New title')
+  stopChatSync()
+  store.delete(STORE)
+  await server.start()
+  assert.equal(JSON.parse(store.get(STORE))[0].title, 'New title')
+  assert.equal(server.writes.length, 1)
+})
+
+test('a second rename in the same millisecond survives the first save in flight', async t => {
+  const server = await syncedChat(t)
+  t.mock.method(Date, 'now', () => 100)
+  rename('First')
+  const saving = pushChats()
+  rename('Second')
+  await pushChats()
+  await saving
+  assert.deepEqual(server.writes.map(w => w.base_revision), [1, 2])
+  assert.equal(server.current.customTitle, 'Second')
+  assert.equal(JSON.parse(store.get(STORE))[0].title, 'Second')
+})
 
 test('the browser cache is uploaded only into the workspace it belongs to', () => {
   assert.deepEqual(cachePlan('', 'local'), { clear: false, upload: true })          // from before the database
@@ -82,7 +138,6 @@ test('first start uploads browser chats once, then saves edits with their revisi
   const cache = JSON.parse(store.get(STORE))
   cache[cache.findIndex(c => c.id === 'old1')] = chat('old1', Date.now(), [{ id: 'old1-1', role: 'user', content: 'hi' }, { id: 'me-1', role: 'user', content: 'mine' }])
   store.set(STORE, JSON.stringify(cache))
-  const { pushChats } = await import('../chatSync.js')
   await pushChats()
   assert.deepEqual(server.get('old1').messages.map(m => m.id).sort(), ['me-1', 'old1-1', 'team-1'])
   assert.equal(server.get('old1').revision, 6)
