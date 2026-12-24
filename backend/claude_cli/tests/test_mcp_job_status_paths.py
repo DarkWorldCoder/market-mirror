@@ -8,11 +8,12 @@ import unittest
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MCP = os.path.abspath(os.path.join(HERE, "..", "..", "..", "plugin", "skills", "market-mirror", "scripts", "mcp_server.py"))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 
 
-def load_mcp():
-    spec = importlib.util.spec_from_file_location("mcp_server_job_paths", MCP)
+def load_mcp(directory="plugin"):
+    path = os.path.join(ROOT, directory, "skills", "market-mirror", "scripts", "mcp_server.py")
+    spec = importlib.util.spec_from_file_location("mcp_server_job_paths", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -31,6 +32,14 @@ class JobStatusPaths(unittest.TestCase):
         self.secret = os.path.join(self.home.name, "secret.txt")
         with open(self.secret, "w", encoding="utf-8") as f:
             f.write("PRIVATE-CONTENT")
+
+    def test_job_finds_worker_through_codex_symlink(self):
+        mcp = load_mcp("codex")
+        with mock.patch.object(mcp.subprocess, "Popen") as popen:
+            mcp.job(["market-test"], "test")
+        worker = popen.call_args.args[0][1]
+        self.assertEqual(os.path.basename(worker), "job_worker.py")
+        self.assertTrue(os.path.isfile(worker), worker)
 
     def write_meta(self, job_id, **meta):
         with open(os.path.join(self.jobs, job_id + ".json"), "w", encoding="utf-8") as f:
