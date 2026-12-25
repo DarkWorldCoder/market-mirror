@@ -10,7 +10,7 @@ MarketMirror runs in one of two modes.
 | Where chats, projects, pins and the run index live | The database (`backend/uploads/marketmirror.db`) | The database (SQLite, or Postgres with `MM_DATABASE_URL`) |
 | Model and provider keys | `.env`, changed through Settings on this computer | `.env` on the server, changed only on that computer with `./mm setup` |
 
-Local mode works exactly as before: no account, no password, loopback plus the setup token. Team mode is opt-in, and nothing in it relaxes the local checks: the setup page, gateways, connectors, browser tools and workflows still answer only to the setup token on loopback.
+Local mode works exactly as before: no account, no password, loopback plus the setup token. Team mode is opt-in, and nothing in it relaxes the local checks: the setup page, gateways, connectors, browser tools and workflows still answer only to the setup token on loopback. That includes installing browser preview support (`POST /api/workspace/browser/support/install`), which team mode also turns off unless `MM_ALLOW_BROWSER_INSTALL=1`; signed-in members see its state but not its output. See `SECURITY.md`.
 
 ## Design note: finish `cloud/` or build accounts into the Flask app
 

@@ -1,11 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, ref, useId, watch } from 'vue'
-import { Globe, LoaderCircle, Camera, FileText, Maximize2, Copy, Check, MessageSquare } from 'lucide-vue-next'
+import { Globe, LoaderCircle, Camera, FileText, Maximize2, Copy, Check, MessageSquare, PanelRightOpen } from 'lucide-vue-next'
 import { authHeaders, ensureSession } from '../../workspace/api'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '../ui/dialog'
 import InfoHint from './InfoHint.vue'
-const props = defineProps({ observation: { type: Object, required: true }, theme: { type: String, default: 'light' }, canAsk: Boolean })
-const emit = defineEmits(['ask'])
+const props = defineProps({ observation: { type: Object, required: true }, theme: { type: String, default: 'light' }, canAsk: Boolean, canShowInPanel: Boolean })
+const emit = defineEmits(['ask', 'panel'])
 const selected = ref(0), view = ref('screenshot'), image = ref(''), loading = ref(false), error = ref(''), expanded = ref(false), copied = ref(false), copyError = ref(''), id = useId()
 const tabs = [{id:'screenshot',label:'Screenshot',icon:Camera},{id:'text',label:'Parsed text',icon:FileText}]
 let version = 0
@@ -33,7 +33,7 @@ onBeforeUnmount(()=>{version++;clear()})
 </script>
 <template>
  <section class="browser-observation" aria-label="Captured web page">
-  <header><Globe :size="17" /><div><strong>{{ observation.title || 'Observed page' }}</strong><a v-if="source" :href="source" target="_blank" rel="noopener noreferrer" :title="source">{{ source }}</a></div><button v-if="source" class="browser-icon-action" :aria-label="copied?'Page link copied':'Copy page link'" :title="copied?'Copied':'Copy page link'" @click="copyLink"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /></button></header>
+  <header><Globe :size="17" /><div><strong>{{ observation.title || 'Observed page' }}</strong><a v-if="source" :href="source" target="_blank" rel="noopener noreferrer" :title="source">{{ source }}</a></div><button v-if="canShowInPanel" type="button" class="browser-panel-action" title="Show this page in the browser panel" @click="emit('panel')"><PanelRightOpen :size="14" aria-hidden="true" />Show in panel</button><button v-if="source" class="browser-icon-action" :aria-label="copied?'Page link copied':'Copy page link'" :title="copied?'Copied':'Copy page link'" @click="copyLink"><Check v-if="copied" :size="15" /><Copy v-else :size="15" /></button></header>
   <div class="browser-capture-meta"><span v-if="capturedAt">Captured {{ capturedAt }}</span><span v-if="observation.status_code">HTTP {{ observation.status_code }}</span><InfoHint :theme="theme" label="About this page capture">This is a saved, read-only browser snapshot. JavaScript was disabled, so interactive or client-rendered content may be missing. The preview does not load the live website.</InfoHint></div>
   <p v-if="copyError" class="browser-copy-error" role="status">{{ copyError }}</p>
   <div class="browser-content-tabs workspace-modal-tabs" role="tablist" aria-label="Web page preview" @keydown="tabKey"><button v-for="tab in tabs" :id="`${id}-${tab.id}`" :key="tab.id" role="tab" :tabindex="view===tab.id?0:-1" :aria-selected="view===tab.id" :aria-controls="`${id}-panel`" @click="view=tab.id"><component :is="tab.icon" :size="14" />{{ tab.label }}</button></div>
@@ -68,4 +68,21 @@ onBeforeUnmount(()=>{version++;clear()})
   cursor: pointer;
 }
 .browser-question button:hover { background: var(--panel-2); }
+/* [browser-panel] */
+.browser-panel-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.browser-panel-action:hover { background: var(--panel-2); }
+@media (max-width: 480px) { .browser-panel-action { padding: 5px 7px; } }
 </style>
