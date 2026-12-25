@@ -35,6 +35,26 @@ class LedgerTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_verify_flags_an_edited_lock_and_exits_nonzero(self):
+        fl.lock(BUNDLE, self.run, self.ledger)
+        res = fl.verify_locks(self.ledger)
+        self.assertTrue(res["ok"])
+        self.assertEqual([r["status"] for r in res["entries"]], ["ok"])
+        path = os.path.join(self.run, "forecast_lock.json")
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["prediction"]["rate"] = 99.0
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        res = fl.verify_locks(self.ledger)
+        self.assertFalse(res["ok"])
+        self.assertEqual([r["status"] for r in res["entries"]], ["changed"])
+        import contextlib
+        import io
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            code = mirofish.main(["forecast", "verify", "--ledger", self.ledger])
+        self.assertEqual(code, 1)
+
     def test_predictions_cover_what_the_run_measured(self):
         p = fl.predictions(BUNDLE)
         self.assertEqual(p["rate"], 18.0)

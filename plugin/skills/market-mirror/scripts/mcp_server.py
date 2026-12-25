@@ -117,6 +117,57 @@ def custom_host_flag(argv: Any) -> Optional[str]:
     return None
 
 
+JOB_RETENTION_DAYS = 30.0
+
+
+def job_retention_days() -> float:
+    """MARKET_MIRROR_JOB_RETENTION_DAYS, or 30 when unset or not a non-negative number."""
+    raw = os.environ.get("MARKET_MIRROR_JOB_RETENTION_DAYS", "").strip()
+    try:
+        days = float(raw) if raw else JOB_RETENTION_DAYS
+    except ValueError:
+        return JOB_RETENTION_DAYS
+    return days if days >= 0 and days == days else JOB_RETENTION_DAYS
+
+
+def prune_jobs(days: Optional[float] = None, now: Optional[float] = None) -> List[str]:
+    """Delete finished job files (meta, log, output) older than the retention period. Running jobs are never
+    touched. Returns the removed job ids."""
+    keep_for = job_retention_days() if days is None else days
+    cutoff = (time.time() if now is None else now) - keep_for * 86400
+    jobs_dir = _jobs_dir()
+    removed: List[str] = []
+    try:
+        names = os.listdir(jobs_dir)
+    except OSError:
+        return removed
+    for name in names:
+        if not name.endswith(".json") or not JOB_ID.fullmatch(name[:-5]):
+            continue
+        jid = name[:-5]
+        meta_path = os.path.join(jobs_dir, name)
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("status") not in ("done", "failed"):
+            continue
+        live = JOBS.get(jid)
+        if live and live.get("proc") is not None and live["proc"].poll() is None:
+            continue
+        ts = meta.get("finished", meta.get("started"))
+        if not isinstance(ts, (int, float)) or ts > cutoff:
+            continue
+        for path in (meta_path, os.path.join(jobs_dir, jid + ".log"), os.path.join(jobs_dir, jid + ".out")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        removed.append(jid)
+    return removed
+
+
 JOB_ID = re.compile(r"^[a-f0-9]{10}$")
 
 
@@ -2830,6 +2881,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=5061)
     parser.add_argument("--token-file", help="file containing a bearer token (required for --http)")
     opts = parser.parse_args()
+    try:
+        prune_jobs()
+    except Exception:
+        pass   # cleanup must never stop the server from starting
     if opts.http:
         if not opts.token_file:
             parser.error("--http requires --token-file")
