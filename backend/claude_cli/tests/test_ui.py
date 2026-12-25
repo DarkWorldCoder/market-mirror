@@ -54,6 +54,12 @@ class HelperTests(unittest.TestCase):
         self.assertLess(h.index("</h2>"), h.index("callout insight"))
         self.assertNotIn("callout", ui.section_head("Plain"))
 
+    def test_demand_curve_prices_sort_numerically_in_the_first_column(self):
+        curve = [{"price": price, "n": 10, "share_buy": 0.5, "revenue_index": price / 2}
+                 for price in (2, 10, 100)]
+        html = report_view.choice_section({"choice_gabor_granger": {"answered": 30, "curve": curve}})[2]
+        self.assertIn('<th class="num" data-sort="num" aria-sort="none" scope="col">Price</th>', html)
+
     def test_a_negative_amount_keeps_the_column_numeric(self):
         table = ui.table(["Run", "Result"], [["A", "$100"], ["B", "-$5"], ["C", "−USD 1,200"], ["D", "$9"]])
         self.assertIn('data-value="-5.0">-$5</td>', table)
