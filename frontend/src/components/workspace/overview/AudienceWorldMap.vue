@@ -8,7 +8,7 @@
       <div class="awm-tools">
         <InfoHint :theme="theme" label="About this map">Simulated people from your saved runs, at the city in each profile. Cities come from GeoNames (towns of 5,000+ people); places not found sit at the country's centre. Someone in several runs is counted once per run.</InfoHint>
         <div v-if="basemapList.length > 1" class="wfm-seg" role="group" aria-label="Map style">
-          <button v-for="b in basemapList" :key="b.id" type="button" :aria-pressed="basemap === b.id" @click="basemap = b.id">{{ b.label }}</button>
+          <button v-for="b in basemapList" :key="b.id" type="button" :aria-pressed="basemap === b.id" @click="selectBasemap(b.id)">{{ b.label }}</button>
         </div>
         <button type="button" class="wfm-chip" :aria-pressed="globe" @click="globe = !globe"><Globe2 :size="13" aria-hidden="true" />Globe</button>
       </div>
@@ -48,6 +48,11 @@ const props = defineProps({ geography: { type: Object, default: () => ({}) }, th
 const mapRef = ref(null), gazetteer = ref(null)
 const pref = (k, d) => { try { return localStorage.getItem(k) || d } catch { return d } }
 const basemap = ref(pref('mm-map-style', 'auto')), globe = ref(pref('mm-map-globe', '') === '1')
+function selectBasemap(choice) {
+  const unchanged = basemap.value === choice
+  basemap.value = choice
+  if (unchanged) mapRef.value?.retryTiles()
+}
 watch(basemap, (v) => { try { localStorage.setItem('mm-map-style', v) } catch { /* private window */ } })
 watch(globe, (v) => { try { localStorage.setItem('mm-map-globe', v ? '1' : '') } catch { /* private window */ } })
 const basemaps = [{ id: 'auto', label: 'Streets' }, { id: 'satellite', label: 'Satellite' }, { id: 'simple', label: 'Simple' }]
