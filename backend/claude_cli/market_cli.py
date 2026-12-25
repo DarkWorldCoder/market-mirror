@@ -52,13 +52,31 @@ def prune_unrequested_study_artifacts(path: str, config: Dict[str, Any]) -> None
             os.remove(artifact)
 
 
+class ArgFileError(ValueError):
+    """An @file argument that cannot be read; mirofish.main prints it as the JSON error."""
+
+
+def read_arg_file(v: str) -> str:
+    """The UTF-8 text of an @file argument (v includes the "@")."""
+    path = v[1:]
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        reason = "file not found"
+    except UnicodeDecodeError:
+        reason = "the file is not UTF-8 text (save it as UTF-8)"
+    except OSError as e:
+        reason = e.strerror or str(e)
+    raise ArgFileError(f"cannot read {v}: {reason} (paths are relative to the current folder, {os.getcwd()})")
+
+
 def _load_json_arg(v: Optional[str]) -> Any:
     if not v:
         return None
     text = v
     if v.startswith("@"):
-        with open(v[1:], encoding="utf-8") as f:
-            text = f.read()
+        text = read_arg_file(v)
     return json.loads(text)
 
 
