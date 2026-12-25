@@ -224,11 +224,18 @@ def _amount(v: Any) -> Optional[float]:
     if not isinstance(v, str):
         return None
     text = v.strip()
+    negative = text.startswith(("-", "−"))
+    if negative:
+        text = text[1:].lstrip()
     if text and text[0] in "$€£¥₹₱₩₽₫฿₪₺₴₦":
-        return num(text[1:])
-    if len(text) > 4 and text[3].isspace() and text[:3] in _CURRENCY_CODES:
-        return num(text[4:])
-    return None
+        value = text[1:].lstrip()
+    elif len(text) > 4 and text[3].isspace() and text[:3] in _CURRENCY_CODES:
+        value = text[4:].lstrip()
+    else:
+        return None
+    if negative and value.startswith(("-", "−", "+")):
+        return None
+    return num("-" + value if negative else value)
 
 
 def _is_num(v: Any) -> bool:

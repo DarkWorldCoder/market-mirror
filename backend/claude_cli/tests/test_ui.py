@@ -54,6 +54,14 @@ class HelperTests(unittest.TestCase):
         self.assertLess(h.index("</h2>"), h.index("callout insight"))
         self.assertNotIn("callout", ui.section_head("Plain"))
 
+    def test_a_negative_amount_keeps_the_column_numeric(self):
+        table = ui.table(["Run", "Result"], [["A", "$100"], ["B", "-$5"], ["C", "−USD 1,200"], ["D", "$9"]])
+        self.assertIn('data-value="-5.0">-$5</td>', table)
+        self.assertIn('data-value="-1200.0"', table)
+        self.assertEqual(ui._amount("-$0"), 0)
+        for invalid in ("--$5", "-$-5", "-USD +5", "-" * 1200 + "$5"):
+            self.assertIsNone(ui._amount(invalid))
+
     def test_harvested_text_is_not_a_currency_amount(self):
         import gtm_view
 
