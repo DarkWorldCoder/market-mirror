@@ -341,7 +341,8 @@ function cellNum(td){
  var t=cellText(td).replace(/[,\s]/g,'').replace('−','-').replace('–','-');var m=t.match(/^[-+]?\d*\.?\d+/);return m?parseFloat(m[0]):NaN;}
 function sortTable(th){var table=th.closest('table'),tbody=table&&table.tBodies[0];if(!tbody)return;var idx=th.cellIndex;
  var rows=Array.prototype.slice.call(tbody.rows);
- var numeric=th.classList.contains('num')||th.getAttribute('data-sort')==='num'||rows.every(function(r){return !isNaN(cellNum(r.cells[idx]))||cellText(r.cells[idx])==='–';});
+ var mode=th.getAttribute('data-sort');
+ var numeric=mode==='num'||(mode!=='text'&&(th.classList.contains('num')||rows.every(function(r){return !isNaN(cellNum(r.cells[idx]))||cellText(r.cells[idx])==='–';})));
  var was=th.getAttribute('aria-sort'),dir=was==='ascending'?'descending':was==='descending'?'ascending':(numeric?'descending':'ascending');
  rows.forEach(function(r,i){r.__i=i;});
  rows.sort(function(a,b){var x,y;if(numeric){x=cellNum(a.cells[idx]);y=cellNum(b.cells[idx]);if(isNaN(x)&&isNaN(y))return a.__i-b.__i;if(isNaN(x))return 1;if(isNaN(y))return -1;}
