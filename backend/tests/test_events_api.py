@@ -52,6 +52,21 @@ def test_put_events_refused_while_running(client):
     assert r.status_code == 409
 
 
+def test_put_events_failed_write_keeps_old_config(client, monkeypatch):
+    c, sim = client
+    cfg_path = sim / "simulation_config.json"
+    before = cfg_path.read_text(encoding="utf-8")
+
+    def dump_then_fail(obj, f, **kw):
+        f.write('{"event_config": {')
+        raise OSError("disk full")
+
+    monkeypatch.setattr(json, "dump", dump_then_fail)
+    with pytest.raises(OSError):
+        c.put("/api/simulation/sim_x/events", json={"posts": [{"agent": "Acme", "content": "Hello world"}]})
+    assert cfg_path.read_text(encoding="utf-8") == before
+
+
 def test_captions_endpoint(client, monkeypatch):
     c, _ = client
     from app.api import market
