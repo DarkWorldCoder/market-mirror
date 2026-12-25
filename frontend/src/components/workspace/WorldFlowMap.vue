@@ -73,11 +73,11 @@
           <template #corner>
             <!-- hidden while a person card is open, so the map type tiles never cover it -->
             <div v-if="basemapList.length > 1 && !cardOpen" class="gm-types" :class="{ open: typesOpen }" @mouseleave="typesOpen = false">
-              <button type="button" class="gm-tile" :class="altType.id" :aria-label="`Switch to ${altType.label}`" :title="`Switch to ${altType.label}`" @click="basemap = altType.id" @mouseenter="typesOpen = true" @focus="typesOpen = true">
+              <button type="button" class="gm-tile" :class="altType.id" :style="tileStyle(altType.id)" :aria-label="`Switch to ${altType.label}`" :title="`Switch to ${altType.label}`" @click="basemap = altType.id" @mouseenter="typesOpen = true" @focus="typesOpen = true">
                 <span>{{ altType.label }}</span>
               </button>
               <div v-if="typesOpen" class="gm-more" role="group" aria-label="More map types">
-                <button v-for="b in basemapList" :key="b.id" type="button" class="gm-tile small" :class="b.id" :aria-pressed="basemap === b.id" @click="basemap = b.id"><span>{{ b.label }}</span></button>
+                <button v-for="b in basemapList" :key="b.id" type="button" class="gm-tile small" :class="b.id" :style="tileStyle(b.id)" :aria-pressed="basemap === b.id" @click="basemap = b.id"><span>{{ b.label }}</span></button>
                 <button type="button" class="gm-tile small globe" :aria-pressed="globe" @click="globe = !globe"><span>Globe</span></button>
               </div>
             </div>
@@ -181,7 +181,7 @@ import VerdictChip from './VerdictChip.vue'
 import RealWorldMap from './RealWorldMap.vue'
 import { VERDICT_COLORS, VERDICT_LABELS, VERDICT_SHAPES, firstOf, personCard, placeOfCountry, placementCounts, placementLine, segmentPalette } from '../../workspace/geoPlace'
 import { findCity, jitter, loadGazetteer } from '../../workspace/cityPlace'
-import { availableBasemaps, loadMapConfig } from '../../workspace/mapConfig'
+import { availableBasemaps, loadMapConfig, satellitePreviewUrl } from '../../workspace/mapConfig'
 import { feedEdges, plainDid } from '../../workspace/runActivity'
 import { verdictsByAgent } from '../../workspace/responses.js'
 import { plural } from '../../workspace/plural.js'
@@ -313,6 +313,13 @@ const legend = computed(() => (colorBy.value === 'verdict'
   : palette.value.legend))
 const mapCfg = ref(null)
 const basemapList = computed(() => { const ok = availableBasemaps(mapCfg.value || undefined); return basemaps.filter((b) => ok.includes(b.id)) })
+// the satellite thumbnail comes from the configured host, never a fixed URL (#643)
+const tileStyle = (id) => {
+  if (id !== 'satellite') return undefined
+  // no thumbnail until the map config has loaded, so no request goes to the default host first
+  const url = satellitePreviewUrl(mapCfg.value)
+  return url ? { backgroundImage: `url("${url}")`, backgroundColor: '#1d3b5a' } : { backgroundColor: '#1d3b5a' }
+}
 const altType = computed(() => {
   const list = basemapList.value, sat = list.find((b) => b.id === 'satellite')
   return basemap.value === 'satellite' || !sat ? list.find((b) => b.id !== basemap.value) || list[0] : sat
@@ -512,7 +519,7 @@ onBeforeUnmount(() => { clearInterval(timer); sizeObserver?.disconnect() })
 .gm-tile.small { width: 52px; height: 52px; border-width: 1px; border-color: var(--line); box-shadow: none; }
 .gm-tile.small[aria-pressed='true'] { border: 2px solid var(--accent, #25785d); }
 .gm-tile span { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 4px; font-size: 10.5px; font-weight: 600; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.6)); text-align: left; }
-.gm-tile.satellite { background-image: url('https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/2/1/2.jpeg'); background-color: #1d3b5a; }
+.gm-tile.satellite { background-color: #1d3b5a; }
 .gm-tile.auto { background: linear-gradient(135deg, #e8efe9 0 40%, #cfe3f1 40% 55%, #f2efe6 55%), #e8efe9; }
 .gm-tile.auto::before { content: ''; position: absolute; inset: 0; background: linear-gradient(20deg, transparent 46%, #f6c66b 46% 50%, transparent 50%), linear-gradient(110deg, transparent 60%, #fff 60% 64%, transparent 64%); }
 .gm-tile.dark { background: linear-gradient(135deg, #1f2328 0 45%, #2b3a4a 45% 60%, #262a30 60%); }
