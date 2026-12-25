@@ -207,7 +207,7 @@ Fitloop, its audiences and its pilot figures are invented; every number in these
 
 ## The workspace
 
-`./mm app` opens a local workspace in your browser. It starts in a chat. Saved runs open inside the conversation, and each view also has a full page. The screens below come from the Fitloop example: an invented app and AI-simulated buyers. Every number in them is simulated. Click an image for the full size.
+`./mm app` opens a local workspace in your browser. It starts in a chat. Renaming a chat in the sidebar saves the new name on the next workspace sync, even if you don't send another message. Saved runs open inside the conversation, and each view also has a full page. The screens below come from the Fitloop example: an invented app and AI-simulated buyers. Every number in them is simulated. Click an image for the full size.
 
 <table>
 <tr><td colspan="2"><b>Chat</b></td></tr>

@@ -38,12 +38,28 @@ export function changedChats(local, known) {
     (!known.has(chat.id) || Number(chat.updated) > known.get(chat.id).updated))
 }
 
+function mergeEdits(remote, local, base) {
+  const merged = mergeChats([remote], [local])[0]
+  // A newer message isn't a competing rename. Only override the usual timestamp rule
+  // when we know which side changed the title since the last sync.
+  if (!base || local.customTitle === remote.customTitle) return merged
+  if (local.customTitle && remote.customTitle === base.customTitle) {
+    // Keep the rename dirty even if a pull advanced the server timestamp.
+    return { ...merged, title: local.title, customTitle: local.customTitle,
+      updated: Math.max(Number(local.updated), Number(remote.updated) + 1) }
+  }
+  if (remote.customTitle && local.customTitle === base.customTitle) {
+    return { ...merged, title: remote.title, customTitle: remote.customTitle }
+  }
+  return merged
+}
+
 // Server chats replace cached ones, except chats with unsaved local edits; local-only chats stay (to be saved).
-export function mergeIntoCache(server, local, dirty) {
+export function mergeIntoCache(server, local, dirty, baseline) {
   const map = new Map(local.map(chat => [chat.id, chat]))
   for (const chat of server) {
     const mine = map.get(chat.id)
-    map.set(chat.id, mine && dirty.has(chat.id) ? mergeChats([chat], [mine])[0] : chat)
+    map.set(chat.id, mine && dirty.has(chat.id) ? mergeEdits(chat, mine, baseline?.get(chat.id)) : chat)
   }
   return [...map.values()].sort((a, b) => Number(b.updated) - Number(a.updated))
 }
@@ -57,25 +73,28 @@ async function call(path, options = {}) {
   return data.data
 }
 
-function remember(chat) { known.set(chat.id, { revision: chat.revision, updated: Number(chat.updated) }) }
+function remember(chat, updated = chat.updated) {
+  known.set(chat.id, { revision: chat.revision, updated: Number(updated), customTitle: chat.customTitle })
+}
 
 async function pull(since) {
   const data = await call('/api/workspace/chats' + (since ? `?since=${since}` : ''))
   const local = read()
   const dirty = new Set(changedChats(local, known).map(chat => chat.id))
+  if (data.chats.length || !since) write(mergeIntoCache(data.chats, local, dirty, known))
   for (const chat of data.chats) { remember(chat); lastPull = Math.max(lastPull, Number(chat.updated) || 0) }
-  if (data.chats.length || !since) { write(mergeIntoCache(data.chats, local, dirty)); window.dispatchEvent(new Event('mm-chats-loaded')) }
+  if (data.chats.length || !since) window.dispatchEvent(new Event('mm-chats-loaded'))
   return data
 }
 
 async function saveOne(chat) {
-  const base = known.get(chat.id)?.revision || 0
+  const base = known.get(chat.id)
   try {
-    return await call(`/api/workspace/chats/${encodeURIComponent(chat.id)}`, { method: 'PUT', body: { chat, base_revision: base } })
+    return await call(`/api/workspace/chats/${encodeURIComponent(chat.id)}`, { method: 'PUT', body: { chat, base_revision: base?.revision || 0 } })
   } catch (error) {
     if (error.status !== 409 || !error.data?.current) throw error
     // A teammate saved first: keep both sets of messages and save on top of their revision.
-    const merged = mergeChats([error.data.current], [chat])[0]
+    const merged = mergeEdits(error.data.current, chat, base)
     return call(`/api/workspace/chats/${encodeURIComponent(chat.id)}`, { method: 'PUT', body: { chat: merged, base_revision: error.data.current.revision } })
   }
 }
@@ -104,11 +123,18 @@ export function pushChats() {
       for (const chat of changedChats(read(), known)) {
         try {
           const saved = await saveOne(chat)
-          remember(saved)
           // Keep the server's ids and authors, but never overwrite edits made while this save was in flight.
           const cache = read(), index = cache.findIndex(item => item.id === saved.id)
+          remember(saved)
           if (index >= 0 && Number(cache[index].updated) <= Number(chat.updated)) { cache[index] = saved; write(cache) }
-          else if (index >= 0) known.set(saved.id, { revision: saved.revision, updated: Number(chat.updated) })
+          else if (index >= 0) {
+            const pending = cache[index]
+            if (pending.customTitle && pending.customTitle !== chat.customTitle) {
+              // A conflict retry may have picked up messages missing from the next rename.
+              cache[index] = mergeEdits(saved, pending, chat)
+              write(cache)
+            } else remember(saved, chat.updated)
+          }
           chatSyncError.value = ''
         } catch (error) {
           if (error.status === 403 && error.code === 'role') { chatSyncState.value = 'read-only'; chatSyncError.value = 'You can read this workspace. Your edits stay in this browser.'; return }
