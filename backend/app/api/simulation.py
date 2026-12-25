@@ -2304,6 +2304,11 @@ def get_simulation_posts(simulation_id: str):
     """
     try:
         platform = request.args.get('platform') or _get_default_platform(simulation_id)
+        if platform not in ("twitter", "reddit"):
+            return jsonify({
+                "success": False,
+                "error": t('api.invalidInterviewPlatform')
+            }), 400
         limit = request.args.get('limit', 50, type=int)
         offset = request.args.get('offset', 0, type=int)
 
@@ -2343,8 +2348,8 @@ def get_simulation_posts(simulation_id: str):
         except sqlite3.OperationalError:
             posts = []
             total = 0
-        
-        conn.close()
+        finally:
+            conn.close()
         
         return jsonify({
             "success": True,
@@ -2378,6 +2383,11 @@ def get_simulation_comments(simulation_id: str):
     """
     try:
         platform = request.args.get('platform') or _get_default_platform(simulation_id)
+        if platform not in ("twitter", "reddit"):
+            return jsonify({
+                "success": False,
+                "error": t('api.invalidInterviewPlatform')
+            }), 400
         post_id = request.args.get('post_id')
         limit = request.args.get('limit', 50, type=int)
         offset = request.args.get('offset', 0, type=int)
@@ -2419,8 +2429,8 @@ def get_simulation_comments(simulation_id: str):
             
         except sqlite3.OperationalError:
             comments = []
-        
-        conn.close()
+        finally:
+            conn.close()
         
         return jsonify({
             "success": True,
