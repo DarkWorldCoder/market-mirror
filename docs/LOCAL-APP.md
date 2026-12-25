@@ -100,6 +100,64 @@ Failed/interrupted stages additionally require `--retry` on approval. Inputs use
 the request example in [API.md](API.md); `parent_id` creates a new revision. The
 API and OpenAPI document the token header, digest approval, upload and HTML routes.
 
+## Write a recipe
+
+A recipe is a two-variant comparison that uses the existing workflow approvals,
+audience preparation and test engine. The fundraising appeal recipe (`appeal`)
+is a worked example. To add a recipe with its own prompt and outcome:
+
+1. **Register it.** In [workflows.py](../backend/app/services/workflows.py), add an
+   entry to `RECIPES` with a unique `id`, a user-facing `name`, a `question`
+   and a `hint`. The `appeal` entry asks which appeal moves people to give and
+   tells the user to put the organisation in the name field. The allowed recipe
+   IDs are derived from this list.
+2. **Validate inputs.** In the same file, review `validate_ready`. Every recipe
+   requires a name, product, audience, country and two different nonempty
+   variants; retain the claim-evidence check. Add only recipe-specific rules
+   that are necessary (for example, `naming` has length and line checks).
+   `appeal` uses the shared checks without an extra rule.
+3. **Define the prompt and answer reader.** In
+   [idea_tests.py](../backend/app/services/idea_tests.py), follow
+   `appeal_prompt(person, appeal, organisation)` and `read_appeal(answer)`.
+   Show the person just the variant they are evaluating. Ask for a JSON score
+   and qualitative reaction; the appeal asks for `p_give`, `feeling`,
+   `moved_by` and `doubt`. Validate the score using `_prob` and return
+   `score`, `reaction`, `objection` and any recipe-specific fields.
+   An invalid score must fail the exposure, not become a zero vote.
+4. **Dispatch the recipe.** In
+   [workflow_engine.py](../backend/app/services/workflow_engine.py), update
+   `test_one`. The appeal shares the concept/statement/job branch: add the ID
+   to its condition, select the corresponding prompt, and map the answer
+   through its reader. Preserve the existing model failure path and recorded
+   raw answer/provider/model metadata.
+5. **Describe the result.** In `workflows.result`, add the metric and comparison
+   wording so readers understand what the score measures. Appeal uses
+   "Mean simulated chance of giving" and aggregates the `moved_by` responses
+   separately. Include recipe-specific aggregates only when recorded; do not
+   present simulated scores as measured customer behavior.
+6. **Expose it in the UI.** In [Home.vue](../frontend/src/views/Home.vue), add the
+   ID to `symbols`, the initial `recipes` list (used before
+   `/api/workflows/meta` responds), and `groupOf`. Match the backend ID, name
+   and question. Appeal uses a heart symbol in "Announcements, hiring and
+   fundraising".
+7. **Test the whole path without a live provider.** In
+   [test_idea_tests.py](../backend/tests/test_idea_tests.py), test the prompt,
+   parsed score and rejected invalid scores; follow the appeal examples.
+   In [test_workflows.py](../backend/tests/test_workflows.py), extend the
+   fake-model response, the recipe parameter lists in the full workflow and
+   invalid-answer tests, and the result wording test. Verify both approval
+   phases still apply, and that rejected answers do not count as votes.
+
+With backend dependencies installed, run:
+
+```bash
+cd backend
+uv run --no-sync python -m pytest tests/test_idea_tests.py tests/test_workflows.py -q
+```
+
+These tests use synthetic responses and require no provider key or paid model
+calls.
+
 ## Usability validation protocol (not yet conducted)
 
 Recruit five founders or marketers unfamiliar with the implementation. Do not

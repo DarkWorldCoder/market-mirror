@@ -7,7 +7,9 @@ import {
 
 test('connector status words', () => {
   assert.deepEqual(connectorStatus({ status: 'connected' }), { tone: 'ok', label: 'Connected' })
-  assert.deepEqual(connectorStatus({ status: 'auth_required' }), { tone: 'error', label: 'Sign-in failed' })
+  assert.deepEqual(connectorStatus({ status: 'auth_required' }), { tone: 'error', label: 'Not accepted' })
+  assert.deepEqual(connectorStatus({ status: 'auth_required', auth: { type: 'oauth', signed_in: false } }), { tone: 'info', label: 'Needs sign-in' })
+  assert.deepEqual(connectorStatus({ status: 'expired', auth: { type: 'oauth' } }), { tone: 'error', label: 'Sign-in expired' })
   assert.deepEqual(connectorStatus({ status: 'error' }), { tone: 'error', label: 'Error' })
   assert.deepEqual(connectorStatus({ status: 'not_tested' }), { tone: 'idle', label: 'Not checked' })
   assert.deepEqual(connectorStatus(null), { tone: 'idle', label: 'Not checked' })

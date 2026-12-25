@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import contextvars
 import hmac
 import itertools
 import math
@@ -39,6 +40,13 @@ PROTOCOL = "2025-03-26"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 STATELESS_PROTOCOLS = {"2026-07-28"}          # per-request _meta, server/discover, no initialize
 JOBS: Dict[str, Dict[str, Any]] = {}
+# Who started a job, written into its metadata (the in-app chat's Autopilot sets it: plan, step, workspace,
+# attempt), so a caller can find its own job again after a restart and never another caller's.
+JOB_OWNER: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("mm_job_owner", default=None)
+# Issues a token for that owner, called only when job() really starts a background job. The job hands the token
+# to the CLI it runs (MM_JOB_TOKEN), never the owner itself, and the backend maps it back, so no caller can tag work
+# with an owner it was not given.
+JOB_TOKEN: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("mm_job_token", default=None)
 LIVE: Dict[str, Any] = {}
 
 
@@ -87,12 +95,22 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
     out_path = os.path.join(logdir, f"{jid}.out")
     meta_path = os.path.join(logdir, f"{jid}.json")
     started = time.time()
+    meta = {"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
+            "started": started, "status": "running"}
+    owner = JOB_OWNER.get()
+    if isinstance(owner, dict):
+        meta["owner"] = {k: str(v)[:120] for k, v in owner.items()}
     with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump({"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
-                   "started": started, "status": "running"}, f)
+        json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
+    env = None
+    minter = JOB_TOKEN.get() if "owner" in meta else None
+    token = minter() if callable(minter) else minter
+    if "owner" in meta and token:    # the CLI sends it with every request (X-MM-Job-Token); the backend tags its jobs
+        env = {**os.environ, "MM_JOB_TOKEN": str(token)}
+        env.pop("MM_JOB_OWNER", None)
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     JOBS[jid] = {"id": jid, "label": label, "args": args, "proc": proc, "log": log_path, "out": out_path,
                  "started": started, "meta": meta_path}
     return {"job_id": jid, "label": label, "status": "running",
@@ -115,6 +133,57 @@ def custom_host_flag(argv: Any) -> Optional[str]:
         if opt.startswith("--") and len(opt) > 2 and any(f.startswith(opt) for f in _HOST_FLAGS):
             return opt
     return None
+
+
+JOB_RETENTION_DAYS = 30.0
+
+
+def job_retention_days() -> float:
+    """MARKET_MIRROR_JOB_RETENTION_DAYS, or 30 when unset or not a non-negative number."""
+    raw = os.environ.get("MARKET_MIRROR_JOB_RETENTION_DAYS", "").strip()
+    try:
+        days = float(raw) if raw else JOB_RETENTION_DAYS
+    except ValueError:
+        return JOB_RETENTION_DAYS
+    return days if days >= 0 and days == days else JOB_RETENTION_DAYS
+
+
+def prune_jobs(days: Optional[float] = None, now: Optional[float] = None) -> List[str]:
+    """Delete finished job files (meta, log, output) older than the retention period. Running jobs are never
+    touched. Returns the removed job ids."""
+    keep_for = job_retention_days() if days is None else days
+    cutoff = (time.time() if now is None else now) - keep_for * 86400
+    jobs_dir = _jobs_dir()
+    removed: List[str] = []
+    try:
+        names = os.listdir(jobs_dir)
+    except OSError:
+        return removed
+    for name in names:
+        if not name.endswith(".json") or not JOB_ID.fullmatch(name[:-5]):
+            continue
+        jid = name[:-5]
+        meta_path = os.path.join(jobs_dir, name)
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("status") not in ("done", "failed"):
+            continue
+        live = JOBS.get(jid)
+        if live and live.get("proc") is not None and live["proc"].poll() is None:
+            continue
+        ts = meta.get("finished", meta.get("started"))
+        if not isinstance(ts, (int, float)) or ts > cutoff:
+            continue
+        for path in (meta_path, os.path.join(jobs_dir, jid + ".log"), os.path.join(jobs_dir, jid + ".out")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        removed.append(jid)
+    return removed
 
 
 JOB_ID = re.compile(r"^[a-f0-9]{10}$")
@@ -1116,6 +1185,21 @@ TOOLS = [
          "q": {"type": "string", "description": "search: words to find"},
          "runs": {"type": "string", "description": "absolute path of the runs folder (default mirofish_runs)"}},
          "required": ["action"]}},
+    # [run-index] the run's local SQLite index and graph, read-only and free
+    {"name": "run_query", "description": (
+        "Ask one saved run's local index (offline, free, no model calls). Give exactly one of: `ask` a plain request "
+        "('who said no and why', 'objections by country', 'what did parents say about price', 'who influenced the "
+        "no-voters'); `spec` a question_spec {source: people | survey | objections | posts | comments | reactions | "
+        "feed | landing | pitch | focus_group | rounds, group_by: up to 2 fields, metric: count | share | rate | mean "
+        "| sum, field, filters, top, quotes}; `search` words to find in everything the people said; `graph` "
+        "{pattern: influencers | objection_spread | brand_replies | path | neighbourhood, ...}; or none of them for "
+        "the results summary (verdicts with 95% intervals, objections, what is missing). No raw SQL is accepted. "
+        "Report shares with their intervals; the people are simulated."),
+     "inputSchema": {"type": "object", "properties": {
+         "run": {"type": "string", "description": "run folder name or absolute path"},
+         "ask": {"type": "string"}, "spec": {"type": "object"}, "search": {"type": "string"},
+         "filters": {"type": "object", "description": "search filters, e.g. {\"segment\": {\"contains\": \"parent\"}}"},
+         "graph": {"type": "object"}}, "required": ["run"]}},
     {"name": "norms", "description": (
         "Category norms (offline, no model calls). action=show places a run's simulated scores (expected CTR per "
         "platform, would-buy share, purchase intent mean, landing conversion after a click) as percentiles among other "
@@ -2165,6 +2249,30 @@ def call(name: str, a: Dict[str, Any], ctx: Optional["Ctx"] = None) -> Any:
             if a.get(k):
                 args += ["--" + k, str(a[k])[:120]]
         return _cli_result(sh(args, timeout=300))
+    if name == "run_query":                       # [run-index]
+        try:
+            run_dir = _contained_run(a.get("run"))
+        except ValueError as e:
+            return {"error": str(e)}
+        given = [k for k in ("ask", "spec", "search", "graph") if a.get(k)]
+        if len(given) > 1:
+            return {"error": "give one of ask, spec, search or graph (or none for the results summary)"}
+        args = ["cli", "query", "--run-dir", run_dir]
+        if a.get("ask"):
+            args += ["--ask", str(a["ask"])[:400]]
+        elif a.get("spec"):
+            if not isinstance(a["spec"], dict):
+                return {"error": "spec must be an object"}
+            args += ["--spec", json.dumps(a["spec"])[:4000]]
+        elif a.get("search"):
+            args += ["--search", str(a["search"])[:400]]
+            if isinstance(a.get("filters"), dict):
+                args += ["--filters", json.dumps(a["filters"])[:2000]]
+        elif a.get("graph"):
+            if not isinstance(a["graph"], dict):
+                return {"error": "graph must be an object"}
+            args += ["--graph", json.dumps(a["graph"])[:2000]]
+        return _cli_result(sh(args, timeout=300))
     if name == "library":
         action = a.get("action")
         if action not in ("index", "search", "stats"):
@@ -2791,6 +2899,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=5061)
     parser.add_argument("--token-file", help="file containing a bearer token (required for --http)")
     opts = parser.parse_args()
+    try:
+        prune_jobs()
+    except Exception:
+        pass   # cleanup must never stop the server from starting
     if opts.http:
         if not opts.token_file:
             parser.error("--http requires --token-file")

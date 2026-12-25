@@ -116,6 +116,8 @@ def list_runs():
     scope = auth.current_scope()
     if scope is not None and scope.is_local:
         _index_local(d.name for d in dirs)
+    from ..services.run_index import store as run_index_store      # [run-index] drop indexes of deleted runs
+    run_index_store.maybe_prune(root)                              # at most every five minutes, never raises
     return ok({"root": "" if scope is not None and not scope.is_local else str(root), "runs": [_card(d) for d in dirs]})
 
 

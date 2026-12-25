@@ -1,6 +1,6 @@
 // Prefer enriched feed-story rows, adding raw exports only when a platform's story is missing or truncated.
 export function socialPosts(story, rawByPlatform = {}, personas = []) {
-  const names = new Map(personas.map(person => [String(person.agent_id), person.name]))
+  const people = new Map((Array.isArray(personas) ? personas : []).map(person => [String(person.agent_id), person]))
   const rows = [], seen = new Set()
   function add(post, platform) {
     if (!post || typeof post !== 'object') return
@@ -10,7 +10,7 @@ export function socialPosts(story, rawByPlatform = {}, personas = []) {
     if (seen.has(key)) return
     seen.add(key)
     const author = post.author
-    const who = (author && typeof author === 'object' ? author.name : author) || post.name || post.agent_name || names.get(String(post.user_id ?? post.agent_id)) || `Agent ${post.user_id ?? post.agent_id ?? 'unknown'}`
+    const who = (author && typeof author === 'object' ? author.name : author) || post.name || post.agent_name || people.get(String(post.user_id ?? post.agent_id))?.name || `Agent ${post.user_id ?? post.agent_id ?? 'unknown'}`
     rows.push({
       key, id, who, platform: post.platform || platform || 'Unspecified platform',
       text: content || (post.original_post_id != null ? '' : 'No post text recorded.'),
@@ -20,8 +20,8 @@ export function socialPosts(story, rawByPlatform = {}, personas = []) {
       round: post.round ?? null,
       likes: post.likes ?? post.num_likes,
       dislikes: post.dislikes ?? post.num_dislikes,
-      country: post.author?.country,
-      segment: post.author?.segment,
+      country: post.author?.country ?? people.get(String(post.user_id ?? post.agent_id))?.country,
+      segment: post.author?.segment ?? people.get(String(post.user_id ?? post.agent_id))?.segment,
       replySentiment: post.reply_sentiment,
       // for platform-style cards
       kind: post.kind || (post.original_post_id != null ? (quote ? 'quote' : 'repost') : 'post'),

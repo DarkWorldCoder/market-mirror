@@ -558,6 +558,10 @@ def _account_request() -> bool:
         return False
 
 
+# The MCP sign-in callback: exactly the callback path plus a 16-hex issuer key (see services/workspace_oauth.py).
+_OAUTH_CALLBACK = re.compile(r"/api/workspace/connectors/oauth/callback/[0-9a-f]{16}")
+
+
 def install_production_middleware(app: Flask) -> None:
     """Attach production auth, rate-limiting, request IDs, security headers, error handlers, and probes."""
     if proxy_trusted():
@@ -580,6 +584,10 @@ def install_production_middleware(app: Flask) -> None:
 
         # /api/setup/* has its own stricter guard (this computer only + the setup token from ./mm setup)
         protected = (request.path.startswith("/api/") and not request.path.startswith("/api/setup/")) or request.path == "/metrics"
+        # The MCP sign-in callback is a browser redirect from the provider and cannot carry the API token. Its route
+        # accepts only this computer, a live single-use state and the HttpOnly cookie set when sign-in started.
+        if request.method == "GET" and _OAUTH_CALLBACK.fullmatch(request.path):
+            protected = False
         ip = _client_ip()
 
         # 1. Optional per-client rate limiting (counts every /api request, authenticated or not)

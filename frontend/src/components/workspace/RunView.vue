@@ -98,10 +98,11 @@
           <p class="sr-only" role="status" aria-live="polite">{{ lastAnnouncement }}</p>
 
           <div class="ws-dock">
-            <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
+            <div v-if="showSuggest" :id="`${tabId}-suggest`" class="ws-suggest" role="listbox" aria-label="Suggested questions">
               <button
                 v-for="(s, i) in suggestions"
                 :key="s"
+                :id="`${tabId}-suggest-${i}`"
                 role="option"
                 :aria-selected="i === active"
                 @mousedown.prevent="ask(s)"
@@ -114,6 +115,11 @@
               <textarea
                 id="ws-ask"
                 v-model="draft"
+                role="combobox"
+                aria-haspopup="listbox"
+                :aria-expanded="showSuggest ? 'true' : 'false'"
+                :aria-controls="showSuggest ? `${tabId}-suggest` : undefined"
+                :aria-activedescendant="showSuggest ? `${tabId}-suggest-${Math.min(active, suggestions.length - 1)}` : undefined"
                 rows="2"
                 :placeholder="placeholder"
                 @focus="focused = true"
@@ -160,7 +166,7 @@
               <button type="button" :aria-pressed="audienceMode === 'globe'" @click="audienceMode = 'globe'"><Globe2 :size="14" aria-hidden="true" />3D audience</button>
             </div>
             <template v-if="audienceMode === 'map'">
-              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.poll" :height="520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
+              <WorldFlowMap big :index="index" :story="story" :harvest="mapHarvest" :responses="survey?.responses || []" :theme="theme" :live="status.poll" :height="isPhone ? 260 : 520" :selected="mapPerson" @select="(id) => mapPerson = id" @profile="showMapProfile" />
               <AudiencePersonCard v-if="mapPersonRow" id="map-person-profile" tabindex="-1" :person="mapPersonRow" :answer="(survey?.responses || []).find((r) => String(r.agent_id) === mapPerson)?.answer || null" :names="personNames" />
             </template>
             <PersonaScene v-else :people="people" :activity="agentRows" :timeline="activityTimeline" :responses="survey?.responses || []" :theme="theme" :status="status.live ? status.status : ''" :checked-at="lastChecked" />
@@ -336,12 +342,18 @@ function onModeKey(e) {
   modeAnnounce.value = ''
   nextTick(() => { modeAnnounce.value = `Chat mode: ${modes[index].label}` })
 }
+// a shorter map on phones, as in the chat card, so the page below stays in reach
+const phoneQuery = typeof matchMedia === 'function' ? matchMedia('(max-width: 600px)') : null
+const isPhone = ref(!!phoneQuery?.matches)
+const onPhoneChange = (e) => { isPhone.value = e.matches }
 onMounted(() => {
   refreshTimer = setInterval(refreshVisibleRun, 8000)
   document.addEventListener('visibilitychange', onVisible)
   document.addEventListener('keydown', onModeKey)
+  phoneQuery?.addEventListener?.('change', onPhoneChange)
 })
 onBeforeUnmount(() => {
+  phoneQuery?.removeEventListener?.('change', onPhoneChange)
   document.removeEventListener('keydown', onModeKey)
   alive = false
   loadTicket++

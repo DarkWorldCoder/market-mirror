@@ -38,14 +38,16 @@ const votes = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, n]
 
 function fromSummary(d) {
   const mk = d.marketing || {}, o = mk.overall || {}, dec = d.decision || {}
-  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(s.expected_convert_yes) ?? num(s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
+  // one metric per chart: the stated chance only when every segment has it, otherwise the yes share for all
+  const stated = (mk.by_segment || []).length > 0 && (mk.by_segment || []).every((s) => num(s.expected_convert_yes) !== null)
+  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(stated ? s.expected_convert_yes : s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
   return {
     intro: 'The overall verdict for this experiment and how each audience responded.',
     cards: compact([card('Decision', plain(dec.decision)), card('Simulated people', mk.people), num(mk.people) === null ? card('Agents in the social run', num(d.agents), 'people and accounts, not only buyers') : null,card('Would buy', pct(o.convert_yes)), card('Maybe', pct(o.convert_maybe)), card('Would not', pct(o.convert_no))]),
     sections: compact([
       dec.summary && { type: 'summary', title: 'In one line', text: dec.summary },
-      // the bars use the chance people stated when it is saved, which is not the same number as the yes share above
-      segments.length && { type: 'bars', title: (mk.by_segment || []).some((s) => num(s.expected_convert_yes) !== null) ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: segments.sort((a, b) => b.value - a.value) },
+      // the bars use the chance people stated when every audience has it, which is not the same number as the yes share above
+      segments.length && { type: 'bars', title: stated ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: segments.sort((a, b) => b.value - a.value) },
       (mk.objections || []).length && { type: 'bars', title: 'Why people said no', unit: '%', rows: mk.objections.map((x) => ({ label: x.label, value: num(x.share) ?? 0 })) },
       (mk.objections || []).some((x) => x.examples?.length) && { type: 'quotes', title: 'In their words', items: mk.objections.flatMap((x) => (x.examples || []).slice(0, 1)).slice(0, 4).map((e) => ({ text: e.text, who: [e.name, e.segment].filter(Boolean).join(' · ') })) }
     ])
@@ -150,12 +152,20 @@ function fromFeedTest(d) {
     ])
   }
 }
-function fromAgentStats(d) {
-  const rows = (Array.isArray(d) ? d : d.agents || []).filter((a) => num(a.total_actions) !== null)
+// index: the run's persona_index (config.json). Brand, community and other accounts are tagged, and only persona rows
+// count as people. A row whose agent_id the index does not list is not a persona, so it counts as an account (untagged).
+// Without an index the rows cannot be told apart, so they are counted together.
+function fromAgentStats(d, index) {
+  const all = (Array.isArray(d) ? d : d.agents || []).filter((a) => num(a.total_actions) !== null)
+  const kind = Array.isArray(index) ? new Map(index.map((p) => [String(p.agent_id), p.kind || 'persona'])) : null
+  const tag = (a) => { const k = kind?.get(String(a.agent_id)); return k && k !== 'persona' ? (k === 'community' ? 'Community account' : 'Brand account') : '' }
+  const people = kind ? all.filter((a) => kind.get(String(a.agent_id)) === 'persona') : all
+  const accounts = kind ? all.filter((a) => kind.get(String(a.agent_id)) !== 'persona') : []
+  const top = [...all].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15)
   return {
-    intro: 'How active each simulated person and account (brand, communities) was on the simulated social sites.',
-    cards: compact([card('People and accounts', rows.length), card('Actions in total', rows.reduce((t, a) => t + a.total_actions, 0))]),
-    sections: compact([rows.length && { type: 'bars', title: 'Most active people and accounts', unit: '', rows: [...rows].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15).map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
+    intro: kind ? 'How active each simulated person was on the simulated social sites. Brand and community accounts are tagged and are not buyers.' : 'How active each simulated person and account (brand, communities) was on the simulated social sites.',
+    cards: compact([card(kind ? 'Simulated people' : 'People and accounts', kind ? people.length : all.length), kind && accounts.length ? card('Accounts (not buyers)', accounts.length) : null, card('Actions in total', all.reduce((t, a) => t + a.total_actions, 0))]),
+    sections: compact([all.length && { type: 'bars', title: 'Most active people and accounts', unit: '', rows: top.map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([tag(a), a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
   }
 }
 function fromConfig(d) {
@@ -175,11 +185,11 @@ function fromConfig(d) {
 const PRESENTERS = { 'summary.json': fromSummary, 'survey.json': fromSurvey, 'analyst_panel.json': fromAnalysts, 'action_plan.json': fromActionPlan, 'market_report.json': fromMarketReport, 'pitch.json': fromPitch, 'ideas.json': fromIdeas, 'feed_test.json': fromFeedTest, 'agent_stats.json': fromAgentStats, 'config.json': fromConfig }
 
 /** A readable version of a saved report, or null when the file has no dedicated layout (the generic view is used). */
-export function presentReport(file, data) {
+export function presentReport(file, data, index = null) {
   const fn = PRESENTERS[file]
   if (!fn || !data || typeof data !== 'object') return null
   try {
-    const out = fn(data)
+    const out = fn(data, index)
     out.sections = (out.sections || []).filter((s) => s && (s.type !== 'list' || s.items?.length) && (s.type !== 'quotes' || s.items?.length) && (s.type !== 'cards' || s.items?.length))
     return out.cards.length || out.sections.length ? out : null
   } catch {

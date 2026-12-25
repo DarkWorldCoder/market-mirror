@@ -14,6 +14,8 @@
 #   mm.sh gateway login|start|stop|status [claude|codex|gemini|antigravity|chatgpt|siwc|multi] [--port N] [--model M]
 #                               local login gateway (default port 5055, writes .env); --port N runs another one
 #                               side by side and writes .env.<backend> for a backend started with --env-file
+#   mm.sh app [--port N] [--build]  open the local app (docs/LOCAL-APP.md)
+#   mm.sh workflow ACTION       list, create, status, estimate, approve or results a guided workflow
 #   mm.sh home                  print the engine folder
 #   mm.sh mcp                   run the MCP server (stdio) exposing all of this as agent tools
 #
@@ -229,6 +231,6 @@ case "$cmd" in
       *) die "$gw_usage" ;;
     esac ;;
   mcp) exec python3 "$(dirname "$0")/mcp_server.py" "$@" ;;
-  help|-h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' ;;
+  help|-h|--help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
   *) die "unknown command '$cmd' (try: mm.sh help)" ;;
 esac

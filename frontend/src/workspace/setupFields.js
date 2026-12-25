@@ -45,6 +45,14 @@ export function isWebUrl(value) {
 const blank = value => !String(value ?? '').trim()
 const tooLong = (value, max) => String(value ?? '').length > max
 
+// "used / limit" under a long field.
+export const charCount = (value, limit) => `${String(value ?? '').length} / ${limit}`
+// The input event of a paste fires after its paste handler has set the notice, so only typing and deleting end it.
+export const endsPasteNotice = inputType => inputType !== 'insertFromPaste'
+// True when pasting over the selection [start, end) would pass the limit, so the browser cuts the paste.
+export const pasteCut = (current, start, end, pasted, limit) =>
+  String(current ?? '').slice(0, start).length + String(pasted ?? '').length + String(current ?? '').slice(end).length > limit
+
 export function briefErrors(inputs = {}) {
   const errors = {}
   if (blank(inputs.name)) errors.name = 'Add the product or business name.'

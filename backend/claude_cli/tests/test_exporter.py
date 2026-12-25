@@ -198,6 +198,21 @@ class ExportTests(unittest.TestCase):
         for x, y in pos:
             self.assertTrue(0 <= x <= 1000 and 0 <= y <= 680)
 
+    def test_run_tiles_split_people_from_accounts(self):
+        bundle = exporter.load_run_dir(FIXTURE)
+        bundle["config"]["persona_index"] = [
+            {"agent_id": 0, "kind": "persona", "name": "A"},
+            {"agent_id": 1, "kind": "persona", "name": "B"},
+            {"agent_id": 2, "kind": "community", "name": "Forum"},
+            {"agent_id": 3, "kind": "brand", "name": "Brand"},
+            {"agent_id": 4, "kind": "graph", "name": "Entity"},
+        ]
+        html_out, _, summary = exporter.render_dashboard(bundle)
+        self.assertRegex(html_out, r'<div class="v">2</div><div class="k">Simulated people</div>')
+        self.assertRegex(html_out, r'<div class="v">3</div><div class="k">Accounts</div>')
+        self.assertEqual(summary["people"], 2)
+        self.assertEqual(summary["accounts"], 3)
+
     def test_workspace_views_card_grid_and_provider_badges(self):
         h = self.html
         self.assertIn('class="ws-bar"', h)

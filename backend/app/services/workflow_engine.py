@@ -107,6 +107,13 @@ def test_one(client, model, inputs, person, variant):
         row = sessions[0]
         return {"score": float(row.get("action") == "click"), "raw": raw,
                 "objection": row.get("what_would_make_you_click", ""), "reaction": row.get("reason", "")}
+    if kind == "naming":
+        prompt = idea_tests.naming_prompt(person, text, inputs["name"])
+        asked = gtm_suite.ask_people(client, model, [{"person": person, "prompt": prompt}], parallel=1, max_tokens=400)
+        if not asked or not asked[0].get("ok"):
+            raise RuntimeError("Model did not return a usable reaction. Retry the failed exposure.")
+        return {**idea_tests.read_naming(asked[0]["data"], inputs["product"]),
+                "raw": {"answer": asked[0]["data"], "provider": asked[0].get("provider"), "model": asked[0].get("model")}}
     if kind in ("concept", "statement", "job", "appeal"):
         prompt = {"concept": lambda: idea_tests.concept_prompt(person, text, inputs["name"]),
                   "statement": lambda: idea_tests.statement_prompt(person, text, inputs["name"], inputs["audience"]),

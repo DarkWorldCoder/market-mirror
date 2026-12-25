@@ -188,6 +188,133 @@ The tools the chat agent may call, with their cost class (free, outside, spend),
 
 Returns: {tools: [{name, label, cost, phases, simulated, source}], max_steps}
 
+### `GET /api/workspace/autopilot/plans`
+
+Autopilot plans of this workspace, newest first (`?session_id=` for one chat). Reads need a member; plans of other workspaces are never listed.
+
+Query parameters:
+
+- `session_id`: the chat's session id
+
+Returns: {plans: [plan]}
+
+### `POST /api/workspace/autopilot/plans`
+
+Draft an Autopilot plan from one goal: one planning model call (before any approval, no tool runs) proposes ordered tool calls across the phases; the app checks each one (known, non-interactive, not refused), sets its cost class (free, outside, spend) and estimates calls and dollars with the approval cards' own estimate. Missing inputs come back as one form (status needs_input); nothing runs until the plan is approved.
+
+Request body:
+
+```json
+{
+  "session_id": "chat id",
+  "goal": "Test these two ads with 200 buyers in India and the Philippines and tell me which to run",
+  "model": "server catalog ID",
+  "run": "saved run"
+}
+```
+
+Returns: plan {id, status: needs_input|awaiting_approval, revision, steps [{id, phase, tool, label, cost, estimate {calls, usd, people}, status}], inputs [form fields], estimate {usd, calls, complete}, default_cap, notes}
+
+### `GET /api/workspace/autopilot/plans/{plan_id}`
+
+One plan with its live timeline: each step's status (waiting, running, done, failed, skipped) and note, spent vs cap, the pause question and the final summary. With `?since=<revision>` an unchanged plan answers {changed: false}.
+
+Query parameters:
+
+- `since`: the revision the browser already has
+
+Returns: plan {status: running|paused|stopped|done|..., steps, spent_usd, cap_usd, pause {kind: user|cap|out_of_plan|grew|failed|restart|team_cap, message, options}, events, summary {verdict, did, spent_usd, could_not, next_step, run, text, simulated}}
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/inputs`
+
+Fill the plan's missing inputs (one form); the estimate is recomputed and the plan waits for approval.
+
+Request body:
+
+```json
+{
+  "values": {
+    "input.ad_a": "Headline A",
+    "s1:config.auto_personas": 200
+  }
+}
+```
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/approve`
+
+Approve the whole plan once (`revision` is required: the approval covers the plan as the user saw it): the spending cap (default the estimate plus 25%) and whether outside sites may be contacted are stored server-side with a fingerprint of every listed step. A step outside the approved plan, or spend that would cross the cap, pauses and asks again; spend steps run under the spend cap armed at what is left.
+
+Request body:
+
+```json
+{
+  "revision": 3,
+  "cap_usd": 1.6,
+  "allow_outside": false
+}
+```
+
+Returns: plan (status running)
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/pause`
+
+Pause: nothing new starts (a step already running finishes first).
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/resume`
+
+Answer a pause: resume, retry a failed step, skip it, approve a step outside the plan, a step that grew once earlier results were filled in, or one a restart interrupted (a held queue job is cancelled and replaced), or raise the cap.
+
+Request body:
+
+```json
+{
+  "decision": "raise_cap",
+  "cap_usd": 3
+}
+```
+
+Returns: plan
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/stop`
+
+Stop for good: cancels the queue job and the running tool job, stops new model calls under the step's cap, skips the remaining steps and writes the summary.
+
+Returns: plan (status stopped)
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/lift-cap`
+
+Editor: lift the spending cap a stopped plan still holds because a stopped job does not end (the app asks to confirm first). What was spent under it is booked from the ledger, then the cap is disarmed.
+
+Returns: plan (caps_held 0)
+
+### `POST /api/workspace/autopilot/plans/{plan_id}/change`
+
+Replace the steps that have not run yet (`revision` is required). A higher total estimate needs a new approval; new spend or outside steps ask when they are reached.
+
+Request body:
+
+```json
+{
+  "revision": 5,
+  "steps": [
+    {
+      "id": "s3",
+      "tool": "results",
+      "phase": "review",
+      "args": {
+        "run": "my_run"
+      }
+    }
+  ]
+}
+```
+
+Returns: plan
+
 ### `POST /api/workspace/chat/stream`
 
 Stream actual public model/tool/reviewer progress then result or error; same validated chat inputs; no private reasoning or implicit execution.
@@ -351,13 +478,13 @@ Returns: {models:[{id,provider,base_url,source}],sources,checked_at,truncated}
 
 ### `GET /api/workspace/connectors`
 
-Safe saved remote MCP configuration and actual discovery status; tokens omitted.
+Safe saved remote MCP configuration and actual discovery status; tokens, header values and OAuth tokens omitted.
 
-Returns: connector array
+Returns: connector array with auth {type, signed_in, account, provider} and header_names
 
 ### `POST /api/workspace/connectors`
 
-Save a public HTTPS Streamable HTTP MCP server with write-only bearer credential; no connection or tool call.
+Save a public HTTPS Streamable HTTP MCP server with write-only credentials (bearer token, custom headers, or auth_type oauth with an optional pasted client ID and secret); no connection or tool call.
 
 Request body:
 
@@ -365,7 +492,14 @@ Request body:
 {
   "name": "Meta Ads",
   "url": "https://mcp.facebook.com/ads",
-  "token": "write-only",
+  "auth_type": "oauth",
+  "oauth_client_id": "your-app-id",
+  "headers": [
+    {
+      "name": "X-Api-Key",
+      "value": "write-only"
+    }
+  ],
   "enabled": false,
   "allowed_tools": [],
   "protocol_version": "2025-11-25"
@@ -393,9 +527,47 @@ Returns: safe connector
 
 ### `DELETE /api/workspace/connectors/{connector_id}`
 
-Remove connector configuration and its stored credential.
+Remove connector configuration and its stored credentials; OAuth tokens are revoked first where the server has a revocation endpoint.
 
-Returns: {id,deleted:true}
+Returns: {id,deleted:true,revoked}
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/start`
+
+Begin OAuth sign-in (MCP authorization spec): discovery from the 401, dynamic registration or the pasted client ID, PKCE S256, state and the resource parameter; sets a short-lived HttpOnly cookie for the callback.
+
+Returns: {authorization_url, provider, issuer_host, redirect_uri}, or {trust_required:{issuer, issuer_host, issuer_display (host and path), provider, reason, message, previous_display?, same_host?}} when a pasted client ID first needs the sign-in service trusted
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/trust`
+
+Pin a pasted client ID to the sign-in service the person confirmed after seeing its host; the only way to change the pin; preset servers accept only their documented issuer.
+
+Request body:
+
+```json
+{
+  "issuer": "https://auth.example.com"
+}
+```
+
+Returns: safe connector
+
+### `GET /api/workspace/connectors/oauth/callback/{issuer_key}`
+
+Loopback redirect target for the sign-in popup, one path per sign-in service (issuer_key: 16 hex characters of the issuer's SHA-256): checks the single-use state, the browser cookie, the issuer path and iss, exchanges the code, stores the tokens, lists tools and closes the popup; this computer only.
+
+Query parameters:
+
+- `code`: Authorization code from the provider
+- `state`: The state sent with the authorization request
+- `iss`: The issuer (RFC 9207); required when the server's metadata says it sends it
+
+Returns: HTML page that reports the result to the app and closes
+
+### `POST /api/workspace/connectors/{connector_id}/oauth/sign-out`
+
+Revoke (where possible) and delete a connector's OAuth tokens; the connector stays.
+
+Returns: safe connector with revoked
 
 ### `POST /api/workspace/connectors/{connector_id}/discover`
 
@@ -405,7 +577,7 @@ Returns: safe connector with status, tools, checked_at, error
 
 ### `POST /api/workspace/connectors/test`
 
-Check an MCP server before saving it: initialize and list tools, save nothing; ?connector=<id> reuses that connector's saved token only for its saved address.
+Check an MCP server before saving it: initialize and list tools, save nothing; on a 401 the reply says whether it wants OAuth sign-in or a token; ?connector=<id> reuses that connector's saved token, headers or sign-in only for its saved address.
 
 Query parameters:
 
@@ -417,11 +589,17 @@ Request body:
 {
   "url": "https://mcp.example.com/mcp",
   "token": "write-only",
+  "headers": [
+    {
+      "name": "X-Api-Key",
+      "value": "write-only"
+    }
+  ],
   "protocol_version": "2025-11-25"
 }
 ```
 
-Returns: {status,error,tools,tools_truncated,checked_at}
+Returns: {status,error,tools,tools_truncated,checked_at,auth:{type,provider?,registration?,redirect_uri?,usable?}}
 
 ### `GET /api/workspace/mcp-setup`
 
@@ -755,6 +933,100 @@ Returns: {simulation_id, live, run, stages: [{id, label, done}], rounds: [{round
 A result file directly inside the run folder (.json parsed; .md, .csv, .html as files; ?download=1).
 
 Returns: file contents
+
+### `GET /api/workspace/runs/{run}/results`
+
+Results that always exist, from the run's local index (viewer, runs in the workspace's run index only; no model calls): verdicts with 95% intervals and the segment shrink, survey objections with pitch and landing counts apart, reasons, minds changed, sentiment over rounds, feed and landing funnel, one line per saved report, a decision only when 30+ answers support one, else what is missing; 503 while the index builds, 422 when its files cannot be indexed.
+
+Returns: {run, title, status, headline, decision, decision_derived, verdicts, shrink, objections, positives, negatives, minds_changed, social, feed, reports, missing, related_runs?, charts, note}
+
+### `POST /api/workspace/runs/{run}/query`
+
+A structured question_spec over the run index (viewer; no SQL accepted, every field whitelisted and every value bound).
+
+Request body:
+
+```json
+{
+  "spec": {
+    "source": "survey",
+    "group_by": [
+      "country",
+      "verdict"
+    ],
+    "metric": "share",
+    "filters": {
+      "segment": {
+        "contains": "parent"
+      }
+    },
+    "top": 10,
+    "quotes": 2
+  }
+}
+```
+
+Returns: {source, group_by, metric, total, rows: [{group, n, value, low, high}], quotes?, chart, note?}
+
+### `POST /api/workspace/runs/{run}/search`
+
+Full-text search (FTS5) over everything the run's people said (viewer); semantic re-rank only with the local embedding model already on disk.
+
+Request body:
+
+```json
+{
+  "text": "price",
+  "filters": {
+    "segment": {
+      "contains": "parent"
+    }
+  },
+  "semantic": false,
+  "limit": 20
+}
+```
+
+Returns: {query, matched, topics, method, hits: [{text, source, name, segment, country, verdict, objection}], by_source, by_segment, chart}
+
+### `POST /api/workspace/runs/{run}/graph`
+
+The run's property graph (viewer): influencers of a verdict, communities that spread an objection, replies under the brand's posts, a path, or a neighbourhood.
+
+Request body:
+
+```json
+{
+  "pattern": "influencers",
+  "verdict": "no",
+  "start": "segment:Parents",
+  "relation": "any",
+  "depth": 2,
+  "limit": 40
+}
+```
+
+Returns: pattern-specific rows, chart and note; capped: true when a walk stopped early
+
+### `POST /api/workspace/runs/{run}/answer`
+
+A plain request ('who said no and why', 'objections by country') answered from the run index with no model call (viewer), or matched: false.
+
+Request body:
+
+```json
+{
+  "text": "who said no and why"
+}
+```
+
+Returns: {matched, intent?, result?, message?}
+
+### `GET /api/workspace/runs-compare`
+
+Two runs side by side from their indexes (viewer; both runs must be in the workspace): verdicts with intervals, whether the gap is outside the noise, objections, best ad.
+
+Returns: {a, b, gap, chart, objection_chart, note}
 
 ## Accounts, workspaces and team data (setup token locally; session cookie, CSRF token and X-MM-Workspace in team mode)
 
@@ -1151,7 +1423,7 @@ Returns: feed_test.json
 
 Models and engine commit a run records in run_manifest.json (no keys or endpoints).
 
-Returns: {models: [{provider, model}], engine: {commit, local_changes}, at}
+Returns: {models: [{provider, model}], engine: {commit, local_changes}, effort, at}
 
 ### `POST /api/simulation/questionnaire`
 

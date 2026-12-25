@@ -32,6 +32,13 @@ def main(argv=None) -> int:
     sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
     from app import create_app, jobs
+    from app.config import Config
+    errors = Config.setting_errors()
+    if errors:
+        print("Configuration error:", file=sys.stderr)
+        for err in errors:
+            print(f"  - {err}", file=sys.stderr)
+        return 1
     app = create_app()
     from app.jobs.replay import set_app
     set_app(app)

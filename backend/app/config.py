@@ -33,6 +33,32 @@ if os.environ.get('MIROFISH_UPLOAD_DIR'):
 _POOL_CACHE: dict = {}
 _POOL_LOCK = threading.Lock()
 
+# A numeric setting that does not parse is reported by Config.validate() with its name and value,
+# and the default is used meanwhile, so importing this module never fails on a typo.
+_SETTING_ERRORS: list[str] = []
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        _SETTING_ERRORS.append(f"{name} must be a whole number (got {raw!r}); using the default {default}")
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return float(raw.strip())
+    except ValueError:
+        _SETTING_ERRORS.append(f"{name} must be a number (got {raw!r}); using the default {default}")
+        return default
+
 
 class Config:
     """Flask配置类"""
@@ -98,24 +124,24 @@ class Config:
         'FASTEMBED_CACHE_PATH'
     ) or os.path.abspath(os.path.join(os.path.dirname(__file__), '../uploads/models'))   # shared: read-only model files
     # Same-type entities whose names embed at least this similar are merged.
-    MEMORY_ENTITY_SIMILARITY = float(os.environ.get('MEMORY_ENTITY_SIMILARITY', '0.9'))
+    MEMORY_ENTITY_SIMILARITY = _env_float('MEMORY_ENTITY_SIMILARITY', 0.9)
     # Minimum query/document cosine for a semantic (embedding) search hit.
-    MEMORY_MIN_SIMILARITY = float(os.environ.get('MEMORY_MIN_SIMILARITY', '0.3'))
+    MEMORY_MIN_SIMILARITY = _env_float('MEMORY_MIN_SIMILARITY', 0.3)
     # Characters of one episode sent to the extraction LLM (longer text is truncated).
-    LOCAL_GRAPH_MAX_EPISODE_CHARS = int(os.environ.get('LOCAL_GRAPH_MAX_EPISODE_CHARS', '6000'))
+    LOCAL_GRAPH_MAX_EPISODE_CHARS = _env_int('LOCAL_GRAPH_MAX_EPISODE_CHARS', 6000)
     # Cognee sidecar (MEMORY_BACKEND=cognee)
     COGNEE_SIDECAR_URL = (os.environ.get('COGNEE_SIDECAR_URL') or 'http://127.0.0.1:8765').rstrip('/')
-    COGNEE_SIDECAR_TIMEOUT = float(os.environ.get('COGNEE_SIDECAR_TIMEOUT', '900'))
+    COGNEE_SIDECAR_TIMEOUT = _env_float('COGNEE_SIDECAR_TIMEOUT', 900)
     # Bookkeeping DB (graphs, episodes, batches, mirrored nodes/edges) for cognee.
     COGNEE_GRAPH_DB = os.environ.get('COGNEE_GRAPH_DB') or os.path.join(UPLOAD_ROOT, 'cognee_graph.db')
     # Episodes sent to one cognee add+cognify run.
-    COGNEE_INGEST_BATCH = int(os.environ.get('COGNEE_INGEST_BATCH', '20'))
+    COGNEE_INGEST_BATCH = _env_int('COGNEE_INGEST_BATCH', 20)
     LOCAL_GRAPH_DB = os.environ.get('LOCAL_GRAPH_DB') or os.path.join(UPLOAD_ROOT, 'local_graph.db')
     # Run LLM entity extraction on simulation activity episodes (costly; off by default).
     MEMORY_EXTRACT_ACTIVITY = os.environ.get('MEMORY_EXTRACT_ACTIVITY', 'false').strip().lower() in {
         '1', 'true', 'yes', 'on'
     }
-    LOCAL_GRAPH_EXTRACT_WORKERS = int(os.environ.get('LOCAL_GRAPH_EXTRACT_WORKERS', '4'))
+    LOCAL_GRAPH_EXTRACT_WORKERS = _env_int('LOCAL_GRAPH_EXTRACT_WORKERS', 4)
 
     # Zep配置 (only used when MEMORY_BACKEND=zep)
     ZEP_API_KEY = os.environ.get('ZEP_API_KEY')
@@ -130,7 +156,7 @@ class Config:
     DEFAULT_CHUNK_OVERLAP = 50  # 默认重叠大小
     
     # OASIS模拟配置
-    OASIS_DEFAULT_MAX_ROUNDS = int(os.environ.get('OASIS_DEFAULT_MAX_ROUNDS', '10'))
+    OASIS_DEFAULT_MAX_ROUNDS = _env_int('OASIS_DEFAULT_MAX_ROUNDS', 10)
     OASIS_SIMULATION_DATA_DIR = os.path.join(UPLOAD_ROOT, 'simulations')
     
     # OASIS平台可用动作配置
@@ -144,9 +170,9 @@ class Config:
     ]
     
     # Report Agent配置
-    REPORT_AGENT_MAX_TOOL_CALLS = int(os.environ.get('REPORT_AGENT_MAX_TOOL_CALLS', '5'))
-    REPORT_AGENT_MAX_REFLECTION_ROUNDS = int(os.environ.get('REPORT_AGENT_MAX_REFLECTION_ROUNDS', '2'))
-    REPORT_AGENT_TEMPERATURE = float(os.environ.get('REPORT_AGENT_TEMPERATURE', '0.5'))
+    REPORT_AGENT_MAX_TOOL_CALLS = _env_int('REPORT_AGENT_MAX_TOOL_CALLS', 5)
+    REPORT_AGENT_MAX_REFLECTION_ROUNDS = _env_int('REPORT_AGENT_MAX_REFLECTION_ROUNDS', 2)
+    REPORT_AGENT_TEMPERATURE = _env_float('REPORT_AGENT_TEMPERATURE', 0.5)
     
     @classmethod
     def is_local_memory(cls) -> bool:
@@ -209,6 +235,11 @@ class Config:
         cls.LLM_BASE_URL = env.get('LLM_BASE_URL') or env.get(f'{upper}_BASE_URL') or spec['base_url']
         cls.LLM_MODEL_NAME = env.get('LLM_MODEL_NAME') or env.get(f'{upper}_MODEL_NAME') or spec['model']
 
+    @staticmethod
+    def setting_errors() -> list[str]:
+        """Numeric settings that did not parse, each naming the variable and the bad value."""
+        return list(_SETTING_ERRORS)
+
     @classmethod
     def validate(cls) -> list[str]:
         """验证必要配置"""
@@ -228,6 +259,7 @@ class Config:
             errors.append("ZEP_API_KEY 未配置 (required when MEMORY_BACKEND=zep)")
         if cls.MEMORY_BACKEND == 'zep' and os.environ.get("ZEP_API_URL"):
             errors.append("ZEP_API_URL 不受支持；MiroFish 仅连接 Zep Cloud")
+        errors.extend(cls.setting_errors())
         if cls.DEBUG:
             import warnings
             warnings.warn("Flask DEBUG mode is enabled. Do not use in production.", RuntimeWarning)

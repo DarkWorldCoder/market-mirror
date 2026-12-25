@@ -19,6 +19,9 @@ Fundraising appeal: each person reads one appeal and gives a chance of donating 
 moved them and what made them doubt it. Hypothetical giving overstates real giving, so compare the two appeals with
 each other, never with a real response rate.
 
+A product name: each person sees only the name and guesses what the product does, whether it is easy to say and
+spell, and what it reminds them of. The share who guess the category right is a direction, not a brand-recall measure.
+
 All four return one score per person in [0, 1] plus the person's own words; an answer without a valid score
 raises, so a failed answer is never counted as a zero. A quoted phrase is kept only when it is in the text shown.
 """
@@ -26,6 +29,7 @@ raises, so a failed answer is never counted as a zero. A quoted phrase is kept o
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Dict
 
 from .gtm_suite import person_card
@@ -124,3 +128,31 @@ def read_appeal(answer: Dict[str, Any]) -> Dict[str, Any]:
     score = _prob(answer.get("p_give"), "giving chance")
     return {"score": score, "reaction": _text(answer.get("feeling")), "objection": _text(answer.get("doubt")),
             "moved_by": _text(answer.get("moved_by"), 200)}
+
+
+NAMING_STOP = {"that", "with", "your", "this", "from", "help", "makes", "have", "their", "people", "into",
+               "more", "uses", "using", "just", "only", "easy", "simple", "about", "what", "does",
+               "home", "app", "application", "product", "service", "online", "digital", "tool", "tools", "platform",
+               "company", "business", "brand", "software", "mobile", "phone", "system", "solution", "device"}
+
+
+def naming_prompt(person: Dict[str, Any], name: str, brand: str = "") -> str:
+    """Only the name is shown, never the product description, so the guess comes from the name alone."""
+    return (f"WHO YOU ARE\n{person_card(person)}\n\n{brand or 'A company'} is about to launch a product called \"{name}\". "
+            "You have seen only the name, nothing else.\n\nGuess from the name alone, as yourself.\n"
+            'Return JSON: {"guess": "what you think the product does, in a few words, from the name alone", '
+            '"easy_to_say_and_spell": "yes|no|unsure", '
+            '"reminds_of": "what the name reminds you of, or empty"}')
+
+
+def read_naming(answer: Dict[str, Any], product: str) -> Dict[str, Any]:
+    """One name answer -> {score, reaction, guess, guessed_right, easy}. The score is 1 when the guess shares a
+    content word with the one-line product description (a crude, deterministic check; the guess text is kept)."""
+    guess = _text(answer.get("guess"), 200)
+    if not guess:
+        raise RuntimeError("Model returned no guess for this name. Retry the failed exposure.")
+    easy = _text(answer.get("easy_to_say_and_spell"), 20).lower()
+    words = set(re.findall(r"[a-z]{4,}", product.lower())) - NAMING_STOP
+    right = bool(words & set(re.findall(r"[a-z]{4,}", guess.lower())))
+    return {"score": float(right), "reaction": _text(answer.get("reminds_of")), "objection": "",
+            "guess": guess, "guessed_right": right, "easy": easy if easy in ("yes", "no", "unsure") else ""}

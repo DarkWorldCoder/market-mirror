@@ -332,7 +332,7 @@ class Twin(unittest.TestCase):
         self.assertTrue(dry["dry_run"])
         self.assertNotIn("persona_ladder", dry)
         self.assertEqual(dry["estimate"]["calls"], 5 + 5 + 10)
-        self.assertEqual(dry["estimate"]["usd_at_haiku"], bench.cost(5 * (1500 * 3 + 30000), 5 * (300 * 3 + 1200)))
+        self.assertEqual(dry["estimate"]["usd"], bench.cost(5 * (1500 * 3 + 30000), 5 * (300 * 3 + 1200)))
 
     def test_spearman_and_pick(self):
         self.assertEqual(bench.spearman([1, 2, 3], [10, 20, 30]), 1.0)
@@ -384,6 +384,40 @@ class CLI(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("twin_1.json", err.getvalue())
         self.assertIn("--fetch", err.getvalue())
+
+    def test_result_records_the_data_hash_and_licence(self):
+        import hashlib
+
+        def run_upworthy():
+            d = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, d, True)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                code = mirofish.main(["bench", "--suite", "upworthy", "--data", CSV, "--out", d, "--methods", "generic_reader"])
+            self.assertEqual(code, 0)
+            with open(os.path.join(d, "bench_upworthy.json"), encoding="utf-8") as f:
+                return json.load(f)
+
+        first, second = run_upworthy(), run_upworthy()
+        self.assertIn("data", first, "bench result has no data block")
+        self.assertEqual(first["data"]["sha256"], hashlib.sha256(open(CSV, "rb").read()).hexdigest())
+        self.assertEqual(first["data"]["sha256"], second["data"]["sha256"])
+        self.assertEqual(first["data"]["rows"], second["data"]["rows"])
+        self.assertGreater(first["data"]["rows"], 0)
+        self.assertEqual(first["data"]["licence"], "CC BY 4.0")
+        self.assertTrue(first["data"]["source_url"].startswith("https://"))
+
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for p in range(3):
+            with open(os.path.join(d, f"twin_{p}.json"), "w") as f:
+                json.dump(with_demographics(twin_row(p, [1, 2, 2]), f"R{p}"), f)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(mirofish.main(["bench", "--suite", "twin2k", "--cache", d, "--out", d, "--n", "3", "--items", "3"]), 0)
+        with open(os.path.join(d, "bench_twin2k.json"), encoding="utf-8") as f:
+            twin = json.load(f)["data"]
+        self.assertEqual(twin["rows"], 3)
+        self.assertEqual(len(twin["sha256"]), 64)
+        self.assertEqual(twin["licence"], "CC BY 4.0")
 
     def test_panel_without_run_dir_logs_warning(self):
         from unittest import mock
@@ -453,6 +487,39 @@ class Mind(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         res = json.loads(out.getvalue())
         self.assertTrue(res["dry_run"])
+
+
+class EstimatePrice(unittest.TestCase):
+    """The estimate is priced at LLM_MODEL_NAME from the spend cap's price table, Haiku when the model is unknown."""
+
+    def setUp(self):
+        self._env = {k: os.environ.pop(k, None) for k in ("LLM_MODEL_NAME", "MM_USD_PER_MTOK")}
+
+    def tearDown(self):
+        for k, v in self._env.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def test_sonnet_costs_more_than_haiku_and_override_wins(self):
+        os.environ.pop("LLM_MODEL_NAME", None)
+        haiku = bench.cost(1e6, 1e6)
+        self.assertEqual(haiku, 6.0)   # Haiku 4.5 fallback: $1 in, $5 out per million tokens
+        os.environ["LLM_MODEL_NAME"] = "claude-sonnet-4-5"
+        self.assertEqual(bench.cost(1e6, 1e6), 18.0)   # spend-cap table: Sonnet $3 in, $15 out
+        self.assertGreater(bench.cost(1e6, 1e6), haiku)
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["price_source"], "list price (sonnet)")
+        os.environ["MM_USD_PER_MTOK"] = "2,10"
+        self.assertEqual(bench.cost(1e6, 1e6), 12.0)
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["price_source"], "MM_USD_PER_MTOK")
+
+    def test_unknown_model_uses_haiku_fallback_and_says_so(self):
+        os.environ.pop("LLM_MODEL_NAME", None)
+        self.assertIn("fallback", bench.usd_fields(1e6, 1e6)["price_source"])
+        os.environ["LLM_MODEL_NAME"] = "some-unknown-model"
+        self.assertEqual(bench.cost(1e6, 1e6), 6.0)   # Haiku 4.5 figure: $1 in, $5 out
+        self.assertEqual(bench.usd_fields(1e6, 1e6)["usd"], 6.0)
+        self.assertIn("fallback", bench.usd_fields(1e6, 1e6)["price_source"])
 
 
 if __name__ == "__main__":

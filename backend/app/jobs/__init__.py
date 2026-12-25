@@ -26,6 +26,7 @@ gated by its live round count (`MM_OASIS_MAX_RUNS`, default 2).
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -143,6 +144,10 @@ def _admit(job: Dict[str, Any], running_rows) -> Optional[str]:
     """Spend-cap admission for a job that spends: fail it at once when a cap is reached (it made no call yet), and
     keep it waiting while its estimate does not fit next to the estimates of spending jobs already running."""
     from ..utils import spend_cap
+    if job.get("kind") == "autopilot":
+        # An Autopilot stretch checks its own approved cap before every step and runs free steps too, so a cap
+        # reached elsewhere on the server (another workspace, another plan's Stop grace) must not refuse it here.
+        return None
     msg = spend_cap.reached_message()
     if msg:
         return f"fail: {msg} (this job made no model calls)"
@@ -242,6 +247,74 @@ def _workspace() -> str:
         return "local"
 
 
+def owner_tag(owner: Any) -> str:
+    """The canonical text of an Autopilot owner ({plan, step, workspace, attempt}), or "" when it is not one."""
+    if not isinstance(owner, dict) or not owner or len(owner) > 8:
+        return ""
+    clean = {str(k)[:40]: str(v)[:120] for k, v in owner.items() if isinstance(v, (str, int))}
+    return json.dumps(clean, sort_keys=True, separators=(",", ":")) if clean else ""
+
+
+def _token_hash(token: str) -> str:
+    import hashlib
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def owner_token(owner: Any) -> str:
+    """A fresh random token that stands for this owner on the server (only its hash is kept). An Autopilot step's
+    background job hands it to the CLI it runs, and the CLI sends it with every request (X-MM-Job-Token)."""
+    import secrets
+    tag = owner_tag(owner)
+    if not tag:
+        return ""
+    token = secrets.token_urlsafe(24)
+    _STORE.save_token(_token_hash(token), tag)
+    return token
+
+
+def revoke_owner_tokens(owner: Any) -> None:
+    """Forget the tokens of an owner whose step has ended, so they tag nothing more."""
+    tag = owner_tag(owner)
+    if tag:
+        _STORE.delete_tokens(tag)
+
+
+def _tag() -> str:
+    """The owner of the request that queues a job: only from a token this server issued (X-MM-Job-Token), and only
+    when the request counts against that owner's workspace, so no caller can name an owner it was not given.
+    Anything else (including a raw owner) tags nothing."""
+    try:
+        from flask import has_request_context, request
+        if not has_request_context():
+            return ""
+        token = request.headers.get("X-MM-Job-Token") or ""
+        if not token or len(token) > 200 or not token.isascii():
+            return ""
+        tag = _STORE.tag_for_token(_token_hash(token))
+        if not tag:
+            return ""
+        from ..db import repo
+        owner_ws = str(json.loads(tag).get("workspace") or "")
+        want = "local" if owner_ws == repo.LOCAL_WORKSPACE else owner_ws
+        return tag if want and _workspace() == want else ""
+    except Exception:  # noqa: BLE001 - bookkeeping: never fails the request
+        return ""
+
+
+def current_tag() -> str:
+    """The owner tag of the work running now: the queue job this thread runs (a queued start re-running its
+    endpoint), else the request's token."""
+    ctx = context.current()
+    if ctx is not None:
+        try:
+            job = _STORE.get(ctx.job_id)
+            if job and job.get("tag"):
+                return str(job["tag"])
+        except Exception:  # noqa: BLE001
+            pass
+    return _tag()
+
+
 def _provider() -> str:
     try:
         from ..config import Config
@@ -279,7 +352,7 @@ def submit(task_id: str, fn: Optional[Callable[[], Any]], *, kind: str, subject:
     _STORE.enqueue(task_id, kind, handler=handler, payload=payload, subject=subject or "",
                    workspace=workspace or _workspace(), provider=provider if provider is not None else _provider(),
                    lane=lane, priority=priority, max_attempts=max_attempts_ or max_attempts(), spends=spends,
-                   estimate_usd=estimate_usd, owner=run.worker if bind else None, bound=bind)
+                   estimate_usd=estimate_usd, owner=run.worker if bind else None, bound=bind, tag=_tag())
     if bind:
         run.bind(task_id, fn, on_discard=on_discard)
     else:

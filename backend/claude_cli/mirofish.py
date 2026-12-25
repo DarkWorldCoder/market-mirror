@@ -182,6 +182,28 @@ def api_token(env_file: Optional[str] = None) -> str:
     return ""
 
 
+MAX_RATE_WAITS = 10          # 429 responses waited out per request before the 429 is reported
+MAX_RATE_WAIT_S = 60.0       # longest single wait for Retry-After, in seconds
+DEFAULT_RATE_WAIT_S = 5.0    # used when Retry-After is missing or unreadable
+
+
+def retry_after_seconds(value: Optional[str]) -> float:
+    """Seconds to wait for a Retry-After header (delta-seconds or HTTP-date), capped at MAX_RATE_WAIT_S."""
+    raw = (value or "").strip()
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            from email.utils import parsedate_to_datetime
+            when = parsedate_to_datetime(raw)
+            seconds = when.timestamp() - time.time()
+        except (TypeError, ValueError, IndexError):
+            return DEFAULT_RATE_WAIT_S
+    if seconds != seconds:   # NaN
+        return DEFAULT_RATE_WAIT_S
+    return min(max(seconds, 0.0), MAX_RATE_WAIT_S)
+
+
 class Client:
     def __init__(self, base_url: str, timeout: float = 60, lang: str = "en", token: Optional[str] = None):
         try:
@@ -197,6 +219,9 @@ class Client:
         token = api_token() if token is None else token.strip()
         if token:
             self.session.headers["Authorization"] = f"Bearer {token}"
+        job_token = os.environ.get("MM_JOB_TOKEN") or ""
+        if job_token and len(job_token) <= 200 and job_token.isascii():
+            self.session.headers["X-MM-Job-Token"] = job_token   # from an Autopilot step: the backend tags our jobs
         self.memory_scope = "default"   # behaviour-memory scope the tests read and write ("off" disables; study cells set their own)
         self.emotions = os.environ.get("MM_EMOTIONS") or None   # off | observe | on (None = the server default, observe)
 
@@ -218,14 +243,28 @@ class Client:
     def request(self, method: str, path: str, *, retries: int = 3, timeout: Optional[float] = None, **kw) -> Any:
         url = self.base + path
         last: Optional[Exception] = None
-        for attempt in range(retries):
+        attempt = 0
+        rate_waits = 0
+        while attempt < retries:
             try:
                 resp = self.session.request(method, url, timeout=timeout or self.timeout, **kw)
+                if resp.status_code == 429 and rate_waits < MAX_RATE_WAITS:
+                    # Rate limited: wait for Retry-After and retry, without using a connection-retry slot.
+                    rate_waits += 1
+                    wait = retry_after_seconds(resp.headers.get("Retry-After"))
+                    if _POLL_DEADLINE is not None and time.time() + wait > _POLL_DEADLINE:
+                        raise RatePastDeadline(f"{method} {path}: rate limited (429), Retry-After {wait:g}s "
+                                               "runs past the timeout")
+                    log(f"{method} {path}: rate limited (429), waiting {wait:g}s before retrying "
+                        f"({rate_waits}/{MAX_RATE_WAITS})")
+                    time.sleep(wait)
+                    continue
                 return self._handle(resp, method, path)
             except (self.requests.ConnectionError, self.requests.Timeout) as e:
                 last = e
-                if attempt < retries - 1:
-                    time.sleep(2 * (attempt + 1))
+                attempt += 1
+                if attempt < retries:
+                    time.sleep(2 * attempt)
             except self.requests.RequestException as e:   # bad URL, redirect loop, invalid header: retrying will not help
                 raise CLIError(f"{method} {path}: request to {self.base} failed ({e})") from e
         raise CLIError(f"{method} {path}: cannot reach MiroFish backend at {self.base} ({last}). "
@@ -242,9 +281,28 @@ class Client:
         return body.get("data") if isinstance(body, dict) else body
 
 
+class RatePastDeadline(CLIError):
+    """A 429 whose Retry-After would wait past the active poll's timeout."""
+
+
+_POLL_DEADLINE: Optional[float] = None   # set by poll() so a 429 wait cannot run past its timeout
+
+
 def poll(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]], bool],
          is_failed: Callable[[Dict[str, Any]], bool], describe: Callable[[Dict[str, Any]], str],
          label: str, interval: float, timeout: float, max_errors: int = 10) -> Dict[str, Any]:
+    global _POLL_DEADLINE
+    previous = _POLL_DEADLINE
+    _POLL_DEADLINE = time.time() + timeout
+    try:
+        return _poll_loop(fetch, is_done, is_failed, describe, label, interval, timeout, max_errors)
+    finally:
+        _POLL_DEADLINE = previous
+
+
+def _poll_loop(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]], bool],
+               is_failed: Callable[[Dict[str, Any]], bool], describe: Callable[[Dict[str, Any]], str],
+               label: str, interval: float, timeout: float, max_errors: int) -> Dict[str, Any]:
     start = time.time()
     last_msg = None
     errors = 0
@@ -252,6 +310,9 @@ def poll(fetch: Callable[[], Dict[str, Any]], is_done: Callable[[Dict[str, Any]]
         try:
             state = fetch()
             errors = 0
+        except RatePastDeadline as e:
+            raise CLIError(f"{label} timed out after {int(timeout)}s ({e}). "
+                           "Re-run the step command to keep waiting; work continues server-side.")
         except CLIError as e:
             errors += 1
             log(f"{label}: poll error ({errors}/{max_errors}): {e}")
@@ -2332,8 +2393,11 @@ def record_provenance(c, state: Dict[str, Any], cfg: Optional[Dict[str, Any]] = 
                 digest.update(name.encode() + b"\0" + f.read())
             hashed += 1
     cfg = cfg or {}
+    # The backend's own reading of MM_CLAUDE_EFFORT (the server process may differ from this shell). Fall back to this
+    # shell's value only for an older backend; same reading as anthropic_native: unset is low, empty is the model default.
+    effort = server.get("effort") or os.environ.get("MM_CLAUDE_EFFORT", "low").strip().lower() or "model default"
     state["provenance"] = {
-        "models": server.get("models") or [], "engine": server.get("engine") or {},
+        "models": server.get("models") or [], "engine": server.get("engine") or {}, "effort": effort,
         "services_hash": digest.hexdigest()[:16] if hashed else None,
         "recorded_at": server.get("at") or datetime.now().isoformat(timespec="seconds"),
         "seeds": {k: cfg.get(k) for k in ("seed", "seeds_n") if cfg.get(k) is not None},
@@ -2368,6 +2432,14 @@ def cmd_forecast(c: Optional[Client], a) -> Any:
             r = entry["result"]
             log(f"forecast: {entry['id']} scored, {r['hits']} of {r['total']} checks hit")
             return {"scored": entry, "ledger": os.path.abspath(ledger)}
+        if a.action == "verify":
+            report = fl.verify_locks(ledger, a.runs_dir)
+            for r in report["entries"]:
+                log(f"forecast verify: {r['id']} {r['run']} {r['status']}" + (f" ({r['reason']})" if r["reason"] else ""))
+            if not report["ok"]:
+                bad = [f"{r['id']} {r['run']}" for r in report["entries"] if r["status"] == "changed"]
+                raise CLIError(f"forecast verify: {len(bad)} lock(s) changed: {', '.join(bad)}")
+            return {"verify": report, "ledger": os.path.abspath(ledger)}
         md = fl.table(ledger)
         out = a.out or os.path.splitext(ledger)[0] + ".md"
         with open(out, "w", encoding="utf-8") as f:
@@ -2581,6 +2653,68 @@ def cmd_scorecard(c: Optional[Client], a) -> Any:
             "shows": sc["shows"], "cannot_show": sc["cannot_show"], "skipped": sc["notes"]}
 
 
+def run_index_module():
+    """[run-index] backend/app/services/run_index loaded by path as a package (stdlib only, no Flask app needed)."""
+    import importlib.util
+    name = "mm_run_index"
+    if name in sys.modules:
+        return sys.modules[name]
+    folder = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app", "services", "run_index")
+    spec = importlib.util.spec_from_file_location(name, os.path.join(folder, "__init__.py"), submodule_search_locations=[folder])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)  # type: ignore[union-attr]
+    return mod
+
+
+def _run_folder(a) -> str:
+    if not a.run_dir or not os.path.isdir(a.run_dir):
+        raise CLIError("--run-dir must be a saved run folder")
+    return a.run_dir
+
+
+def cmd_index(c: Optional[Client], a) -> Any:
+    """[run-index] Build (or reuse) the run's local SQLite index and graph; no model call."""
+    ri = run_index_module()
+    try:
+        ix = ri.open_index(_run_folder(a))
+    except RuntimeError as e:                        # IndexBusy, IndexBuildFailed
+        raise CLIError(str(e))
+    meta = ix.meta()
+    log(f"index: {'built' if ix.built else 'up to date'} {ix.path}")
+    return {"index": str(ix.path), "built": ix.built, "build_ms": meta.get("build_ms"), "build_cpu_ms": meta.get("build_cpu_ms"),
+            "counts": meta.get("counts"), "problems": ix.rows("SELECT file, status, note FROM sources WHERE status IN "
+                                                             "('corrupt', 'unreadable', 'too_large')")}
+
+
+def cmd_query(c: Optional[Client], a) -> Any:
+    """[run-index] Ask the run's index: a question_spec (--spec), a plain request (--ask), a search (--search), a graph
+    walk (--graph) or the results summary (--results). Offline and free."""
+    ri = run_index_module()
+    run = _run_folder(a)
+    try:
+        if a.spec:
+            spec = json.loads(read_text_arg(a.spec) or "")
+            return ri.query(run, spec)
+        if a.ask:
+            out = ri.answer(run, a.ask)
+            if not out:
+                raise CLIError("not a request the index answers without a model; try --spec, --search or --results")
+            log(out["message"])
+            return out
+        if a.search:
+            return ri.search(run, a.search, json.loads(a.filters) if a.filters else None, limit=a.limit)
+        if a.graph:
+            spec = json.loads(read_text_arg(a.graph) or "{}")
+            allowed = {"start", "relation", "depth", "pattern", "direction", "verdict", "objection", "target", "limit"}
+            if not isinstance(spec, dict) or set(spec) - allowed:
+                raise CLIError("--graph takes an object with: " + ", ".join(sorted(allowed)))
+            return ri.graph(run, **spec)
+        return ri.results_summary(run)
+    except (ValueError, RuntimeError) as e:          # QueryError, bad JSON, IndexBusy, IndexBuildFailed
+        raise CLIError(str(e))
+
+
 def cmd_library(c: Optional[Client], a) -> Any:
     """Experiment library: index every run, real A/B test and ledger row in the runs folder; search it offline; win
     rates with n and Wilson intervals. index and stats write library.json/.md into the runs folder."""
@@ -2775,10 +2909,12 @@ def cmd_bench(c: Optional[Client], a) -> Any:
     out_dir = a.out or os.path.join("benchmarks", "bench", "results")
     cache = a.cache or os.path.join("benchmarks", "bench", "cache")
     complete = _bench_complete() if a.approve_spend else None
+    data = None
     try:
         if a.suite == "upworthy":
             if not a.data or not os.path.isfile(a.data):
                 raise ValueError("bench upworthy: --data <packages CSV from https://osf.io/jd64p/> is required")
+            data = bench.upworthy_data(a.data)
             people = []
             if a.run_dir:
                 people = [p for p in marketing._profiles(exporter.load_run_dir(a.run_dir)) if p.get("persona") or p.get("bio")]
@@ -2798,6 +2934,7 @@ def cmd_bench(c: Optional[Client], a) -> Any:
                 files = bench.fetch_twin(cache, a.pool, log)
             if not files:
                 raise ValueError(f"bench twin2k: no rows in {cache}; add --fetch to download them (public, no key)")
+            data = bench.twin_data(files)
             rows = []
             for f in files:
                 try:
@@ -2814,6 +2951,8 @@ def cmd_bench(c: Optional[Client], a) -> Any:
         raise CLIError(str(e))
     res.update({"version": bench.VERSION, "model": getattr(complete, "model", None),
                 "at": datetime.now().isoformat(timespec="seconds")})
+    if data:
+        res["data"] = data
     os.makedirs(out_dir, exist_ok=True)
     stem = os.path.join(out_dir, f"bench_{a.suite}")
     with open(stem + ".json", "w", encoding="utf-8") as f:
@@ -3610,8 +3749,26 @@ def cmd_run(c: Client, a) -> Any:
 # argparse
 # --------------------------------------------------------------------------
 
+def cli_version() -> str:
+    """Backend version from backend/pyproject.toml, then package metadata, then a fallback."""
+    pyproject = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "pyproject.toml")
+    try:
+        with open(pyproject, encoding="utf-8") as fh:
+            m = re.search(r'^version\s*=\s*"([^"]+)"', fh.read(), re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    try:
+        from importlib import metadata
+        return metadata.version("mirofish-backend")
+    except Exception:
+        return "unknown"
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="mirofish", description="MarketMirror: test ads, messages, prices, launches and sales pitches on simulated buyers (MiroFish engine). Start with: quickstart.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {cli_version()}")
     p.add_argument("--base-url", default=DEFAULT_BASE_URL, help="backend URL (default %(default)s, env MIROFISH_URL)")
     p.add_argument("--pretty", action="store_true", help="indent JSON output")
     p.add_argument("--env-file", default=None, metavar="FILE",
@@ -4018,7 +4175,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("forecast", help="pre-registered forecasts: lock a run's predictions (hashed) before the real "
                                         "result exists, score them later, publish hits and misses")
-    s.add_argument("action", choices=["lock", "score", "table"])
+    s.add_argument("action", choices=["lock", "score", "table", "verify"])
     s.add_argument("--run-dir", help="the run to lock or score")
     s.add_argument("--ledger", help="append-only ledger (default mirofish_runs/forecast_ledger.jsonl)")
     s.add_argument("--note", help="lock: what this forecast is for")
@@ -4026,6 +4183,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tolerance", type=float, help="lock: hit window for the rate, in points (default 5; locked with the forecast)")
     s.add_argument("--actual", help="score: @real.json {rate, segment_rates, message_rates, creative_rates, decision_held}")
     s.add_argument("--source", help="score: where the real numbers come from")
+    s.add_argument("--runs-dir", help="verify: folder holding the run folders (default: the ledger's folder)")
     s.add_argument("--out", help="table: Markdown path (default next to the ledger)")
 
     s = sub.add_parser("abtest", help="real A/B test results: analyze (lift, intervals, SRM, sequential, CUPED, "
@@ -4130,6 +4288,20 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--runs", help="runs folder (default mirofish_runs)")
     s.add_argument("--ledger", help="forecast ledger (default <runs>/forecast_ledger.jsonl)")
     s.add_argument("--out", help="scorecard JSON path (default <runs>/scorecard.json; Markdown next to it)")
+
+    # [run-index] the run's local SQLite index and graph (backend/app/services/run_index)
+    s = sub.add_parser("index", help="build or reuse a run's local index: people, answers, objections, posts, feed, "
+                                     "reports and a graph in one SQLite file (offline, no model call)")
+    s.add_argument("--run-dir", required=True, help="saved run folder")
+    s = sub.add_parser("query", help="ask a run's index: --spec @q.json, --ask \"who said no and why\", --search "
+                                     "price, --graph '{\"pattern\": \"influencers\"}', or the results summary (offline)")
+    s.add_argument("--run-dir", required=True, help="saved run folder")
+    s.add_argument("--spec", help="question_spec JSON or @file: {source, group_by, metric, field, filters, top, quotes}")
+    s.add_argument("--ask", help="a plain request answered with no model call")
+    s.add_argument("--search", help="words to find in everything the people said")
+    s.add_argument("--filters", help="search filters as JSON, e.g. '{\"segment\": {\"contains\": \"parent\"}}'")
+    s.add_argument("--limit", type=int, default=20, help="search: most hits (default 20)")
+    s.add_argument("--graph", help="graph walk JSON or @file: {pattern, start, relation, depth, verdict, objection, target}")
 
     s = sub.add_parser("library", help="experiment library: index every run, real A/B test and ledger row; search it "
                                        "by keyword; win rates with n and 95%% intervals (offline)")
@@ -4720,7 +4892,7 @@ COMMANDS = {
     "panel": cmd_panel, "ads-import": cmd_ads_import, "creative-metrics": cmd_creative_metrics, "actuals-import": cmd_actuals_import,
     "campaign-plan": cmd_campaign_plan, "holdout-backtest": cmd_holdout_backtest, "website-test": cmd_website_test,
     "backtest": cmd_backtest, "market-test": cmd_market_test, "seed-check": cmd_seed_check,
-    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
+    "captions": cmd_captions, "pitch": cmd_pitch, "ideas": cmd_ideas, "ad-patterns": cmd_ad_patterns, "choice-test": cmd_choice_test, "ask": cmd_ask, "focus-group": cmd_focus_group, "questionnaire": cmd_questionnaire, "forecast": cmd_forecast, "bench": cmd_bench, "creative-check": cmd_creative_check, "attention-map": cmd_attention_map, "brain-response": cmd_brain_response, "intake": cmd_intake, "analytics-audience": cmd_analytics_audience, "real-split": cmd_real_split, "abtest": cmd_abtest, "experiment-sync": cmd_experiment_sync, "mmm": cmd_mmm, "scorecard": cmd_scorecard, "triage": cmd_triage, "library": cmd_library, "index": cmd_index, "query": cmd_query, "norms": cmd_norms, "bass": cmd_bass, "quickstart": cmd_quickstart, "geo": cmd_geo,
     "understand": cmd_understand, "calibrate": cmd_calibrate, "spend-cap": cmd_spend_cap, "emailtest": cmd_emailtest, "test": cmd_test, "study": cmd_study, "predict": cmd_predict, "research": cmd_research, "context": cmd_context, "calibrate-regression": cmd_calibrate_regression,
     "setup": cmd_setup, "compare": cmd_compare, "gtm": cmd_gtm, "thoughts": cmd_gtm, "gtm-suite": cmd_gtm, "competitor-analysis": cmd_gtm,
     "teardown": cmd_gtm, "roleplay": cmd_gtm, "personalize": cmd_gtm,
@@ -4737,7 +4909,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         offline_live = a.cmd == "live" and a.offline
         offline_search = a.cmd == "search" and bool(a.run_dir) and not a.ask
         offline_panel = a.cmd == "panel" and bool(getattr(a, "action", None))   # human panel export / import
-        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics") or \
+        offline = offline_export or offline_live or offline_search or offline_panel or a.cmd in ("bench", "ads-import", "actuals-import", "holdout-backtest", "research", "compare", "jev", "analytics-audience", "real-split", "seed-check", "forecast", "abtest", "experiment-sync", "mmm", "scorecard", "triage", "brain-response", "attention-map", "library", "norms", "bass", "geo", "calibrate-regression", "creative-metrics", "index", "query") or \
             (a.cmd == "campaign-plan" and not a.project) or (a.cmd == "quickstart" and a.no_run) or \
             (a.cmd == "ad-patterns" and a.engine == "supplied" and not a.vision) or (a.cmd == "intake" and a.engine == "supplied")
         if a.cmd == "backtest":

@@ -14,7 +14,7 @@ const props = defineProps({
   // changes when the run page refreshes a run that is still going, so new posts and replies are read again
   refreshKey: { type: [String, Number], default: '' }
 })
-const story = ref(null), timeline = ref([]), raw = ref({}), feedTest = ref(null), mode = ref('posts')
+const story = ref(null), timeline = ref([]), raw = ref({}), feedTest = ref(null), personas = ref([]), mode = ref('posts')
 const loading = ref(false), error = ref(''), partial = ref(false)
 const query = ref(''), platform = ref(''), round = ref(''), sort = ref('recorded'), page = ref(0)
 const size = 10
@@ -33,9 +33,10 @@ async function load() {
     const social = await Promise.allSettled([
       files.includes('feed_story.json') ? read('feed_story.json') : null,
       files.includes('timeline.json') ? read('timeline.json') : [],
-      files.includes('feed_test.json') ? read('feed_test.json') : null
+      files.includes('feed_test.json') ? read('feed_test.json') : null,
+      files.includes('config.json') ? read('config.json') : null
     ])
-    const [feed, rounds, ft] = social.map(result => result.status === 'fulfilled' ? result.value : null)
+    const [feed, rounds, ft, cfg] = social.map(result => result.status === 'fulfilled' ? result.value : null)
     const alternatives = await Promise.allSettled(neededRawPosts(feed, files).map(async source => {
       const repliesFile = `comments_${source}.json`
       const posts = await read(`posts_${source}.json`)
@@ -60,6 +61,7 @@ async function load() {
     // set together, so the "no posts, show the ads" default below never sees ads before the posts arrive
     story.value = feed
     feedTest.value = ft
+    personas.value = Array.isArray(cfg?.persona_index) ? cfg.persona_index : []
     timeline.value = Array.isArray(rounds) ? rounds : []
     raw.value = Object.fromEntries(available.map(([source, rows]) => [source, rows]))
     loadedFor = runName
@@ -75,7 +77,7 @@ const SOCIAL = /^(feed_story|timeline|feed_test)\.json$|^(posts|comments)_\w+\.j
 watch(() => `${props.name}|${props.files.filter((f) => SOCIAL.test(f)).join(',')}|${props.refreshKey}`, load, { immediate: true })
 watch(() => props.name, () => { query.value = ''; platform.value = ''; round.value = ''; sort.value = 'recorded'; page.value = 0; modeFor = '' })
 
-const posts = computed(() => socialPosts(story.value, raw.value))
+const posts = computed(() => socialPosts(story.value, raw.value, personas.value))
 const ads = computed(() => feedAds(feedTest.value))
 // posts first, or ads when a run saved no posts; set once per run so a refresh keeps the reader's choice
 let modeFor = ''
