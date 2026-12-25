@@ -215,8 +215,11 @@ class ExportTests(unittest.TestCase):
 
     def test_workspace_views_card_grid_and_provider_badges(self):
         h = self.html
-        self.assertIn('class="ws-bar"', h)
-        self.assertIn('data-ws-tab="buyers"', h)
+        self.assertIn('<div class="ws-bar">', h)
+        self.assertIn('class="ws-tabs" role="group" aria-label="Workspace views"', h)
+        buttons = re.findall(r'<button [^>]*data-ws-tab="([^"]+)"[^>]*aria-pressed="(true|false)"', h)
+        self.assertEqual([view for view, pressed in buttons if pressed == "true"], ["all"])
+        self.assertIn(("buyers", "false"), buttons)
         self.assertIn('data-ws-search', h)
         # Render with multi-provider personas, BDE, and pitch/feed-test decision data
         bundle = exporter.load_run_dir(FIXTURE)
