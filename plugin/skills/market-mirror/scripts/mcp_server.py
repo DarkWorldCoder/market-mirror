@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import argparse
+import contextvars
 import hmac
 import itertools
 import math
@@ -39,6 +40,13 @@ PROTOCOL = "2025-03-26"
 SUPPORTED_PROTOCOLS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 STATELESS_PROTOCOLS = {"2026-07-28"}          # per-request _meta, server/discover, no initialize
 JOBS: Dict[str, Dict[str, Any]] = {}
+# Who started a job, written into its metadata (the in-app chat's Autopilot sets it: plan, step, workspace,
+# attempt), so a caller can find its own job again after a restart and never another caller's.
+JOB_OWNER: "contextvars.ContextVar[Optional[Dict[str, Any]]]" = contextvars.ContextVar("mm_job_owner", default=None)
+# Issues a token for that owner, called only when job() really starts a background job. The job hands the token
+# to the CLI it runs (MM_JOB_TOKEN), never the owner itself, and the backend maps it back, so no caller can tag work
+# with an owner it was not given.
+JOB_TOKEN: "contextvars.ContextVar[Optional[Any]]" = contextvars.ContextVar("mm_job_token", default=None)
 LIVE: Dict[str, Any] = {}
 
 
@@ -87,12 +95,22 @@ def job(args: List[str], label: str) -> Dict[str, Any]:
     out_path = os.path.join(logdir, f"{jid}.out")
     meta_path = os.path.join(logdir, f"{jid}.json")
     started = time.time()
+    meta = {"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
+            "started": started, "status": "running"}
+    owner = JOB_OWNER.get()
+    if isinstance(owner, dict):
+        meta["owner"] = {k: str(v)[:120] for k, v in owner.items()}
     with open(meta_path, "w", encoding="utf-8") as f:
-        json.dump({"id": jid, "label": label, "args": args, "log": log_path, "out": out_path,
-                   "started": started, "status": "running"}, f)
+        json.dump(meta, f)
     # own process group, so a cancelled task can stop the worker and the engine under it together
+    env = None
+    minter = JOB_TOKEN.get() if "owner" in meta else None
+    token = minter() if callable(minter) else minter
+    if "owner" in meta and token:    # the CLI sends it with every request (X-MM-Job-Token); the backend tags its jobs
+        env = {**os.environ, "MM_JOB_TOKEN": str(token)}
+        env.pop("MM_JOB_OWNER", None)
     proc = subprocess.Popen([sys.executable, os.path.join(HERE, "job_worker.py"), MM, meta_path, out_path, log_path, *args],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=env)
     JOBS[jid] = {"id": jid, "label": label, "args": args, "proc": proc, "log": log_path, "out": out_path,
                  "started": started, "meta": meta_path}
     return {"job_id": jid, "label": label, "status": "running",
@@ -115,6 +133,57 @@ def custom_host_flag(argv: Any) -> Optional[str]:
         if opt.startswith("--") and len(opt) > 2 and any(f.startswith(opt) for f in _HOST_FLAGS):
             return opt
     return None
+
+
+JOB_RETENTION_DAYS = 30.0
+
+
+def job_retention_days() -> float:
+    """MARKET_MIRROR_JOB_RETENTION_DAYS, or 30 when unset or not a non-negative number."""
+    raw = os.environ.get("MARKET_MIRROR_JOB_RETENTION_DAYS", "").strip()
+    try:
+        days = float(raw) if raw else JOB_RETENTION_DAYS
+    except ValueError:
+        return JOB_RETENTION_DAYS
+    return days if days >= 0 and days == days else JOB_RETENTION_DAYS
+
+
+def prune_jobs(days: Optional[float] = None, now: Optional[float] = None) -> List[str]:
+    """Delete finished job files (meta, log, output) older than the retention period. Running jobs are never
+    touched. Returns the removed job ids."""
+    keep_for = job_retention_days() if days is None else days
+    cutoff = (time.time() if now is None else now) - keep_for * 86400
+    jobs_dir = _jobs_dir()
+    removed: List[str] = []
+    try:
+        names = os.listdir(jobs_dir)
+    except OSError:
+        return removed
+    for name in names:
+        if not name.endswith(".json") or not JOB_ID.fullmatch(name[:-5]):
+            continue
+        jid = name[:-5]
+        meta_path = os.path.join(jobs_dir, name)
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(meta, dict) or meta.get("status") not in ("done", "failed"):
+            continue
+        live = JOBS.get(jid)
+        if live and live.get("proc") is not None and live["proc"].poll() is None:
+            continue
+        ts = meta.get("finished", meta.get("started"))
+        if not isinstance(ts, (int, float)) or ts > cutoff:
+            continue
+        for path in (meta_path, os.path.join(jobs_dir, jid + ".log"), os.path.join(jobs_dir, jid + ".out")):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        removed.append(jid)
+    return removed
 
 
 JOB_ID = re.compile(r"^[a-f0-9]{10}$")
@@ -2830,6 +2899,10 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=5061)
     parser.add_argument("--token-file", help="file containing a bearer token (required for --http)")
     opts = parser.parse_args()
+    try:
+        prune_jobs()
+    except Exception:
+        pass   # cleanup must never stop the server from starting
     if opts.http:
         if not opts.token_file:
             parser.error("--http requires --token-file")

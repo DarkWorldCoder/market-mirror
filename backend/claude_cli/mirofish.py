@@ -219,6 +219,9 @@ class Client:
         token = api_token() if token is None else token.strip()
         if token:
             self.session.headers["Authorization"] = f"Bearer {token}"
+        job_token = os.environ.get("MM_JOB_TOKEN") or ""
+        if job_token and len(job_token) <= 200 and job_token.isascii():
+            self.session.headers["X-MM-Job-Token"] = job_token   # from an Autopilot step: the backend tags our jobs
         self.memory_scope = "default"   # behaviour-memory scope the tests read and write ("off" disables; study cells set their own)
         self.emotions = os.environ.get("MM_EMOTIONS") or None   # off | observe | on (None = the server default, observe)
 
@@ -2429,6 +2432,14 @@ def cmd_forecast(c: Optional[Client], a) -> Any:
             r = entry["result"]
             log(f"forecast: {entry['id']} scored, {r['hits']} of {r['total']} checks hit")
             return {"scored": entry, "ledger": os.path.abspath(ledger)}
+        if a.action == "verify":
+            report = fl.verify_locks(ledger, a.runs_dir)
+            for r in report["entries"]:
+                log(f"forecast verify: {r['id']} {r['run']} {r['status']}" + (f" ({r['reason']})" if r["reason"] else ""))
+            if not report["ok"]:
+                bad = [f"{r['id']} {r['run']}" for r in report["entries"] if r["status"] == "changed"]
+                raise CLIError(f"forecast verify: {len(bad)} lock(s) changed: {', '.join(bad)}")
+            return {"verify": report, "ledger": os.path.abspath(ledger)}
         md = fl.table(ledger)
         out = a.out or os.path.splitext(ledger)[0] + ".md"
         with open(out, "w", encoding="utf-8") as f:
@@ -4164,7 +4175,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("forecast", help="pre-registered forecasts: lock a run's predictions (hashed) before the real "
                                         "result exists, score them later, publish hits and misses")
-    s.add_argument("action", choices=["lock", "score", "table"])
+    s.add_argument("action", choices=["lock", "score", "table", "verify"])
     s.add_argument("--run-dir", help="the run to lock or score")
     s.add_argument("--ledger", help="append-only ledger (default mirofish_runs/forecast_ledger.jsonl)")
     s.add_argument("--note", help="lock: what this forecast is for")
@@ -4172,6 +4183,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tolerance", type=float, help="lock: hit window for the rate, in points (default 5; locked with the forecast)")
     s.add_argument("--actual", help="score: @real.json {rate, segment_rates, message_rates, creative_rates, decision_held}")
     s.add_argument("--source", help="score: where the real numbers come from")
+    s.add_argument("--runs-dir", help="verify: folder holding the run folders (default: the ledger's folder)")
     s.add_argument("--out", help="table: Markdown path (default next to the ledger)")
 
     s = sub.add_parser("abtest", help="real A/B test results: analyze (lift, intervals, SRM, sequential, CUPED, "

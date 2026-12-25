@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   EVIDENCE_PROMPTS, RUN_CARD_TABS, cardTabs, fullPageTab, actionMix, evidencePrompt, localRunIntent, messageRun, objectionAnswer, segmentAnswer, shownChips, activityRounds, buyerResponses, compareChoices, hasFeed, moveTab, nextStepChips, reportDownloadFile,
-  resultsFile, runCardIntro, runCardStats, shouldCacheRun, tabForView, topActors, verdictCounts
+  resultsFile, runCardIntro, runCardStats, runPageTab, shouldCacheRun, tabForView, topActors, verdictCounts
 } from '../runCard.js'
 
 test('a run still running is not cached by the compare page; a finished one is', () => {
@@ -210,4 +210,13 @@ test('the run behind an assistant message', () => {
   assert.equal(messageRun({ role: 'assistant', agent: { cards: [{ type: 'tool' }, { type: 'artifact', kind: 'view', run: 'e' }] } }), 'e')
   assert.equal(messageRun({ role: 'user', run_card: { run: 'a' } }), '')
   assert.equal(messageRun({ role: 'assistant', content: 'hi' }), '')
+})
+
+test('the run page marks the sidebar shortcut for its ?view= tab, results when missing or unknown', () => {
+  assert.equal(runPageTab('activity'), 'activity')
+  assert.equal(runPageTab('market'), 'market')
+  assert.equal(runPageTab('feed'), 'feed')
+  assert.equal(runPageTab(undefined), 'results')
+  assert.equal(runPageTab('landing'), 'results', 'landing lives inside Results on the run page')
+  assert.equal(runPageTab('nonsense'), 'results')
 })

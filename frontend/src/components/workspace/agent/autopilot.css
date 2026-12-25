@@ -1,0 +1,69 @@
+/* Autopilot plan card and timeline. Colours come from the workspace tokens (--text, --muted, --line, --panel,
+   --panel-2, --accent), so light and dark follow the app. */
+.ap-wrap { min-width: 0; }
+.ap-status { margin-left: auto; padding: 1px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 11px; white-space: nowrap; }
+.ap-status[data-status='running'] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--panel)); }
+.ap-status[data-status='paused'] { color: #b45309; background: color-mix(in srgb, #f59e0b 14%, var(--panel)); }
+.ap-status[data-status='done'] { color: var(--accent); }
+.ap-status[data-status='stopped'], .ap-status[data-status='failed'] { color: #b42318; }
+.ap-goal { margin: 2px 0 8px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.ap-plan-steps, .ap-steps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 2px; }
+.ap-plan-steps > li { padding: 8px 0; border-top: 1px solid var(--line); }
+.ap-plan-steps > li.removed { opacity: .55; }
+.ap-plan-steps > li.removed b { text-decoration: line-through; }
+.ap-step-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.ap-step-line b { font-weight: 550; font-size: 13px; overflow-wrap: anywhere; }
+.ap-chip { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; font-size: 10.5px; line-height: 18px; color: var(--muted); background: var(--panel-2); white-space: nowrap; }
+.ap-chip[data-cost='spend'] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.ap-chip[data-cost='outside'] { color: #b45309; border-color: color-mix(in srgb, #f59e0b 40%, var(--line)); }
+.ap-note { margin: 3px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; display: flex; gap: 5px; align-items: baseline; flex-wrap: wrap; }
+.ap-note svg { flex-shrink: 0; align-self: center; }
+.ap-summary-line { margin: 0 0 4px; font-size: 13px; color: var(--muted); }
+.ap-tip-line { display: block; }
+.ap-tip-line + .ap-tip-line { margin-top: 8px; }
+.ap-check { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; font-size: 13px; cursor: pointer; }
+.ap-check input { margin-top: 3px; width: 16px; height: 16px; accent-color: var(--accent); flex-shrink: 0; }
+.ap-meter { margin: 6px 0 4px; }
+.ap-meter-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+.ap-meter-head b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ap-meter-bar { height: 6px; margin-top: 5px; border-radius: 999px; background: var(--panel-2); overflow: hidden; border: 1px solid var(--line); }
+.ap-meter-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--accent); transition: width .3s ease; }
+.ap-meter[data-tone='near'] .ap-meter-bar > span { background: #d97706; }
+.ap-meter[data-tone='full'] .ap-meter-bar > span { background: #b42318; }
+.ap-steps > li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+.ap-icon { display: inline-flex; padding-top: 2px; color: var(--muted); }
+.ap-steps > li[data-status='done'] .ap-icon { color: var(--accent); }
+.ap-steps > li[data-status='running'] .ap-icon { color: var(--accent); }
+.ap-steps > li[data-status='failed'] .ap-icon { color: #b42318; }
+.ap-steps > li[data-status='skipped'] { opacity: .7; }
+.ap-step-body { min-width: 0; }
+.ap-spin { animation: ap-spin 1s linear infinite; }
+@keyframes ap-spin { to { transform: rotate(360deg); } }
+.ap-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ap-pause { margin-top: 12px; padding: 10px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, #f59e0b 45%, var(--line)); background: color-mix(in srgb, #f59e0b 7%, var(--panel)); font-size: 12px; }
+.ap-pause p { margin: 0; }
+.ap-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.ap-controls button, .ap-edit-row button, .ap-link { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 7px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--panel); color: var(--text); font: inherit; font-size: 12px; cursor: pointer; }
+.ap-controls button.primary { background: var(--accent); border-color: var(--accent); color: white; }
+.ap-controls button.ap-stop { color: #b42318; border-color: color-mix(in srgb, #b42318 35%, var(--line)); }
+.ap-controls button:disabled, .ap-edit-row button:disabled { opacity: .55; cursor: not-allowed; }
+.ap-controls button:focus-visible, .ap-edit-row button:focus-visible, .ap-link:focus-visible, .ap-check input:focus-visible, .ap-people input:focus-visible, .ap-events summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ap-confirm { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
+.ap-events { margin-top: 12px; font-size: 13px; color: var(--muted); }
+.ap-events summary { cursor: pointer; min-height: 32px; display: flex; align-items: center; }
+.ap-events ol { list-style: none; margin: 4px 0 0; padding: 0; max-height: 220px; overflow: auto; overscroll-behavior: contain; }
+.ap-events li { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ap-events time { font-variant-numeric: tabular-nums; margin-right: 6px; }
+.ap-editor { display: grid; gap: 4px; }
+.ap-edit-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; margin-top: 6px; }
+.ap-people { display: grid; gap: 4px; font-size: 12px; font-weight: 550; }
+.ap-people input { width: 110px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--text); font: inherit; }
+.ap-summary { margin-top: 10px; }
+.ap-link { min-height: 30px; padding: 4px 10px; }
+.agent-options button, .agent-actions button { min-height: 36px; }
+@media (max-width: 600px) {
+  .ap-controls button, .agent-options button, .agent-actions button { flex: 1 1 auto; justify-content: center; }
+  .ap-status { margin-left: 0; }
+  .ap-plan > header, .ap-timeline > header { flex-wrap: wrap; }
+}
+@media (prefers-reduced-motion: reduce) { .ap-spin { animation: none; } .ap-meter-bar > span { transition: none; } }
