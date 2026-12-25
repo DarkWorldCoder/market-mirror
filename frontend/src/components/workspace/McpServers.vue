@@ -41,7 +41,7 @@
           <Button variant="outline" size="sm" class="mp-secondary" :disabled="!!busy" @click="discover(c)"><LoaderCircle v-if="busy === `check:${c.id}`" class="mm-spin" />{{ busy === `check:${c.id}` ? 'Testing…' : 'Test' }}</Button>
           <Button variant="ghost" size="sm" @click="openEdit(c)"><Pencil />Edit</Button>
           <Button v-if="confirming !== c.id" variant="ghost" size="sm" @click="confirming = c.id"><Trash2 />Remove</Button>
-          <span v-else class="mm-confirm" role="group" :aria-label="`Remove ${c.name}?`"><span>Remove?</span><Button variant="destructive" size="sm" @click="remove(c)">Remove</Button><Button variant="ghost" size="sm" @click="confirming = ''">Keep</Button></span>
+          <span v-else class="mm-confirm" role="group" :aria-label="`Remove ${c.name}?`"><span>Remove {{ c.name }}?</span><Button variant="destructive" size="sm" @click="remove(c)">Remove</Button><Button variant="ghost" size="sm" @click="confirming = ''">Keep</Button></span>
           <Button v-if="c.tools.length" variant="ghost" size="sm" :aria-expanded="open.includes(c.id)" :aria-controls="`mcp-${c.id}-tools`" @click="toggleOpen(c.id)"><ChevronDown :class="{ 'mm-rot': open.includes(c.id) }" />Tools ({{ c.tools.length }})</Button>
         </div>
         <div v-if="open.includes(c.id) && c.tools.length" :id="`mcp-${c.id}-tools`" class="mm-tools">
