@@ -1083,7 +1083,7 @@ def build_summary(bundle: Dict[str, Any], graph_stats: Dict[str, Any], rounds: L
     report = bundle.get("report") or {}
     actions = as_list(bundle.get("actions"))
     return {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "project_id": project.get("project_id") or sim.get("project_id"),
         "project_name": project.get("name"),
         "simulation_requirement": project.get("simulation_requirement")
