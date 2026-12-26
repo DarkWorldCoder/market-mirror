@@ -403,3 +403,9 @@ export function shownChips(m) {
   if (m?.run_card?.focus === 'segments') out.push('segments')
   return out
 }
+
+/** The tab the saved run page (RunView.vue, ?view=) shows: an unknown or missing view falls back to Results. */
+export function runPageTab(view) {
+  const ids = RUN_CARD_TABS.filter((t) => !['landing', 'brain'].includes(t.id)).map((t) => t.id)
+  return ids.includes(view) ? view : 'results'
+}

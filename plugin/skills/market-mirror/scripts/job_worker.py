@@ -19,6 +19,10 @@ def main():
     mm, meta_path, out_path, log_path, *args = sys.argv[1:]
     with open(meta_path, encoding="utf-8") as f:
         meta = json.load(f)
+    # the worker leads its own process group: its pid is what a caller signals to stop the job (and the engine
+    # under it), also after the process that started it has restarted
+    meta["pid"] = os.getpid()
+    write(meta_path, meta)
     try:
         with open(out_path, "w", encoding="utf-8") as out, open(log_path, "w", encoding="utf-8") as log:
             code = subprocess.run(["bash", mm, *args], stdout=out, stderr=log).returncode

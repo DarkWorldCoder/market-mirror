@@ -7,16 +7,16 @@
         <thead><tr><th>Segment</th><th>People</th><th>Country</th><th>Cities</th><th>Ages</th><th>Gender mix</th><th>Platforms</th><th>Communities</th><th>Notes</th><th v-if="!answered"><span class="sr-only">Remove</span></th></tr></thead>
         <tbody>
           <tr v-for="(s, i) in rows" :key="i">
-            <td><input v-model="s.label" :disabled="locked" aria-label="Segment label" placeholder="Busy parents" /></td>
-            <td><input v-model.number="s.count" type="number" min="1" max="200" :disabled="locked" aria-label="People" class="num" /></td>
-            <td><input v-model="s.country" :disabled="locked" aria-label="Country" placeholder="India" /></td>
-            <td><input :value="listText(s.cities)" :disabled="locked" aria-label="Cities" placeholder="Mumbai, Pune" @change="s.cities = parseList($event.target.value)" /></td>
-            <td class="ages"><input v-model.number="s.age_min" type="number" min="10" max="100" :disabled="locked" aria-label="Youngest age" class="num" />–<input v-model.number="s.age_max" type="number" min="10" max="100" :disabled="locked" aria-label="Oldest age" class="num" /></td>
-            <td><select v-model="s.gender_mix" :disabled="locked" aria-label="Gender mix"><option value="balanced">Balanced</option><option value="female">Mostly women</option><option value="male">Mostly men</option></select></td>
-            <td><input :value="listText(s.platforms)" :disabled="locked" aria-label="Platforms" placeholder="instagram, android" @change="s.platforms = parseList($event.target.value)" /></td>
-            <td><input :value="listText(s.communities)" :disabled="locked" aria-label="Communities" placeholder="Parents of Pune" @change="s.communities = parseList($event.target.value)" /></td>
-            <td><input v-model="s.notes" :disabled="locked" aria-label="Notes" placeholder="What you know about them" /></td>
-            <td v-if="!answered"><button type="button" :disabled="locked || rows.length < 2" aria-label="Remove segment" @click="rows.splice(i, 1)"><X :size="14" /></button></td>
+            <td><input v-model="s.label" :disabled="locked" :aria-label="`Segment label (${i + 1})`" placeholder="Busy parents" /></td>
+            <td><input v-model.number="s.count" type="number" min="1" max="200" :disabled="locked" :aria-label="`People (${i + 1})`" class="num" /></td>
+            <td><input v-model="s.country" :disabled="locked" :aria-label="`Country (${i + 1})`" placeholder="India" /></td>
+            <td><input :value="listText(s.cities)" :disabled="locked" :aria-label="`Cities (${i + 1})`" placeholder="Mumbai, Pune" @change="s.cities = parseList($event.target.value)" /></td>
+            <td class="ages"><input v-model.number="s.age_min" type="number" min="10" max="100" :disabled="locked" :aria-label="`Youngest age (${i + 1})`" class="num" />–<input v-model.number="s.age_max" type="number" min="10" max="100" :disabled="locked" :aria-label="`Oldest age (${i + 1})`" class="num" /></td>
+            <td><select v-model="s.gender_mix" :disabled="locked" :aria-label="`Gender mix (${i + 1})`"><option value="balanced">Balanced</option><option value="female">Mostly women</option><option value="male">Mostly men</option></select></td>
+            <td><input :value="listText(s.platforms)" :disabled="locked" :aria-label="`Platforms (${i + 1})`" placeholder="instagram, android" @change="s.platforms = parseList($event.target.value)" /></td>
+            <td><input :value="listText(s.communities)" :disabled="locked" :aria-label="`Communities (${i + 1})`" placeholder="Parents of Pune" @change="s.communities = parseList($event.target.value)" /></td>
+            <td><input v-model="s.notes" :disabled="locked" :aria-label="`Notes (${i + 1})`" placeholder="What you know about them" /></td>
+            <td v-if="!answered"><button type="button" :disabled="locked || rows.length < 2" :aria-label="`Remove segment (${i + 1})`" @click="rows.splice(i, 1)"><X :size="14" /></button></td>
           </tr>
         </tbody>
       </table>

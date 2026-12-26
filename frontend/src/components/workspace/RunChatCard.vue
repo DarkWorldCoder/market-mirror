@@ -258,7 +258,10 @@ async function loadResults() {
   if (!file) { results.report = null; return }
   results.loading = true
   try {
-    const report = withoutHeaderCards(presentReport(file, await api(`/api/runs/${enc()}/files/${file}`)))
+    // agent_stats needs the run's persona index to tell people from brand and community accounts
+    const index = file === 'agent_stats.json' && detail.value?.files?.includes('config.json')
+      ? (await api(`/api/runs/${enc()}/files/config.json`).catch(() => null))?.persona_index ?? null : null
+    const report = withoutHeaderCards(presentReport(file, await api(`/api/runs/${enc()}/files/${file}`), Array.isArray(index) ? index : null))
     if (mine === runTicket) results.report = report
   } catch (e) { if (mine === runTicket) results.error = e.message } finally { if (mine === runTicket) results.loading = false }
 }

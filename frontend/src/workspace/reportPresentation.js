@@ -152,12 +152,20 @@ function fromFeedTest(d) {
     ])
   }
 }
-function fromAgentStats(d) {
-  const rows = (Array.isArray(d) ? d : d.agents || []).filter((a) => num(a.total_actions) !== null)
+// index: the run's persona_index (config.json). Brand, community and other accounts are tagged, and only persona rows
+// count as people. A row whose agent_id the index does not list is not a persona, so it counts as an account (untagged).
+// Without an index the rows cannot be told apart, so they are counted together.
+function fromAgentStats(d, index) {
+  const all = (Array.isArray(d) ? d : d.agents || []).filter((a) => num(a.total_actions) !== null)
+  const kind = Array.isArray(index) ? new Map(index.map((p) => [String(p.agent_id), p.kind || 'persona'])) : null
+  const tag = (a) => { const k = kind?.get(String(a.agent_id)); return k && k !== 'persona' ? (k === 'community' ? 'Community account' : 'Brand account') : '' }
+  const people = kind ? all.filter((a) => kind.get(String(a.agent_id)) === 'persona') : all
+  const accounts = kind ? all.filter((a) => kind.get(String(a.agent_id)) !== 'persona') : []
+  const top = [...all].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15)
   return {
-    intro: 'How active each simulated person and account (brand, communities) was on the simulated social sites.',
-    cards: compact([card('People and accounts', rows.length), card('Actions in total', rows.reduce((t, a) => t + a.total_actions, 0))]),
-    sections: compact([rows.length && { type: 'bars', title: 'Most active people and accounts', unit: '', rows: [...rows].sort((a, b) => b.total_actions - a.total_actions).slice(0, 15).map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
+    intro: kind ? 'How active each simulated person was on the simulated social sites. Brand and community accounts are tagged and are not buyers.' : 'How active each simulated person and account (brand, communities) was on the simulated social sites.',
+    cards: compact([card(kind ? 'Simulated people' : 'People and accounts', kind ? people.length : all.length), kind && accounts.length ? card('Accounts (not buyers)', accounts.length) : null, card('Actions in total', all.reduce((t, a) => t + a.total_actions, 0))]),
+    sections: compact([all.length && { type: 'bars', title: 'Most active people and accounts', unit: '', rows: top.map((a) => ({ label: a.agent_name || `Person ${a.agent_id}`, value: a.total_actions, note: compact([tag(a), a.twitter_actions && `${a.twitter_actions} feed`, a.reddit_actions && `${a.reddit_actions} forum`]).join(' · ') })) }])
   }
 }
 function fromConfig(d) {
@@ -177,11 +185,11 @@ function fromConfig(d) {
 const PRESENTERS = { 'summary.json': fromSummary, 'survey.json': fromSurvey, 'analyst_panel.json': fromAnalysts, 'action_plan.json': fromActionPlan, 'market_report.json': fromMarketReport, 'pitch.json': fromPitch, 'ideas.json': fromIdeas, 'feed_test.json': fromFeedTest, 'agent_stats.json': fromAgentStats, 'config.json': fromConfig }
 
 /** A readable version of a saved report, or null when the file has no dedicated layout (the generic view is used). */
-export function presentReport(file, data) {
+export function presentReport(file, data, index = null) {
   const fn = PRESENTERS[file]
   if (!fn || !data || typeof data !== 'object') return null
   try {
-    const out = fn(data)
+    const out = fn(data, index)
     out.sections = (out.sections || []).filter((s) => s && (s.type !== 'list' || s.items?.length) && (s.type !== 'quotes' || s.items?.length) && (s.type !== 'cards' || s.items?.length))
     return out.cards.length || out.sections.length ? out : null
   } catch {

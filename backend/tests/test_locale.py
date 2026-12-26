@@ -27,6 +27,17 @@ def test_regional_tag_beats_later_full_tag(app):
         assert get_locale() == 'en'
 
 
+def test_q_zero_tag_is_not_acceptable(app):
+    # q=0 means "not acceptable" (RFC 9110), so zh must not be chosen even
+    # though it comes first.
+    with app.test_request_context(headers={'Accept-Language': 'zh;q=0, en'}):
+        assert get_locale() == 'en'
+    with app.test_request_context(headers={'Accept-Language': 'zh-CN;q=0.0,zh;Q=0.000'}):
+        assert get_locale() == 'en'
+    with app.test_request_context(headers={'Accept-Language': 'en;q=0,zh;q=0.5'}):
+        assert get_locale() == 'zh'
+
+
 def test_missing_header_defaults_to_en(app):
     with app.test_request_context():
         assert get_locale() == 'en'
@@ -64,3 +75,12 @@ def test_thread_locale_outside_request_is_validated():
         assert t('common.confirm') == 'Confirm'
     finally:
         set_locale('en')
+
+
+def test_t_does_not_refill_placeholders_inside_values(app):
+    # A user-supplied value that looks like a slot stays as typed.
+    with app.test_request_context():
+        assert t('api.unknownScript', name='{allowed}', allowed='a, b') == (
+            'Unknown script: {allowed}. Available: a, b'
+        )
+        assert t('step5.selectedCount', selected=2) == 'Selected 2 / {total}'

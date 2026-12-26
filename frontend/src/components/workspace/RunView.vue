@@ -98,10 +98,11 @@
           <p class="sr-only" role="status" aria-live="polite">{{ lastAnnouncement }}</p>
 
           <div class="ws-dock">
-            <div v-if="showSuggest" class="ws-suggest" role="listbox" aria-label="Suggested questions">
+            <div v-if="showSuggest" :id="`${tabId}-suggest`" class="ws-suggest" role="listbox" aria-label="Suggested questions">
               <button
                 v-for="(s, i) in suggestions"
                 :key="s"
+                :id="`${tabId}-suggest-${i}`"
                 role="option"
                 :aria-selected="i === active"
                 @mousedown.prevent="ask(s)"
@@ -114,6 +115,11 @@
               <textarea
                 id="ws-ask"
                 v-model="draft"
+                role="combobox"
+                aria-haspopup="listbox"
+                :aria-expanded="showSuggest ? 'true' : 'false'"
+                :aria-controls="showSuggest ? `${tabId}-suggest` : undefined"
+                :aria-activedescendant="showSuggest ? `${tabId}-suggest-${Math.min(active, suggestions.length - 1)}` : undefined"
                 rows="2"
                 :placeholder="placeholder"
                 @focus="focused = true"

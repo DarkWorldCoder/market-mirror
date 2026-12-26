@@ -47,7 +47,7 @@ import { Compass, Ellipsis, Locate, Maximize2, Minimize2, Minus, Plus, WifiOff }
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { countries } from '../../workspace/audienceGeography'
 import { greatCircle } from '../../workspace/cityPlace'
-import { DEFAULT_MAP_CONFIG, allowedBasemap, loadMapConfig } from '../../workspace/mapConfig'
+import { DEFAULT_MAP_CONFIG, allowedBasemap, isStyleResponseParseFailure, isTileFailure, loadMapConfig, tileErrorSource } from '../../workspace/mapConfig'
 import { canGoFullscreen } from '../../workspace/fullscreen'
 import { headFeatures, headsDue } from '../../workspace/mapHeads'
 
@@ -71,7 +71,7 @@ const mapState = ref('loading'), compact = ref(false), menuOpen = ref(false), ca
 const COMPACT_WIDTH = 600, COMPACT_HEIGHT = 330
 const map = shallowRef(null)
 let m = null // the MapLibre map; `map` mirrors it for the template
-let maplibre = null, popup = null, raf = 0, disposed = false, fitted = false, styleKey = '', observer = null, rootObserver = null, attribFolded = false
+let maplibre = null, popup = null, raf = 0, disposed = false, fitted = false, styleKey = '', pendingStyleUrl = '', observer = null, rootObserver = null, attribFolded = false
 let headsAt = -Infinity // time of the last mm-heads update (throttled, see mapHeads.js)
 const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
 
@@ -104,11 +104,7 @@ function satelliteStyle() {
   })
 }
 function fromTileHost(src) {
-  if (!src) return false
-  if (/openfreemap|gibs|openmaptiles|style/i.test(src)) return true
-  return [cfg.streets, cfg.dark, cfg.satellite].some((u) => {
-    try { return u && src.includes(new URL(u.replace(/[{}]/g, ''), location.href).host) } catch { return false }
-  })
+  return isTileFailure(src, cfg, location.href)
 }
 function resolvedBasemap() {
   if (fellBack.value) return 'simple'
@@ -298,8 +294,10 @@ function applyStyle() {
   const key = `${kind}:${props.theme}`
   if (key === styleKey) return
   styleKey = key
+  const style = styleFor(kind)
+  pendingStyleUrl = typeof style === 'string' ? style : ''
   mapState.value = 'loading'
-  m.setStyle(styleFor(kind), { diff: false })
+  m.setStyle(style, { diff: false })
 }
 
 async function init() {
@@ -317,9 +315,11 @@ async function init() {
   try {
     const kind = resolvedBasemap()
     styleKey = `${kind}:${props.theme}`
+    const style = styleFor(kind)
+    pendingStyleUrl = typeof style === 'string' ? style : ''
     // on touch screens a one-finger drag scrolls the page; two fingers move the map (read when the map starts, so a device that changes its primary pointer is handled)
     const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
-    m = new maplibre.Map({ container: el.value, style: styleFor(kind), center: [20, 20], zoom: 1.2, attributionControl: { compact: true },
+    m = new maplibre.Map({ container: el.value, style, center: [20, 20], zoom: 1.2, attributionControl: { compact: true },
       cooperativeGestures: touch, dragRotate: true, maxPitch: 65, renderWorldCopies: !props.globe })
   } catch (err) {
     console.warn('Map could not start:', err?.message || err)
@@ -339,7 +339,7 @@ async function init() {
   m.on('rotate', () => { bearing.value = m.getBearing() })
   m.on('pitchend', () => { tilted.value = m.getPitch() > 5 })
   popup = new maplibre.Popup({ closeButton: false, closeOnClick: false, offset: 10, className: 'rwm-pop' })
-  m.on('style.load', () => { clearDonuts(); applyProjection(); addLayers(); setData() })
+  m.on('style.load', () => { pendingStyleUrl = ''; clearDonuts(); applyProjection(); addLayers(); setData() })
   // street styles reference a few icons we do not need; give them a blank image instead of a console warning
   const blank = { width: 1, height: 1, data: new Uint8Array(4) }
   if (m.setMissingStyleImageResolver) m.setMissingStyleImageResolver((id) => { if (!m.hasImage(id)) m.addImage(id, blank) })
@@ -348,11 +348,13 @@ async function init() {
   m.on('sourcedata', (e) => { if (e.sourceId === 'mm-people' && e.isSourceLoaded) queueDonuts() })
   m.on('error', (e) => {
     // a street style that cannot load (offline, blocked, or the tile host is down) falls back to the offline map
-    const src = String(e?.sourceId || e?.error?.url || e?.error?.message || '')
+    const currentStyle = m.getStyle()
+    const src = tileErrorSource(e, currentStyle)
+    const styleParseFailure = isStyleResponseParseFailure(e, pendingStyleUrl)
     // our own people, arcs and heat layers are not tiles; their errors must not switch the map to offline
     if (/^mm-/.test(e?.sourceId || '') || /layers\.mm-/.test(e?.error?.message || '')) { console.warn('Map layer error:', e?.error?.message || e); return }
-    if (!fellBack.value && resolvedBasemap() !== 'simple' && (!m.isStyleLoaded() || fromTileHost(src))) {
-      console.warn('Street map did not load; showing the offline map.', src || e?.error?.message || '')
+    if (!fellBack.value && resolvedBasemap() !== 'simple' && (styleParseFailure || fromTileHost(src))) {
+      console.warn('Street map did not load; showing the offline map.', styleParseFailure ? pendingStyleUrl : src || e?.error?.message || '')
       fellBack.value = true
       emit('basemap-fallback')
       applyStyle()
@@ -405,7 +407,7 @@ const onFull = () => { isFull.value = document.fullscreenElement === root.value;
 /** Fly to a place; used by the place list and the person picker. */
 function flyTo(lon, lat, zoom = 6) { m?.flyTo({ center: [lon, lat], zoom, duration: reduced ? 0 : 1400, essential: true }) }
 function fitAll() { fitted = false; fit(true) }
-defineExpose({ flyTo, fit: fitAll })
+defineExpose({ flyTo, fit: fitAll, retryTiles })
 
 watch(() => [props.points, props.arcs, props.pulses], setData)
 watch(() => props.basemap, () => { if (fellBack.value) retryTiles(); else applyStyle() })

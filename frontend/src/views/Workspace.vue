@@ -159,7 +159,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { LoaderCircle, MoreHorizontal, Pencil, Brain, Cpu, Database, FileText, Globe, Mail, FlaskConical, Lightbulb, Target, Image, Camera, ClipboardList, ShieldCheck, Scale, Wallet, Network, Mic, Tag, Route, Workflow, GitCompare, Layers, Clock, BookOpen, ArrowUpRight, UsersRound, Megaphone, Compass, Sparkles, LayoutDashboard, MessageSquare, ChartNoAxesCombined, FolderOpen, Shapes, Plug, Split, Plus, Search, X, ChevronDown, Settings2, Sun, Moon, Menu, Trash2, Archive, CircleAlert, ChevronRight, ChevronsUpDown, Keyboard, MessageSquareQuote, Activity, Newspaper, Map as MapIcon, PanelTop, Earth, Gauge, ScanSearch, WandSparkles } from 'lucide-vue-next'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '../components/ui/dropdown-menu'
 import LoadingSkeleton from '../components/workspace/LoadingSkeleton.vue'
-import { RUN_CARD_TABS, runHeading, tabForView } from '../workspace/runCard.js'
+import { RUN_CARD_TABS, runHeading, runPageTab, tabForView } from '../workspace/runCard.js'
 import { runLink } from '../router/index.js'
 import { featureCatalog, featureGroups, searchFeatures, loadCustomSkills, customSkillError } from '../workspace/featureCatalog'
 import CustomSkillDialog from '../components/workspace/CustomSkillDialog.vue'
@@ -266,7 +266,8 @@ const chatLink = (c) => ({ path: '/', query: { chat: c.id, ...(c.project ? { pro
 function isOpenRun(name) { return route.params.run === name || currentChat.value?.run === name }
 // The run card tab shown last in this chat, so the sidebar can mark it (#676).
 const openRunTab = computed(() => {
-  if (view.value === 'run') return ''
+  // the saved run page keeps its tab in ?view= (RunView.vue)
+  if (view.value === 'run') return runPageTab(route.query.view)
   const card = [...(currentChat.value?.messages || [])].reverse().find(m => m?.run_card?.run === currentChat.value?.run)?.run_card
   return card ? tabForView(card.tab) : ''
 })

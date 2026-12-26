@@ -34,6 +34,8 @@ The workspace a job counts against comes from the resolved caller (`app/auth.py`
 `X-MM-Workspace` header, and only one that exists in the workspace database. Everyone else, and any unknown name,
 counts as `local`. Neither the header nor a body field can move a session's jobs into another workspace.
 
+Each job also carries a `tag`: the owner of the Autopilot step whose CLI queued it, taken only from a token the server issued (`X-MM-Job-Token`, kept as a hash in `job_tokens`). Autopilot uses it to stop exactly its own step's work.
+
 ## Why SQLite and not Redis/RQ, Celery or Postgres (for now)
 
 - The local app stays one command. No broker to install or run.

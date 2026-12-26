@@ -205,8 +205,11 @@ def brief_card(bundle: Dict[str, Any], mk: Dict[str, Any], decision: Optional[Di
         numbers.append((ui.pct_ci(o["convert_yes"], int(mk.get("answered") or 0)), f"would {goal}"))
         if ssr.get("purchase"):
             numbers.append((f'{ssr["purchase"]["mean"]:.1f}/5', "purchase intent"))
+        elif ui.num((ssr.get("trust") or {}).get("mean")) is not None:
+            # same source as the At a glance tile (kpi_strip): the free-text mean on 1-5 when saved (#668)
+            numbers.append((f'{ui.fnum(ssr["trust"]["mean"], ".1f", "/5")}', "trust, from free text"))
         elif o.get("trust") is not None:
-            numbers.append((f'{o["trust"]}/10', "trust"))
+            numbers.append((f'{o["trust"]}/10', "trust, stated"))
     fb = feed_best(bundle)
     if fb and fb["m"].get("expected_ctr") is not None:
         numbers.append((f'{fb["m"]["expected_ctr"]:g}%', f'expected CTR, {fb["id"]}'))
