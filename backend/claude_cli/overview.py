@@ -172,23 +172,23 @@ def kpi_strip(bundle: Dict[str, Any], mk: Dict[str, Any]) -> str:
 
 
 _MONEY = re.compile(r"(\d[\d,]*(?:\.\d+)?)")
-_CUR = re.compile(r"\b([A-Z]{3})\b|([$€£₹])")
+# three capitals are a currency code, except the words a budget is often written with
+_CUR = re.compile(r"\b(?!(?:CPA|CPC|CPL|CPM|MAX|MIN|PER)\b)([A-Z]{3})\b|([$€£₹])")
 
 
 def _budget_total(ads: List[Dict[str, Any]]) -> str:
-    total, cur = 0.0, ""
+    """The ad budgets added up per currency as written, in order of appearance: "$500 + EUR 300" (#303)."""
+    totals: Dict[str, float] = {}
     for ad in ads:
         b = str(ad.get("budget") or "")
         m = _MONEY.search(b)
         if not m:
             continue
-        total += float(m.group(1).replace(",", ""))
-        if not cur:
-            c = _CUR.search(b)
-            cur = (c.group(1) or c.group(2)) if c else ""
-    if not total:
-        return ""
-    return f"{cur} {_num(total)}".strip() if len(cur) == 3 else f"{cur}{_num(total)}"
+        c = _CUR.search(b)
+        cur = (c.group(1) or c.group(2)) if c else ""
+        totals[cur] = totals.get(cur, 0.0) + float(m.group(1).replace(",", ""))
+    return " + ".join(f"{cur} {_num(total)}" if len(cur) == 3 else f"{cur}{_num(total)}"
+                      for cur, total in totals.items() if total)
 
 
 def brief_card(bundle: Dict[str, Any], mk: Dict[str, Any], decision: Optional[Dict[str, Any]]) -> str:
