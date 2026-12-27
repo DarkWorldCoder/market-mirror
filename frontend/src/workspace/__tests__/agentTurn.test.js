@@ -49,10 +49,12 @@ for (const detail of ['Failed to fetch', 'NetworkError when attempting to fetch 
   test(`an agent turn explains a dropped connection: ${detail}`, async (t) => {
     t.mock.method(globalThis, 'fetch', async () => { throw new TypeError(detail) })
     const message = agentReply('reply')
+    message.agent.cards.push({ type: 'tool', status: 'running', job_id: 'job' })
 
     assert.equal(await runAgentTurn({ message, body: {} }), null)
     assert.equal(message.agent.status, 'error')
     assert.equal(message.agent.error.message, 'The connection was interrupted. Try again.')
+    assert.equal(message.agent.cards[0].status, 'interrupted')
   })
 }
 

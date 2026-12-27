@@ -666,13 +666,13 @@ function stampNew() { const now = Date.now(); for (const m of messages.value) if
 const isoTime = (t) => { try { return new Date(t).toISOString() } catch { return '' } }
 const fullTime = (t) => new Date(t).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 function shortTime(t) { const d = new Date(t), today = new Date(); return d.toDateString() === today.toDateString() ? d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : d.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) }
-function persist() {
+function persist(projectId = activeProject.value?.id || null) {
  if (!conversationId.value || !messages.value.length) return
  stampNew()
  try {
   const previous = stored().find(c => c.id === conversationId.value)
   const chats = stored().filter(c => c.id !== conversationId.value)
-  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value.map(messageForSave), run: selectedRun.value, model: selectedModel.value, project: activeProject.value?.id || null })
+  chats.unshift({ id: conversationId.value, customTitle: previous?.customTitle, ...(previous?.pinned ? { pinned: true } : {}), title: previous?.customTitle || evidenceChatTitle() || messages.value.find(m => m.role === 'user')?.content.slice(0, 80) || 'New chat', connectorTools: connectorTools.value, answerMode: answerMode.value, teamAgents: teamAgents.value, teamModels: teamModels.value, updated: Date.now(), messages: messages.value.map(messageForSave), run: selectedRun.value, model: selectedModel.value, project: projectId })
   localStorage.setItem(STORE, JSON.stringify(chats))
   window.dispatchEvent(new Event('mm-chats-updated'))
  } catch { error.value = 'This browser could not save chat history. You can keep chatting in this session.' }
@@ -687,16 +687,18 @@ function restoreMessages(list) {
  messages.value = saved
  messages.value.forEach(recoverAgentReply)
 }
-function abortConversation({ stopping = false } = {}) {
+function abortConversation({ stopping = false, projectId } = {}) {
  ticket++
  const interrupted = busy.value && interruptAgentReply(messages.value.at(-1))
- if (interrupted || stopping) persist()
+ if (interrupted || stopping) persist(projectId)
  controller?.abort()
  busy.value = false
 }
 function openConversation() {
  if (route.query.chat && route.query.chat === conversationId.value) return
- abortConversation(); error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
+ const outgoing = conversationId.value ? stored().find(chat => chat.id === conversationId.value) : null
+ const outgoingProject = activeProject.value?.id || outgoing?.project || null
+ abortConversation({ projectId: outgoingProject }); error.value = ''; context.value = null; draft.value = ''; skillsDismissed.value = false
  selectedPage.value = null
  selectedRunReview.value = null
  webPreviewOpen.value = false

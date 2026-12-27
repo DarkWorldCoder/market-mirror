@@ -8,6 +8,12 @@ export function agentReply(id) {
   return { id, role: 'assistant', content: '', agent: newTurnState() }
 }
 
+function interruptRunningTools(turn) {
+  for (const card of turn?.cards || []) {
+    if (card.type === 'tool' && card.status === 'running') card.status = 'interrupted'
+  }
+}
+
 // A saved turn has no stream to finish it. Don't infer that a server job was cancelled.
 export function interruptAgentReply(message) {
   const turn = message?.agent
@@ -15,9 +21,7 @@ export function interruptAgentReply(message) {
   turn.status = 'error'
   turn.error = { message: 'This response was interrupted. Jobs already started may still be running.', actions: [] }
   turn.pending = null
-  for (const card of turn.cards || []) {
-    if (card.type === 'tool' && card.status === 'running') card.status = 'interrupted'
-  }
+  interruptRunningTools(turn)
   return true
 }
 
@@ -75,6 +79,7 @@ export async function runAgentTurn({ message, body, signal, onChange }) {
       }
       message.agent.status = 'error'
       message.agent.error = { message: explanation, actions: error.actions || [] }
+      interruptRunningTools(message.agent)
     }
     return null
   } finally {
