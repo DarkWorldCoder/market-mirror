@@ -40,6 +40,19 @@ class BriefBudgetTotalTests(unittest.TestCase):
         self.assertEqual(self._heading("$500", "300"), "Budget plan · $500 + 300")
         self.assertEqual(self._heading("500", "300"), "Budget plan · 800")
 
+    def test_the_amount_is_the_number_next_to_the_currency(self):
+        for budget, total in {
+            "Q3 budget $500": "$500", "Q3 EUR 300": "EUR 300", "2 weeks, EUR 300": "EUR 300", "2 weeks, 300 EUR": "EUR 300",
+            "$500, 2 weeks": "$500", "500 USD 2 weeks": "USD 500", "3 ads at $50": "$50", "300 per week in EUR": "EUR 300",
+            "USD plan for Q3, €300": "€300",
+        }.items():
+            with self.subTest(budget):
+                self.assertEqual(self._heading(budget), f"Budget plan · {total}")
+
+    def test_a_decimal_comma_is_not_a_thousands_separator(self):
+        self.assertEqual(self._heading("€500,50", "€0,5"), "Budget plan · €501")
+        self.assertEqual(self._heading("$500,000", "$1,50,000"), "Budget plan · $650,000")
+
     def test_budgets_without_an_amount_are_left_out(self):
         self.assertEqual(self._heading("to be decided", None, "EUR 300"), "Budget plan · EUR 300")
         self.assertEqual(self._heading("$0", "EUR 300"), "Budget plan · EUR 300")
