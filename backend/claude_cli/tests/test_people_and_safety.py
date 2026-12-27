@@ -157,6 +157,28 @@ class ProvenanceTests(unittest.TestCase):
         self.assertNotIn("{", text)
 
 
+class CsvDownloadTests(unittest.TestCase):
+    def test_feed_text_and_dynamic_headers_keep_their_columns(self):
+        for value in ("=1+2", "+note", "-note", "@name", "  =1", "\t+1", "\r-2", "\n@name", "\ufeff＝1"):
+            with self.subTest(value=value):
+                row = {"quote": value, "+field": -3, "data": ["café", "tea"], "extra": "ignored"}
+                text = feed_view._csv([row], ["quote", "+field", "data", "missing"])
+                header, data = csv.reader(io.StringIO(text))
+                self.assertEqual(header, ["quote", "'+field", "data", "missing"])
+                self.assertEqual(data, ["'" + value, "-3", '["café", "tea"]', ""])
+
+    def test_leads_escape_text_after_joining_and_keep_numeric_scores(self):
+        person = persona(1, name="@name", languages=["+one", "two"], city="A, B")
+        answer = {"main_objection": '=1, "two"\nthree', "trust": -1.5, "interest": 0}
+        text = report_view.leads_csv([person], {1: answer}, {1: -3})
+        (row,) = csv.DictReader(io.StringIO(text))
+        self.assertEqual(row["name"], "'@name")
+        self.assertEqual(row["languages"], "'+one / two")
+        self.assertEqual(row["city"], "A, B")
+        self.assertEqual(row["main_objection"], "'" + answer["main_objection"])
+        self.assertEqual((row["trust"], row["interest"], row["lead_score"]), ("-1.5", "0", "-3"))
+
+
 class ModelsCardTests(unittest.TestCase):
     def test_hidden_without_a_recorded_provider(self):
         bundle = {"config": {"persona_index": [UNKNOWN, persona(5)]}}

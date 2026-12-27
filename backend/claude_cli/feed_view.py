@@ -553,9 +553,11 @@ def backtest_section(b: Dict[str, Any], chart, insight: Optional[str] = None) ->
 def _csv(rows: List[Dict[str, Any]], cols: List[str]) -> str:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
-    w.writeheader()
+    # Creative metrics can supply their own column names.
+    w.writerow({k: ui.csv_cell(k) for k in cols})
     for r in rows:
-        w.writerow({k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v) for k, v in r.items()})
+        w.writerow({k: json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else ui.csv_cell(v)
+                    for k, v in r.items()})
     return buf.getvalue()
 
 

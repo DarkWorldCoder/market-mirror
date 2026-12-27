@@ -34,6 +34,15 @@ def esc(v: Any) -> str:
     return _html.escape("" if v is None else str(v), quote=True)
 
 
+def csv_cell(value: Any) -> Any:
+    """Mark formula-like text as literal before CSV quoting, keeping numbers numeric."""
+    if isinstance(value, str) and value.lstrip(" \ufeff").startswith(
+        ("=", "+", "-", "@", "\t", "\r", "\n", "＝", "＋", "－", "＠")
+    ):
+        return "'" + value
+    return value
+
+
 def trunc(s: Any, n: int, collapse: bool = False) -> str:
     """Cut to n chars with an ellipsis. ``collapse`` folds whitespace runs (for tooltips)."""
     s = "" if s is None else str(s)

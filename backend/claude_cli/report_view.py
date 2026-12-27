@@ -522,11 +522,12 @@ def leads_csv(index: List[Dict[str, Any]], survey_by_agent: Dict[Any, Dict[str, 
         sv = survey_by_agent.get(aid) or {}
         prov = r.get("provenance")
         profile = prov.get("profile") if isinstance(prov, dict) else prov if isinstance(prov, str) else ""
-        w.writerow([aid, r.get("name"), r.get("segment"), r.get("country"), r.get("city"), r.get("age"), r.get("occupation"),
-                    ui.persona_provider(r), ui.persona_provenance(r), profile or "",
-                    leads.get(aid, ""), sv.get("would_convert", ""), sv.get("interest", ""), sv.get("trust", ""),
-                    sv.get("main_objection", ""), " / ".join(map(str, r.get("languages") or [])),
-                    " / ".join(map(str, r.get("communities") or []))])
+        cells = [aid, r.get("name"), r.get("segment"), r.get("country"), r.get("city"), r.get("age"), r.get("occupation"),
+                 ui.persona_provider(r), ui.persona_provenance(r), profile or "",
+                 leads.get(aid, ""), sv.get("would_convert", ""), sv.get("interest", ""), sv.get("trust", ""),
+                 sv.get("main_objection", ""), " / ".join(map(str, r.get("languages") or [])),
+                 " / ".join(map(str, r.get("communities") or []))]
+        w.writerow(ui.csv_cell(value) for value in cells)
     return buf.getvalue()
 
 
