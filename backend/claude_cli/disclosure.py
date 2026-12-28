@@ -110,6 +110,7 @@ def markdown(bundle: Dict[str, Any]) -> str:
              "This is a simulation, not a poll or a survey of real people. Read every number as a direction.", ""]
     lines += [f"- **{k}:** {v}" for k, v in facts(bundle)]
     lines += ["", "## Known limits", ""] + [f"- {x}" for x in KNOWN_LIMITS]
+    lines += ["", "See [how the evidence grade is computed](https://github.com/DarkWorldCoder/market-mirror/blob/main/docs/EVIDENCE_GRADE.md)."]
     lines += ["", "Disclosure items follow AAPOR's 2026 report on responsible AI in survey research and ESOMAR's 20 "
                   "questions for buyers of AI-based services.", ""]
     return "\n".join(lines)
