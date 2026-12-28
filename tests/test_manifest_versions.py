@@ -1,6 +1,7 @@
 """Every manifest shows the same version as the PyPI package."""
 
 import json
+import os
 import re
 import unittest
 from pathlib import Path
@@ -32,6 +33,20 @@ def _mcp_server_version():
 
 
 class ManifestVersionTest(unittest.TestCase):
+    def test_gemini_extension_paths_exist(self):
+        manifest = _json("gemini-extension.json")
+        server = manifest["mcpServers"]["market-mirror"]
+        args = server["args"]
+        scripts = [arg for arg in args if arg.endswith(".py")]
+        self.assertEqual(len(scripts), 1, "Expected one Python MCP launcher")
+        script = Path(scripts[0].replace("${extensionPath}", str(ROOT)).replace("${/}", os.sep))
+        self.assertTrue(script.is_absolute(), "Launcher must resolve against extensionPath")
+        self.assertTrue(script.is_file(), f"Missing Gemini launcher: {script}")
+        self.assertIn(ROOT, script.resolve().parents, "Launcher must be inside the repository")
+        context = (ROOT / manifest["contextFileName"]).resolve()
+        self.assertTrue(context.is_file(), f"Missing Gemini context file: {context}")
+        self.assertIn(ROOT, context.parents, "Context file must be inside the repository")
+
     def test_manifests_share_the_release_version(self):
         expected = _pyproject_version()
         server = _json("server.json")
