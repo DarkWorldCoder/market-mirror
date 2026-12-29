@@ -171,24 +171,44 @@ def kpi_strip(bundle: Dict[str, Any], mk: Dict[str, Any]) -> str:
     return '<div class="kpi-strip">' + "".join(tiles) + "</div>"
 
 
-_MONEY = re.compile(r"(\d[\d,]*(?:\.\d+)?)")
-_CUR = re.compile(r"\b([A-Z]{3})\b|([$€£₹])")
+_MONEY = re.compile(r"\d[\d,]*(?:\.\d+)?")
+# three capitals are a currency code, except the words a budget is often written with
+_CODE = r"\b(?!(?:CPA|CPC|CPL|CPM|MAX|MIN|PER)\b)([A-Z]{3})\b"
+_CUR = re.compile(rf"{_CODE}|([$€£₹])")
+_CUR_BEFORE = re.compile(rf"(?:{_CODE}\s*)?([$€£₹])?\s*$")
+_CUR_AFTER = re.compile(rf"\s*(?:{_CODE}|([$€£₹]))")
+
+
+def _budget_amount(budget: str) -> Optional[Tuple[str, float]]:
+    """Currency and amount of one budget: the first number written next to a currency ("Q3 budget $500" is $500),
+    else the first number."""
+    numbers = list(_MONEY.finditer(budget))
+    if not numbers:
+        return None
+    number, cur = numbers[0], _CUR.search(budget)
+    for m in numbers:
+        if budget[:m.start()][-1:].isalpha():  # the 3 in "Q3"
+            continue
+        near = _CUR_BEFORE.search(budget[:m.start()])
+        if not (near and any(near.groups())):
+            near = _CUR_AFTER.match(budget[m.end():])
+        if near:
+            number, cur = m, near
+            break
+    # "500,50" has a decimal comma, "1,500" does not
+    value = float(re.sub(r",(\d{1,2})$", r".\1", number.group()).replace(",", ""))
+    return (cur.group(1) or cur.group(2)) if cur else "", value
 
 
 def _budget_total(ads: List[Dict[str, Any]]) -> str:
-    total, cur = 0.0, ""
+    """The ad budgets added up per currency as written, in order of appearance: "$500 + EUR 300" (#303)."""
+    totals: Dict[str, float] = {}
     for ad in ads:
-        b = str(ad.get("budget") or "")
-        m = _MONEY.search(b)
-        if not m:
-            continue
-        total += float(m.group(1).replace(",", ""))
-        if not cur:
-            c = _CUR.search(b)
-            cur = (c.group(1) or c.group(2)) if c else ""
-    if not total:
-        return ""
-    return f"{cur} {_num(total)}".strip() if len(cur) == 3 else f"{cur}{_num(total)}"
+        found = _budget_amount(str(ad.get("budget") or ""))
+        if found:
+            totals[found[0]] = totals.get(found[0], 0.0) + found[1]
+    return " + ".join(f"{cur} {_num(total)}" if len(cur) == 3 else f"{cur}{_num(total)}"
+                      for cur, total in totals.items() if total)
 
 
 def brief_card(bundle: Dict[str, Any], mk: Dict[str, Any], decision: Optional[Dict[str, Any]]) -> str:
