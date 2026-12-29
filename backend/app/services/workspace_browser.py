@@ -20,7 +20,9 @@ from .workspace_connectors import _is_public
 
 _ACTIVE = threading.Semaphore(1)
 _ID = re.compile(r"^br_[a-f0-9]{24}$")
-_INSTALL = "Browser support is not installed or unavailable. Install the backend browser extra and Chromium with: uv sync --extra browser && uv run python -m playwright install chromium. The server must support Chromium sandboxing."
+VIEWPORTS = {"desktop": {"width": 1280, "height": 800}, "tablet": {"width": 820, "height": 1180},
+             "phone": {"width": 390, "height": 844}}
+_INSTALL = "Browser support is not installed or unavailable. Install the backend browser extra and Chromium with: cd backend && uv sync --extra browser --inexact && uv run --no-sync python -m playwright install chromium. The server must support Chromium sandboxing."
 
 
 @contextmanager
@@ -128,8 +130,12 @@ def _route(route, budget, events):
 
 
 def observe(value):
-    if not isinstance(value, dict) or set(value) - {"url"} or not isinstance(value.get("url"), str) or len(value["url"]) > 2048:
+    if not isinstance(value, dict) or set(value) - {"url", "viewport"} or not isinstance(value.get("url"), str) or len(value["url"]) > 2048:
         raise ValueError("Provide a public page URL of at most 2048 characters")
+    viewport_name = value.get("viewport", "desktop")
+    if not isinstance(viewport_name, str) or viewport_name not in VIEWPORTS:
+        raise ValueError("Viewport must be desktop, tablet or phone")
+    viewport = VIEWPORTS[viewport_name]
     url = validate_url(value["url"], resolve=False)
     try:
         from playwright.sync_api import sync_playwright
@@ -153,7 +159,8 @@ def observe(value):
                 raise ValueError(_INSTALL) from None
             try:
                 context = browser.new_context(java_script_enabled=False, service_workers="block", accept_downloads=False,
-                                              viewport={"width": 1280, "height": 800}, ignore_https_errors=False)
+                                              viewport=dict(viewport), is_mobile=viewport_name == "phone",
+                                              has_touch=viewport_name != "desktop", ignore_https_errors=False)
                 context.route("**/*", lambda route: _route(route, budget, events))
                 if hasattr(context, "route_web_socket"):
                     context.route_web_socket("**/*", lambda socket_route: socket_route.close())
@@ -184,8 +191,8 @@ def observe(value):
                     events.append({"type": "capture", "detail": f"Captured {label.lower()} screenshot."})
                 capture(0, "Page top")
                 height = page.evaluate("document.documentElement.scrollHeight")
-                if height > 800:
-                    page.evaluate("window.scrollTo(0,640)")
+                if height > viewport["height"]:
+                    page.evaluate(f"window.scrollTo(0,{int(viewport['height'] * 0.8)})")
                     position = page.evaluate("window.scrollY")
                     events.append({"type": "scroll", "detail": f"Scrolled down {int(position)} pixels."})
                     capture(1, "After scrolling")
@@ -193,7 +200,7 @@ def observe(value):
                 browser.close()
         result = {"session_id": session_id, "url": final_url, "title": title, "text": text, "text_truncated": text_truncated,
                   "screenshot": screenshots[0]["url"], "screenshots": screenshots, "events": events, "links": links,
-                  "mode": "read_only_snapshot", "javascript": False, "status_code": navigation.status if navigation else None, "created_at": time.time(), "requests": budget["requests"]}
+                  "mode": "read_only_snapshot", "viewport": viewport_name, "javascript": False, "status_code": navigation.status if navigation else None, "created_at": time.time(), "requests": budget["requests"]}
         path = folder / "observation.json"
         path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
         os.chmod(path, 0o600)

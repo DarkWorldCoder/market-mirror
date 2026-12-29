@@ -110,12 +110,22 @@ class BoundedThreadedWSGIServer(ThreadedWSGIServer):
         self._slots.release()
 
 
+def _stop_browser_install() -> None:
+    """A browser preview install runs in its own process group, so it never gets the server's signals: end it here."""
+    try:
+        from app.services.browser_support import stop_running_installs
+        stop_running_installs()
+    except Exception:  # noqa: BLE001 - shutdown must continue
+        log.exception("browser install cleanup failed during shutdown")
+
+
 def _cleanup_simulations() -> None:
     try:
         from app.services.simulation_runner import SimulationRunner
         SimulationRunner.cleanup_all_simulations()
     except Exception:  # noqa: BLE001 - shutdown must continue
         log.exception("simulation cleanup failed during shutdown")
+    _stop_browser_install()
 
 
 def install_shutdown_handlers(server: BoundedThreadedWSGIServer, cleanup=_cleanup_simulations):
@@ -145,6 +155,7 @@ def install_shutdown_handlers(server: BoundedThreadedWSGIServer, cleanup=_cleanu
     def _handler(signum, frame):
         if requested.is_set():
             log.warning("second signal %s: exiting now", signum)
+            _stop_browser_install()
             os._exit(128 + signum)
         requested.set()
         threading.Thread(target=_stop, args=(signum, frame), name="mm-shutdown", daemon=True).start()
