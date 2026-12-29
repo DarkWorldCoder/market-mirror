@@ -54,8 +54,17 @@ def person_text(p: Dict[str, Any]) -> str:
 
 
 def _price_num(v: Any) -> Optional[float]:
-    m = re.search(r"\d+(?:[.,]\d+)?", str(v).replace(",", ""))
-    return float(m.group(0)) if m else None
+    m = re.search(r"\d[\d,]*(?:\.\d+)?", str(v))
+    if not m:
+        return None
+    token = m.group(0)
+    # A single comma with one or two following digits is a decimal comma;
+    # retain the existing thousands-separator interpretation for 1,000.
+    if re.fullmatch(r"\d+,\d{1,2}", token):
+        token = token.replace(",", ".")
+    else:
+        token = token.replace(",", "")
+    return float(token)
 
 
 # --------------------------------------------------------------------------
