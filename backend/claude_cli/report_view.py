@@ -72,10 +72,28 @@ def enhance_report(html: str) -> Tuple[str, List[Tuple[str, str]]]:
     """Report HTML -> (html, contents): ids on <h2>, the decision paragraph as a lead block with a verdict pill,
     runs of "Example: Name, age, ..." bullets as small person cards."""
     toc: List[Tuple[str, str]] = []
+    used_ids: set[str] = set()
+    next_suffix: dict[str, int] = {}
+
+    def heading_stem(label: str, index: int) -> str:
+        plain = re.sub(r"<[^>]+>", "", label).lower()
+        return "rp-" + (re.sub(r"[^a-z0-9]+", "-", plain).strip("-") or str(index))
+
+    # Reserve unsuffixed IDs before assigning duplicates to preserve later headings.
+    stems = [heading_stem(match.group(1), i) for i, match in enumerate(_H2.finditer(html))]
+    reserved_ids = set(stems)
 
     def h2(m):
         label = m.group(1)
-        rid = "rp-" + (re.sub(r"[^a-z0-9]+", "-", re.sub(r"<[^>]+>", "", label).lower()).strip("-") or str(len(toc)))
+        stem = stems[len(toc)]
+        rid = stem
+        if rid in used_ids:
+            suffix = next_suffix.get(stem, 2)
+            while f"{stem}-{suffix}" in reserved_ids or f"{stem}-{suffix}" in used_ids:
+                suffix += 1
+            rid = f"{stem}-{suffix}"
+            next_suffix[stem] = suffix + 1
+        used_ids.add(rid)
         toc.append((rid, label))
         return f'<h2 id="{rid}">{label}</h2>'
     html = _H2.sub(h2, html)
