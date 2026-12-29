@@ -35,20 +35,21 @@ const plain = (s) => cap(text(s).replaceAll('_', ' '))
 const card = (label, value, note = '') => (value === null || value === undefined || value === '' ? null : { label, value: String(value), note })
 const compact = (list) => list.filter(Boolean)
 const votes = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, n]) => `${plain(k)} ${n}`).join(' · ') : '')
+const missingLast = (rows, desc = false) => [...rows].sort((a, b) => (a.value === null) - (b.value === null) || (desc ? (b.value ?? 0) - (a.value ?? 0) : 0))
 
 function fromSummary(d) {
   const mk = d.marketing || {}, o = mk.overall || {}, dec = d.decision || {}
   // one metric per chart: the stated chance only when every segment has it, otherwise the yes share for all
   const stated = (mk.by_segment || []).length > 0 && (mk.by_segment || []).every((s) => num(s.expected_convert_yes) !== null)
-  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(stated ? s.expected_convert_yes : s.convert_yes) ?? 0, note: s.n ? `n=${s.n}` : '' }))
+  const segments = (mk.by_segment || []).map((s) => ({ label: s.key || s.segment, value: num(stated ? s.expected_convert_yes : s.convert_yes), note: s.n ? `n=${s.n}` : '' }))
   return {
     intro: 'The overall verdict for this experiment and how each audience responded.',
     cards: compact([card('Decision', plain(dec.decision)), card('Simulated people', mk.people), num(mk.people) === null ? card('Agents in the social run', num(d.agents), 'people and accounts, not only buyers') : null,card('Would buy', pct(o.convert_yes)), card('Maybe', pct(o.convert_maybe)), card('Would not', pct(o.convert_no))]),
     sections: compact([
       dec.summary && { type: 'summary', title: 'In one line', text: dec.summary },
       // the bars use the chance people stated when every audience has it, which is not the same number as the yes share above
-      segments.length && { type: 'bars', title: stated ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: segments.sort((a, b) => b.value - a.value) },
-      (mk.objections || []).length && { type: 'bars', title: 'Why people said no', unit: '%', rows: mk.objections.map((x) => ({ label: x.label, value: num(x.share) ?? 0 })) },
+      segments.length && { type: 'bars', title: stated ? 'Chance of buying they stated, by audience' : 'Would buy, by audience', unit: '%', rows: missingLast(segments, true) },
+      (mk.objections || []).length && { type: 'bars', title: 'Why people said no', unit: '%', rows: missingLast(mk.objections.map((x) => ({ label: x.label, value: num(x.share) }))) },
       (mk.objections || []).some((x) => x.examples?.length) && { type: 'quotes', title: 'In their words', items: mk.objections.flatMap((x) => (x.examples || []).slice(0, 1)).slice(0, 4).map((e) => ({ text: e.text, who: [e.name, e.segment].filter(Boolean).join(' · ') })) }
     ])
   }
@@ -83,7 +84,7 @@ function fromAnalysts(d) {
       (c.best_audience || c.best_message) && { type: 'summary', title: 'Where they agree', highlight: true,
         text: compact([c.best_audience?.winner && `Best audience: ${c.best_audience.winner} (${c.best_audience.agreement}% agree)`, c.best_message?.winner && `Best message: ${c.best_message.winner} (${c.best_message.agreement}% agree)`, c.verdict && `Votes: ${votes(c.verdict.votes)}`]).join('\n') },
       analysts.length && { type: 'cards', title: 'Each analyst', items: analysts },
-      (c.themes || []).length && { type: 'bars', title: 'Themes they raised', unit: '%', rows: c.themes.map((t) => ({ label: t.theme, value: num(t.share) ?? 0, note: t.analysts ? `${t.analysts} analysts` : '' })) }
+      (c.themes || []).length && { type: 'bars', title: 'Themes they raised', unit: '%', rows: missingLast(c.themes.map((t) => ({ label: t.theme, value: num(t.share), note: t.analysts ? `${t.analysts} analysts` : '' }))) }
     ])
   }
 }
@@ -109,7 +110,7 @@ function fromMarketReport(d) {
       ex.headline && { type: 'summary', title: 'Headline', highlight: true, text: ex.headline },
       (ex.bullets || []).length && { type: 'list', title: 'Key points', items: ex.bullets },
       s.survey_results?.summary && { type: 'summary', title: 'Buyer survey', text: compact([s.survey_results.summary, s.survey_results.best_audience && `Best audience: ${s.survey_results.best_audience}`, s.survey_results.weakest_audience && `Weakest: ${s.survey_results.weakest_audience}`]).join('\n') },
-      (s.objections || []).length && { type: 'bars', title: 'Top objections', unit: '%', rows: s.objections.map((o) => ({ label: o.objection, value: num(o.share_pct) ?? 0 })) },
+      (s.objections || []).length && { type: 'bars', title: 'Top objections', unit: '%', rows: missingLast(s.objections.map((o) => ({ label: o.objection, value: num(o.share_pct) }))) },
       (s.objections || []).some((o) => o.quote) && { type: 'quotes', title: 'In their words', items: s.objections.filter((o) => o.quote).slice(0, 4).map((o) => ({ text: o.quote, who: o.who || '' })) },
       s.ad_results?.summary && { type: 'summary', title: 'Ads', text: compact([s.ad_results.summary, s.ad_results.winner && `Winner: ${s.ad_results.winner}`]).join('\n') },
       s.pricing?.summary && { type: 'summary', title: 'Pricing', text: compact([s.pricing.summary, s.pricing.range && `Range: ${s.pricing.range}`]).join('\n') },
@@ -124,8 +125,8 @@ function fromPitch(d) {
     intro: 'How simulated buyers reacted to the sales pitch, which objections came up and whether the rebuttals worked.',
     cards: compact([card('Pitch score', num(d.pitch_score) !== null ? `${d.pitch_score}/100` : null), card('People pitched', d.people_pitched), card('Answered', d.answered), card('Hot leads', (d.hot_leads || []).length || null)]),
     sections: compact([
-      (d.objections || []).length && { type: 'bars', title: 'Objections raised', unit: '%', rows: d.objections.map((o) => ({ label: plain(o.type), value: num(o.share) ?? 0, note: num(o.rebuttal_success) !== null ? `rebuttal worked ${Math.round(o.rebuttal_success)}%` : '' })) },
-      (d.by_segment || []).length && { type: 'bars', title: 'Said yes, by audience', unit: '%', rows: d.by_segment.map((s) => ({ label: s.segment, value: num(s.yes) ?? 0, note: s.n ? `n=${s.n}` : '' })) },
+      (d.objections || []).length && { type: 'bars', title: 'Objections raised', unit: '%', rows: missingLast(d.objections.map((o) => ({ label: plain(o.type), value: num(o.share), note: num(o.rebuttal_success) !== null ? `rebuttal worked ${Math.round(o.rebuttal_success)}%` : '' }))) },
+      (d.by_segment || []).length && { type: 'bars', title: 'Said yes, by audience', unit: '%', rows: missingLast(d.by_segment.map((s) => ({ label: s.segment, value: num(s.yes), note: s.n ? `n=${s.n}` : '' }))) },
       (d.best_replies || []).length && { type: 'quotes', title: 'Best replies', items: d.best_replies.map((r) => ({ text: r.text, who: [r.name, r.segment].filter(Boolean).join(' · ') })) },
       (d.fixes || []).length && { type: 'list', title: 'What to fix in the pitch', items: d.fixes },
       (d.hot_leads || []).length && { type: 'cards', title: 'Warmest leads', items: d.hot_leads.slice(0, 6).map((l) => ({ title: l.name, subtitle: l.segment, badge: plain(l.verdict), body: l.next_step, bullets: compact([num(l.lead_score) !== null && `Lead score ${l.lead_score}`, l.reach && `Reach: ${l.reach}`]) })) }
