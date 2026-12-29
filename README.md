@@ -209,6 +209,8 @@ Fitloop, its audiences and its pilot figures are invented; every number in these
 
 `./mm app` opens a local workspace in your browser. It starts in a chat. Saved runs open inside the conversation, and each view also has a full page. The screens below come from the Fitloop example: an invented app and AI-simulated buyers. Every number in them is simulated. Click an image for the full size.
 
+If you reload or switch chats while the agent is answering, the unfinished reply shows an interruption notice. Use **Retry** to ask again. Check any jobs you started first: they may still be running.
+
 <table>
 <tr><td colspan="2"><b>Chat</b></td></tr>
 <tr>
