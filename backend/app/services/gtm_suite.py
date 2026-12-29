@@ -54,15 +54,22 @@ def _price_part(cur: str, price) -> str:
     """The price shown in a listing line (currency, amount, space), or an empty string when there is no price."""
     return "" if price is None else f"{cur} {price:g} "
 
-def wilson(k: int, n: int, z: float = 1.96) -> Dict[str, Any]:
-    """Share in % with a 95% Wilson interval."""
-    if not n:
-        return {"k": k, "n": n, "pct": None, "lo": None, "hi": None}
+def wilson_bounds(k: int, n: int, z: float = 1.96) -> Tuple[float, float, float]:
+    """Observed share and unrounded Wilson bounds for a non-empty sample, all in [0, 1]."""
     p = k / n
     d = 1 + z * z / n
     c = (p + z * z / (2 * n)) / d
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return {"k": k, "n": n, "pct": round(100 * p, 1), "lo": round(100 * max(0.0, c - h), 1), "hi": round(100 * min(1.0, c + h), 1)}
+    return p, max(0.0, c - h), min(1.0, c + h)
+
+
+def wilson(k: int, n: int, z: float = 1.96) -> Dict[str, Any]:
+    """Share in % with a 95% Wilson interval."""
+    if not n:
+        return {"k": k, "n": n, "pct": None, "lo": None, "hi": None}
+    p, low, high = wilson_bounds(k, n, z)
+    return {"k": k, "n": n, "pct": round(100 * p, 1),
+            "lo": round(100 * low, 1), "hi": round(100 * high, 1)}
 
 
 def mean_ci(values: Sequence[float], z: float = 1.96) -> Dict[str, Any]:

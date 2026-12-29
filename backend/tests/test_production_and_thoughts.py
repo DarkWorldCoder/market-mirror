@@ -501,6 +501,12 @@ class _Down:
 OFFER = {"name": "FitLoop", "headline": "FitLoop 15-min home routine", "text": "Start your 7-day free trial today", "price": "NPR 999/mo"}
 
 
+def test_share_difference_uses_unrounded_wilson_bounds():
+    assert sg.share_difference(0, 0, 4, 7) is None
+    difference = sg.share_difference(1, 3, 4, 7)
+    assert (difference["points"], difference["lo"], difference["hi"]) == (-23.8, -62.1, 32.2)
+
+
 def test_voc_reads_research_quotes_labels_none_and_drops_phrases_not_in_text():
     def answer(system, user):
         assert system == sg.CLASSIFIER_SYSTEM

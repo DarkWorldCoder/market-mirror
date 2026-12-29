@@ -27,9 +27,11 @@ from typing import Any, Dict, List, Optional, Tuple
 try:  # shared HTML helpers (stdlib only)
     import ui  # type: ignore
     import flattery  # type: ignore
+    from wilson_interval import wilson_interval
 except ImportError:  # pragma: no cover - imported as a package
     from . import ui  # type: ignore
     from . import flattery  # type: ignore
+    from .wilson_interval import wilson_interval
 
 _e, trunc_text, _pct_ci, _low_n = ui.esc, ui.trunc, ui.pct_ci, ui.low_n_pill
 
@@ -605,11 +607,8 @@ def _wilson_pct(pct: Optional[float], n: int, z: float = 1.96) -> Tuple[Optional
     """95% Wilson range for a share given in percent over n answers."""
     if pct is None or not n:
         return None, None
-    p = pct / 100.0
-    d = 1 + z * z / n
-    c = (p + z * z / (2 * n)) / d
-    h = z * (p * (1 - p) / n + z * z / (4 * n * n)) ** 0.5 / d
-    return round(100 * max(0.0, c - h), 1), round(100 * min(1.0, c + h), 1)
+    interval = wilson_interval(pct / 100.0, n, z)
+    return round(100 * interval.low, 1), round(100 * interval.high, 1)
 
 
 def provider_agreement(groups: List[Dict[str, Any]]) -> Dict[str, Any]:
