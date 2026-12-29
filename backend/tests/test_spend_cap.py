@@ -3,6 +3,7 @@
 import os
 import sys
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -28,6 +29,94 @@ class FakeClient:
         self.sent += 1
         return SimpleNamespace(model=kw.get("model"), choices=[], usage=SimpleNamespace(
             prompt_tokens=100_000, completion_tokens=10_000, prompt_tokens_details=SimpleNamespace(cached_tokens=40_000)))
+
+
+def service_call(service, client):
+    from app.services import feed_test, persona_planner
+    from app.services.oasis_profile_generator import OasisProfileGenerator
+    from app.services.simulation_config_generator import SimulationConfigGenerator
+
+    if service == "persona":
+        return persona_planner._llm_json(client, "test", "prompt")
+    if service == "feed":
+        return feed_test._llm_json(client, "test", "system", "prompt")
+    if service == "config":
+        config = SimulationConfigGenerator.__new__(SimulationConfigGenerator)
+        config.client, config.model_name = client, "test"
+        return config._call_llm_with_retry("prompt", "system")
+    profiles = OasisProfileGenerator.__new__(OasisProfileGenerator)
+    profiles.client, profiles.model_name = client, "test"
+    return profiles._generate_profile_with_llm("Amy", "Person", "summary", {}, "context")
+
+
+@pytest.mark.parametrize("service", ["persona", "feed", "config", "profile"])
+@pytest.mark.parametrize("after_timeout", [False, True])
+def test_service_stops_at_cap(monkeypatch, service, after_timeout):
+    sleep = Mock()
+    monkeypatch.setattr("time.sleep", sleep)
+    cap = spend_cap.SpendCapReached("stop")
+    client = FakeClient()
+    create = client.chat.completions.create = Mock(side_effect=[TimeoutError(), cap] if after_timeout else [cap])
+    with pytest.raises(spend_cap.SpendCapReached) as exc:
+        service_call(service, client)
+    assert exc.value is cap
+    assert create.call_count == (2 if after_timeout else 1)
+    assert sleep.call_count == int(after_timeout and service != "feed")
+
+
+@pytest.mark.parametrize("service", ["persona", "feed", "config", "profile"])
+def test_service_preserves_ordinary_failure_handling(monkeypatch, service):
+    monkeypatch.setattr("time.sleep", Mock())
+    client = FakeClient()
+    error = TimeoutError("temporary")
+    create = client.chat.completions.create = Mock(side_effect=error)
+    if service == "profile":
+        assert service_call(service, client)["persona"]
+    else:
+        with pytest.raises((RuntimeError, TimeoutError)) as exc:
+            service_call(service, client)
+        assert exc.value is error or exc.value.__cause__ is error
+    assert create.call_count == 3
+
+
+@pytest.mark.parametrize("service", ["persona", "feed", "config", "profile"])
+def test_service_recovers_after_timeout(monkeypatch, service):
+    monkeypatch.setattr("time.sleep", Mock())
+    client = FakeClient()
+    message = SimpleNamespace(content='{"bio":"writer","persona":"reader"}')
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=message, finish_reason="stop")], usage=None)
+    create = client.chat.completions.create = Mock(side_effect=[TimeoutError(), reply])
+    assert service_call(service, client)["persona"] == "reader"
+    assert create.call_count == 2
+
+
+@pytest.mark.parametrize("service", ["persona", "feed", "config", "profile"])
+def test_outer_fallbacks_propagate_cap(monkeypatch, service):
+    from app.services import feed_test, persona_planner
+    from app.services.oasis_profile_generator import OasisProfileGenerator
+    from app.services.simulation_config_generator import SimulationConfigGenerator
+
+    cap = spend_cap.SpendCapReached("stop")
+    call = Mock(side_effect=cap)
+    monkeypatch.setattr("time.sleep", Mock())
+    with pytest.raises(spend_cap.SpendCapReached) as exc:
+        if service == "persona":
+            caller = Mock(text=call)
+            persona_planner._ask_rows(caller, 0, lambda batch, attempt: "prompt", [object()],
+                                      "rows", Mock(), "test", 100, 0.5)
+        elif service == "feed":
+            monkeypatch.setattr(feed_test, "_llm_json", call)
+            feed_test.organic_pool(FakeClient(), "test", next(iter(feed_test.PLATFORMS)), "US", "context")
+        elif service == "config":
+            config = SimulationConfigGenerator.__new__(SimulationConfigGenerator)
+            config._call_llm_with_retry = call
+            config._generate_time_config("context", 1)
+        else:
+            profiles = OasisProfileGenerator.__new__(OasisProfileGenerator)
+            profiles.generate_profile_from_entity = call
+            profiles.generate_profiles_from_entities([Mock() for _ in range(8)], parallel_count=1)
+    assert exc.value is cap
+    call.assert_called_once()
 
 
 def test_prices_and_cache_discount(monkeypatch):
