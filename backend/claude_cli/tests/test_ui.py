@@ -54,6 +54,39 @@ class HelperTests(unittest.TestCase):
         self.assertLess(h.index("</h2>"), h.index("callout insight"))
         self.assertNotIn("callout", ui.section_head("Plain"))
 
+    def test_demand_curve_prices_sort_numerically_in_the_first_column(self):
+        curve = [{"price": price, "n": 10, "share_buy": 0.5, "revenue_index": price / 2}
+                 for price in (2, 10, 100)]
+        html = report_view.choice_section({"choice_gabor_granger": {"answered": 30, "curve": curve}})[2]
+        self.assertIn('<th class="num" data-sort="num" aria-sort="none" scope="col">Price</th>', html)
+
+    def test_a_negative_amount_keeps_the_column_numeric(self):
+        table = ui.table(["Run", "Result"], [["A", "$100"], ["B", "-$5"], ["C", "−USD 1,200"], ["D", "$9"]])
+        self.assertIn('data-value="-5.0">-$5</td>', table)
+        self.assertIn('data-value="-1200.0"', table)
+        self.assertEqual(ui._amount("-$0"), 0)
+        for invalid in ("--$5", "-$-5", "-USD +5", "-" * 1200 + "$5"):
+            self.assertIsNone(ui._amount(invalid))
+
+    def test_harvested_text_is_not_a_currency_amount(self):
+        import gtm_view
+
+        entries = [{"text": label} for label in ("TOP 2", "TOP 10", "ALL 3")]
+        _, _, html = gtm_view.thoughts_section({"thought_harvest": {"entries": entries}})
+        self.assertIn('data-sort="text" aria-sort="none" scope="col">Text</th>', html)
+        self.assertNotIn('data-value=', html)
+
+    def test_currency_amounts_are_numeric_but_product_codes_are_text(self):
+        rows = [["A", feed_view._money(950, "USD"), "$9.99", "SKU 100"],
+                ["B", feed_view._money(1200, "USD"), "$12.50", "SKU 20"]]
+        table = ui.table(["Name", "Budget", "Price", "Code"], rows)
+        self.assertEqual(table.count('data-sort="num"'), 2)
+        self.assertIn('<td class=num data-value="1200.0">USD 1,200</td>', table)
+        self.assertIn('<td class=num data-value="9.99">$9.99</td>', table)
+        self.assertIn('<td>SKU 100</td>', table)
+        self.assertEqual(ui._amount("EUR −25"), -25)
+        self.assertIsNone(ui._amount("USD 20 per day"))
+
     def test_table_numeric_detection_sortable_and_summary(self):
         t = ui.table(["Segment", "People", "Share"], [["A", 3, "40%"], ["B <x>", 10, "–"]])
         self.assertIn('<table class="sortable">', t)

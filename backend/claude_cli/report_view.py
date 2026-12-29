@@ -776,7 +776,7 @@ def choice_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> Opt
         rows = [[r["price"], r.get("n"), pct(r.get("share_buy")), r.get("revenue_index") if r.get("revenue_index") is not None else "–"]
                 for r in gg["curve"]]
         parts.append(f'<div class="card"><h3>Demand at each price (Gabor-Granger, {gg.get("answered")} people)</h3>'
-                     + ui.table(["Price", "People", "Would buy", "Revenue index"], rows)
+                     + ui.table(["Price", "People", "Would buy", "Revenue index"], rows, num=[0, 1, 2, 3])
                      + f'<p class="small">Highest revenue on this curve: <b>{_e(gg.get("revenue_max_price") or "–")}</b>.'
                      + (f' {gg["inconsistent_people"]} people said yes to a higher price after no to a lower one.' if gg.get("inconsistent_people") else "")
                      + f' {_e(gg.get("note") or "")}</p></div>')

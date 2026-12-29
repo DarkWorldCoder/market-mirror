@@ -388,7 +388,7 @@ def thoughts_section(bundle: Dict[str, Any], insight: Optional[str] = None) -> S
                  e.get("text") or "", e.get("did") or ""] for e in harvest["entries"][:150]]
         src = ", ".join(f"{k} {v}" for k, v in (harvest.get("by_source") or {}).items())
         body += (f'<div class="lab-card"><h3>Everything people wrote in this run</h3><p class="lab-meta">{_e(src)}</p>'
-                 + ui.table(["Person", "Audience", "Where", "Kind", "Text", "What they did"], rows, sortable=True, tall=True) + "</div>")
+                 + ui.table(["Person", "Audience", "Where", "Kind", "Text", "What they did"], rows, sortable=True, tall=True, num=[]) + "</div>")
     head = ui.section_head("What people thought", "Text the simulated people wrote, labelled as a private thought, something "
                            "they said, or something they posted. Nothing is filled in for people who wrote nothing.", insight)
     return ("thoughts", "What people thought", head + f'<div class="lab-grid">{body}</div>')
