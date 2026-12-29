@@ -629,10 +629,30 @@ class SimulationConfigGenerator:
         }
     
     def _parse_time_config(self, result: Dict[str, Any], num_entities: int) -> TimeSimulationConfig:
-        """解析时间配置结果，并验证agents_per_hour值不超过总agent数"""
+        """校验模型生成的时段、模拟时长和每小时活跃人数。"""
+        defaults = self._get_default_time_config(num_entities)
+        corrected = []
+        schedule = {}
+        for field_name in ("peak_hours", "off_peak_hours", "morning_hours", "work_hours"):
+            raw = result.get(field_name, defaults[field_name])
+            # JSON 布尔值不能作为 0 点或 1 点。
+            hours = [h for h in raw if type(h) is int and 0 <= h <= 23] if isinstance(raw, list) else []
+            if not hours or len(hours) != len(raw):
+                corrected.append(field_name)
+            schedule[field_name] = hours or defaults[field_name]
+
+        for field_name in ("minutes_per_round", "total_simulation_hours"):
+            value = result.get(field_name, defaults[field_name])
+            if type(value) is not int or value <= 0:
+                corrected.append(field_name)
+                value = defaults[field_name]
+            schedule[field_name] = value
+        if corrected:
+            logger.warning("已修正无效的模拟时间配置字段 %s", ", ".join(corrected))
+
         # 获取原始值
-        agents_per_hour_min = result.get("agents_per_hour_min", max(1, num_entities // 15))
-        agents_per_hour_max = result.get("agents_per_hour_max", max(5, num_entities // 5))
+        agents_per_hour_min = result.get("agents_per_hour_min", defaults["agents_per_hour_min"])
+        agents_per_hour_max = result.get("agents_per_hour_max", defaults["agents_per_hour_max"])
         
         # 验证并修正：确保不超过总agent数
         if agents_per_hour_min > num_entities:
@@ -649,16 +669,11 @@ class SimulationConfigGenerator:
             logger.warning(f"agents_per_hour_min >= max，已修正为 {agents_per_hour_min}")
         
         return TimeSimulationConfig(
-            total_simulation_hours=result.get("total_simulation_hours", 72),
-            minutes_per_round=result.get("minutes_per_round", 60),  # 默认每轮1小时
+            **schedule,
             agents_per_hour_min=agents_per_hour_min,
             agents_per_hour_max=agents_per_hour_max,
-            peak_hours=result.get("peak_hours", [19, 20, 21, 22]),
-            off_peak_hours=result.get("off_peak_hours", [0, 1, 2, 3, 4, 5]),
             off_peak_activity_multiplier=0.05,  # 凌晨几乎无人
-            morning_hours=result.get("morning_hours", [6, 7, 8]),
             morning_activity_multiplier=0.4,
-            work_hours=result.get("work_hours", list(range(9, 19))),
             work_activity_multiplier=0.7,
             peak_activity_multiplier=1.5
         )
