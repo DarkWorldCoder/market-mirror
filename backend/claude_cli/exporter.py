@@ -1503,9 +1503,10 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
               (str(len(platforms)) if platforms else "", "platform" if len(platforms) == 1 else "platforms")]
     eyebrow = " · ".join(x for x in ("Simulated market test", project.get("name") or "", str(summary.get("simulation_id") or "")) if x)
     body = [
+        '<a class="skip-results" href="#results-main">Skip to results</a>',
         '<div class="app" id="top">',
         shell.sidebar(nav, page_title),
-        '<main class="main"><div class="wrap">',
+        '<main class="main" id="results-main" tabindex="-1"><div class="wrap">',
         shell.live_bar(page_title, verdict.title() if verdict else "", tone,
                        trunc(str((decision or {}).get("summary") or ""), 80), counts),
         shell.workspace_bar(nav, overview.active_providers(bundle)),

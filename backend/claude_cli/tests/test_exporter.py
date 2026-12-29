@@ -179,6 +179,12 @@ class ExportTests(unittest.TestCase):
         self.assertIn("Rounds complete; interviews available", page)
         self.assertIn("6/6 rounds; 50 recorded actions", page)
 
+    def test_skip_link_precedes_navigation(self):
+        page, _, _ = exporter.render_dashboard({})
+        self.assertIn('<body>\n<a class="skip-results" href="#results-main">Skip to results</a>', page)
+        self.assertIn('<main class="main" id="results-main" tabindex="-1">', page)
+        self.assertEqual(page.count('id="results-main"'), 1)
+
     def test_empty_bundle_renders(self):
         page, md, summary = exporter.render_dashboard({})
         self.assertIn("No graph data", page)

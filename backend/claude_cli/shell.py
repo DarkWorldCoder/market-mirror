@@ -188,6 +188,26 @@ def workspace_bar(nav: List[Tuple[str, str]], providers: Sequence[str] = ()) -> 
 
 
 SHELL_CSS = """
+.skip-results {
+  position: fixed;
+  z-index: 9999;
+  top: 0.75rem;
+  left: 0.75rem;
+  max-width: calc(100% - 1.5rem);
+  box-sizing: border-box;
+  padding: 0.75rem 1rem;
+  background: #162034;
+  color: white;
+  border-radius: 0.5rem;
+  transform: translateY(calc(-100% - 1rem));
+}
+
+.skip-results:focus {
+  transform: none;
+  outline: 3px solid #162034;
+  outline-offset: 2px;
+}
+
 body{margin:0}
 .app{display:grid;grid-template-columns:256px minmax(0,1fr);min-height:100vh;background:var(--bg)}
 /* sidebar: same canvas as the page, no border, no coloured edges */
