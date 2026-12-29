@@ -44,6 +44,8 @@ Tests mock the model and the embedder; they need no key. A real run (`mirofish.p
 - New endpoints go into `backend/app/api/registry.py`; new CLI commands get a parser entry, a `COMMANDS` entry, an MCP tool when agents should use them, a README row and a test.
 - Commit messages: plain English, present tense. No secrets, no `backend/uploads/`, no `mirofish_runs/`, no `scenarios/` (all gitignored).
 
+For a paid benchmark run, follow the [benchmark recording guide](benchmarks/bench/README.md#record-a-paid-run) and record every result, including misses.
+
 ## Pull requests
 
 Open an issue first for anything larger than a fix. A PR needs green tests, updated docs for user-visible changes, and screenshots for dashboard changes (regenerate with `docs/make_shots.py`).

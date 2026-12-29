@@ -36,6 +36,34 @@ Add `--approve-spend` to call the configured model (`LLM_MODEL_NAME`); no backen
 
 The sample is fixed: ids are hashed with a salt. The same command picks the same tests and people, so runs are reproducible without committing the data. Results are written to `benchmarks/bench/results/bench_<suite>.json` and `.md`.
 
+## Record a paid run
+
+The bench writes `bench_<suite>.json` and `bench_<suite>.md` under `results/`. Copy both into `results/YYYY-MM-DD/` (use a distinct subdirectory for multiple runs on the same date) before running another benchmark. Preserve the original output; do not commit API keys, downloaded datasets or private inputs.
+
+Append an entry to [RESULTS.md](RESULTS.md), including misses and failed or incomplete methods. Use the following template; replace each bracketed field with the actual run's recorded information. Do not infer missing metrics.
+
+```markdown
+## YYYY-MM-DD: [suite and run name]
+
+- Model: [exact model identifier]
+- Access: [provider/API or local gateway]
+- Sample: [dataset/version, number of tests or people and questions, salt/selection]
+- Run: [command, relevant settings, panel/run directory if applicable]
+- Raw outputs: [relative links to the saved JSON and Markdown]
+
+| Method | Primary metric | 95% interval (if reported) | Other suite metrics | Calls/tokens |
+|---|---|---|---|---|
+| [first method, including baseline] | | | | |
+| [repeat for every method attempted] | | | | |
+
+### Caveats
+
+- [Sample limitations and potential data memorisation]
+- [Persona fit, skipped methods, failures, missing metrics or other deviations]
+```
+
+Use the suite-specific metrics listed above, including every comparator and the results that did not improve on the baseline. If a value was not reported, mark it as unavailable, not zero.
+
 ## Caveats
 
 - Both datasets predate current models' training data, so memorisation is possible. In particular, Upworthy headlines were public, so a model may recall which headline won.
