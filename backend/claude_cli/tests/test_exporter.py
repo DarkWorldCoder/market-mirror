@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI_DIR = os.path.dirname(HERE)
@@ -72,6 +73,11 @@ class ExportTests(unittest.TestCase):
         cls.paths = exporter.export_run_dir(FIXTURE, os.path.join(cls.tmp, "dash.html"))
         with open(cls.paths["html"], encoding="utf-8") as f:
             cls.html = f.read()
+
+    def test_generated_at_includes_offset_in_summary_and_footer(self):
+        timestamp = json.loads(_read(self.paths["summary_json"]))["generated_at"]
+        self.assertIsNotNone(datetime.fromisoformat(timestamp).utcoffset())
+        self.assertIn(f"<footer>Generated {timestamp} by MarketMirror</footer>", self.html)
 
     def test_outputs_exist(self):
         for p in self.paths.values():
