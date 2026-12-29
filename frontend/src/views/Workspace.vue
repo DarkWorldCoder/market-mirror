@@ -212,7 +212,11 @@ function updateStoredChat(id, change) {
 function saveRename() {
  try {
   const title = renameTitle.value.trim(); if (!title) throw new Error('Give this chat a name.')
-  updateStoredChat(renameId.value, chat => { chat.title = title; chat.customTitle = title })
+  updateStoredChat(renameId.value, chat => {
+    chat.title = title
+    chat.customTitle = title
+    chat.updated = Math.max(Date.now(), (Number(chat.updated) || 0) + 1)
+  })
   editingChat.value = ''
  } catch (err) { renameError.value = err.message }
 }
