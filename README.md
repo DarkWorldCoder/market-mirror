@@ -157,6 +157,8 @@ The full screenshot gallery and detailed explanations follow below.
 
 ## The dashboard
 
+Use **Tab** or **Shift+Tab** to move between workspace view buttons. Press **Enter** or **Space** to select a view. Choose **All** to show every section that matches the search.
+
 Each run produces one self-contained HTML dashboard: no server, no external requests, light and dark themes, and phone layouts. A sidebar groups its sections into overview, buyers, tests, evidence and the simulation itself; every chart has a table behind it, and the report exports to Markdown, JSON, CSV and PDF. In runs with more than 500 agents, the agents table lists the 500 most active and says so; everyone is still in the people cards and the CSV downloads. The screenshots below come from the 3,000-person Fitloop market (people written by Claude, Codex and Gemini), except the study page (the offer study) and the live control room (the 1,000-person run). `scripts/readme_screenshots.py` regenerates them from any run's `dashboard.html` with your installed Chrome.
 
 <table>
