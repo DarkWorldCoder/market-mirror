@@ -1512,8 +1512,10 @@ def simulation_events(simulation_id: str):
         ev["initial_posts"] = frag["initial_posts"] if data.get("replace", True) else (ev.get("initial_posts") or []) + frag["initial_posts"]
     if data.get("events") is not None:
         ev["scheduled_events"] = frag["scheduled_events"]
-    with open(cfg_path, "w", encoding="utf-8") as f:
+    tmp = cfg_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, cfg_path)
     return jsonify({"success": True, "data": {"initial_posts": ev.get("initial_posts") or [],
                                               "scheduled_events": ev.get("scheduled_events") or []}})
 
