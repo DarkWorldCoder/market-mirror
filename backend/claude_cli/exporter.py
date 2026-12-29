@@ -1303,11 +1303,8 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
     dec = _safe("decision card", lambda: feed_view.decision_section(decision))
     # social feed (real post view) right after the feed test, when the section module and data exist
     if social_feed is not None and bundle.get("feed_story"):
-        try:
-            sf = social_feed.feed_story_section(bundle["feed_story"], marketing.chart, insights.get("socialfeed"))
-        except Exception as e:  # noqa: BLE001 - never lose the dashboard to one section
-            sf = None
-            print(f"social feed section failed: {e}")
+        sf = _safe("social feed", lambda: social_feed.feed_story_section(
+            bundle["feed_story"], marketing.chart, insights.get("socialfeed")))
         if sf:
             at = next((i + 1 for i, sec in enumerate(mk_sections) if sec[0] == "feedtest"), 1)
             mk_sections.insert(at, sf)
@@ -1403,11 +1400,7 @@ def render_dashboard(bundle: Dict[str, Any], title: Optional[str] = None) -> Tup
     strip = _safe("at a glance", lambda: overview.kpi_strip(bundle, mk), "")
     if strip:
         mk_sections.insert(0, ("kpis", "At a glance", ui.section_head("At a glance") + strip))
-    try:
-        geo = geo_view.map_section(bundle, insights.get("worldmap"))
-    except Exception as e:  # noqa: BLE001 - never lose the dashboard to one section
-        geo = None
-        print(f"map section failed: {e}")
+    geo = _safe("map", lambda: geo_view.map_section(bundle, insights.get("worldmap")))
     if geo:
         at = next((i + 1 for i, sec in enumerate(mk_sections) if sec[0] == "decision"),
                   next((i + 1 for i, sec in enumerate(mk_sections) if sec[0] == "kpis"), 0))

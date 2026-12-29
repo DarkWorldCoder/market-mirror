@@ -5,6 +5,7 @@ Run:  python -m unittest discover -s backend/claude_cli/tests -v
 """
 
 import argparse
+import io
 import json
 import os
 import re
@@ -12,6 +13,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLI_DIR = os.path.dirname(HERE)
@@ -248,6 +251,19 @@ class ExportTests(unittest.TestCase):
 
 
 class CLITests(unittest.TestCase):
+    def test_offline_export_keeps_stdout_json_when_a_section_fails(self):
+        for module, builder in ((exporter.social_feed, "feed_story_section"), (exporter.geo_view, "map_section")):
+            with self.subTest(builder=builder), tempfile.TemporaryDirectory() as d:
+                out = os.path.join(d, "dashboard.html")
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(module, builder, side_effect=ValueError("bad section data")):
+                    with redirect_stdout(stdout), redirect_stderr(stderr):
+                        status = mirofish.main(["export", "--run-dir", FIXTURE, "--out", out])
+                self.assertEqual(status, 0, stderr.getvalue())
+                self.assertEqual(json.loads(stdout.getvalue())["html"], out)
+                self.assertTrue(os.path.isfile(out))
+                self.assertIn("bad section data", stderr.getvalue())
+
     def test_offline_export_via_cli(self):
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "x.html")
