@@ -19,9 +19,23 @@ from __future__ import annotations
 import base64
 import html as _html
 import math
+import os
 import re
 import zlib
 from typing import Any, Dict, List, Optional, Sequence
+
+
+def safe_section(label: str, fn, default: Any = None) -> Any:
+    """Skip an optional dashboard section or download when its input is malformed."""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001 - never lose the dashboard to one section
+        import sys
+        import traceback
+        tb = traceback.extract_tb(e.__traceback__)[-1]
+        print(f"dashboard: skipped the {label} section ({type(e).__name__}: {e} at "
+              f"{os.path.basename(tb.filename)}:{tb.lineno})", file=sys.stderr)
+        return default
 
 
 class Raw(str):

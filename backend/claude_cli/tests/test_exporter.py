@@ -5,6 +5,7 @@ Run:  python -m unittest discover -s backend/claude_cli/tests -v
 """
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -72,6 +73,44 @@ class ExportTests(unittest.TestCase):
         cls.paths = exporter.export_run_dir(FIXTURE, os.path.join(cls.tmp, "dash.html"))
         with open(cls.paths["html"], encoding="utf-8") as f:
             cls.html = f.read()
+
+    def test_survey_csv_keeps_string_ids_and_matches_numeric_ids(self):
+        with tempfile.TemporaryDirectory() as run:
+            for name, data in {
+                "config": {"persona_index": [{"agent_id": "p12", "kind": "persona", "segment": "Retail"},
+                                             {"agent_id": 0, "kind": "persona", "segment": "Local"}, {}]},
+                "survey": {"responses": [{"agent_id": "p12", "answer": {"interest": 7}},
+                                         {"agent_id": "0", "answer": {"interest": 5, "would_convert": "yes"}},
+                                         {"answer": {"interest": 9}}, {"agent_id": None}]},
+                "pitch": {"people": [{"agent_id": 0, "lead_score": 90}]},
+                "actions": [{"agent_id": "0", "action_type": "CREATE_POST"},
+                            {"agent_id": 0, "action_type": "CREATE_POST"}],
+            }.items():
+                with open(os.path.join(run, name + ".json"), "w", encoding="utf-8") as f:
+                    json.dump(data, f)
+            paths = exporter.export_run_dir(run)
+            self.assertTrue(os.path.isfile(paths["html"]))
+            with open(paths["download:survey_answers.csv"], encoding="utf-8", newline="") as f:
+                self.assertEqual([(r["agent_id"], r["segment"]) for r in csv.DictReader(f)],
+                                 [("p12", "Retail"), ("0", "Local")])
+            with open(paths["download:leads.csv"], encoding="utf-8", newline="") as f:
+                lead = next(r for r in csv.DictReader(f) if r["agent_id"] == "0")
+            self.assertEqual((lead["would_convert"], lead["interest"], lead["lead_score"]), ("yes", "5", "80"))
+            page = _read(paths["html"])
+            self.assertIn('data-verdict="yes" data-lead="80"', page)
+            self.assertIn("<dd>2 actions</dd>", page)
+
+    def test_malformed_feed_session_keeps_dashboard_and_report_downloads(self):
+        bundle = {"feed_test": {"sessions": [{}]}, "report": {"markdown_content": "Saved report"},
+                  "survey": {"responses": [{"agent_id": "p12", "answer": {"interest": 7}}]},
+                  "analyst_panel": {"consensus": {"verdict": "review"}}}
+        page, markdown, _ = exporter.render_dashboard(bundle)
+        self.assertEqual(markdown, "Saved report")
+        self.assertIn('data-dl="report.md"', page)
+        self.assertIn('data-dl="summary.json"', page)
+        self.assertIn('data-dl="analyst_panel.json"', page)
+        self.assertIn('data-dl="survey_answers.csv"', page)
+        self.assertNotIn('data-dl="feed_test_sessions.csv"', page)
 
     def test_outputs_exist(self):
         for p in self.paths.values():
