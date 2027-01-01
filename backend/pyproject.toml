@@ -15,7 +15,7 @@ dependencies = [
     # LLM 相关
     "openai>=1.0.0",
     # Zep Cloud
-    "zep-cloud==3.25.0",
+    "zep-cloud==4.2.0",
     "httpx>=0.27.0",
     # OASIS 社交媒体模拟
     "camel-oasis==0.2.5",
